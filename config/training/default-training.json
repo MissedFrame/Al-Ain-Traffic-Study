@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "purpose": "exploratory_cpu_pilot",
+  "training": {
+    "candidate": "mobilenet_v3_small",
+    "epochs": 5,
+    "batch_size": 8,
+    "threads": 4,
+    "seed": 42,
+    "learning_rate": 0.001,
+    "patience": 3,
+    "input_size": 224,
+    "max_groups": 20000,
+    "confidence_threshold": 0.0,
+    "max_steps": 1000,
+    "channels_last": false
+  },
+  "preprocessing": {
+    "margin": 0.05,
+    "pad_value": 114,
+    "frame_cache_bytes": 67108864
+  },
+  "validation_views_per_group": 3
+}

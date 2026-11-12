@@ -1,0 +1,106 @@
+# Source checkout and local prerequisites
+
+This is a source release of the existing local Windows application. It does not
+bundle the development PC, credentials, database or downloaded software. Source
+publication is not evidence of field acceptance or a one-command installer for
+a new computer. The camera remains opt-in after API startup.
+
+## Retrieve the project and pinned upstream source
+
+```powershell
+git -c core.autocrlf=false clone --recurse-submodules https://github.com/MissedFrame/Al-Ain-Traffic-Study.git
+Set-Location Al-Ain-Traffic-Study
+git submodule update --init --recursive
+```
+
+OTVision is pinned as a Git submodule, not an empty source folder. Retained
+OTAnalytics source, licence and dependency metadata are under `third_party`.
+The application-specific changes live in the project's own backend, vision,
+training, data and study modules. Upstream model/runtime downloads are described
+by the setup scripts and provenance manifests; binaries are not in Git.
+
+## Prerequisites on a new Windows host
+
+- Python 3.12 and `uv`, Node.js/npm with Node satisfying the locked Vite engine
+  constraint `^20.19.0 || >=22.12.0`, PostgreSQL 18, and FFmpeg/ffprobe.
+- For the current relay: WSL Ubuntu 24.04 with Docker Engine and Compose. Docker
+  Desktop is not required. The wrapper requires the documented existing engine,
+  loopback forwarding and restricted configuration; it does not install them.
+- Optional annotation: the separately configured CVAT Community deployment.
+- Sufficient local disk for the intended recordings, database and model files.
+
+The incumbent PowerShell helpers expect a project-local Python at
+`.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe`, PostgreSQL binaries
+under `.toolchain/postgresql/pgsql/bin`, a native cluster at `data/postgres`, and
+FFmpeg/Node/uv on PATH. Provision those paths or deliberately adapt the local
+launchers before using them. No toolchain/cluster installation was performed as
+part of the initial GitHub upload, and a new-host installation is not claimed
+to have been exercised by a successful source clone.
+
+## Configure and prepare explicitly
+
+1. Copy `.env.example` to `.env` only if a local `.env` does not already exist.
+   Replace its placeholder database password and URL with your own local values;
+   create the corresponding PostgreSQL role/database and keep `.env` private.
+2. Recreate the backend with `uv sync --project backend --frozen` using Python
+   3.12, and run `npm ci` from `frontend`. Do not commit these environments.
+3. Recreate the CPU model/runtime with `scripts/setup-vision.ps1 -Engine openvino`
+   after the required local Python path exists. It downloads hash-checked model
+   artifacts and prepares CPU environments; it does not start capture.
+4. Set the local analysis options to the intended CPU configuration. The source
+   defaults and `.env.example` are templates; they are not a copy of the private
+   development `.env`. Choose `ANALYSIS_ENGINE=openvino`, `ANALYSIS_DEVICE=cpu`,
+   the intended interpreter/weights paths, and validated thread settings. See
+   `models/active-model.json` and the CPU performance documents for the recorded
+   development profile. Do not enable a study classifier without acceptance.
+5. Against a prepared local database, apply the Alembic migrations from `backend`
+   using its configured environment. This initializes application tables, not
+   site permissions, a dataset or survey acceptance. Do not migrate another
+   environment without explicit authorization and backup/recovery planning.
+6. Use the normal PostgreSQL, relay, API and dashboard launchers in the root
+   README only after these prerequisites are ready. Starting the API keeps the
+   USB camera and inference stopped until the operator selects Start.
+
+The native PostgreSQL cluster and the optional PostgreSQL Compose service are
+alternative local layouts. Do not run competing servers on port 5432 or assume
+that Compose automatically reproduces the documented native installation.
+The retained `compose.yaml` is an older optional example, not the deployment
+used for the native database. Its `/var/lib/postgresql/data` bind has not been
+accepted for the PostgreSQL 18 image's changed data layout. Do not start that
+example unchanged or move an existing cluster as part of checkout; a separate
+review of PGDATA, persistence and migration is required before using it.
+
+## What is deliberately excluded
+
+`.env` and credential variants; all `data/` study state, permissions, recordings,
+snapshots and generated packages; raw `output/` diagnostics and agent records;
+virtual environments, node modules and toolchains; downloaded model weights;
+executable binaries; private keys, local database/journal files and archives.
+Nothing was deleted from the development PC to exclude it from Git.
+
+The supplied YouTube videos were diagnostic input. Their recordings, extracted
+frames and base64-image HTML reviews are not redistributed or approved for
+training. Reviewed authored reports and summary documentation are included under
+`docs/reports` and `docs/evidence`. Older technical documents retain local
+`output/...` evidence references for traceability; those references describe
+retained developer artifacts and are not promises that raw evidence is in Git.
+The workbench's provided-clip selections depend on those local caches and are
+not bundled sample videos in a fresh checkout. Supply your own authorized test
+media and configure the corresponding source; a selection does not download
+footage or establish permission to train on it.
+
+The progress report is a dated pre-publication snapshot. Original frozen
+benchmarks/profile snapshots and local evidence remain unchanged. This source
+release does not supply an accepted LV/MV/HV/MC classifier, measured field speed
+calibration or a completed 72-hour study. Consult LICENSE, NOTICE.md and
+THIRD_PARTY_LICENSES.md before redistribution; no paid licence or service was
+purchased for publication.
+
+## Checks
+
+Run relevant unit tests/builds only in prepared environments. PostgreSQL tests
+use explicitly selected disposable schemas, and the live camera must not be
+started by a test runner. Historical test counts in reports are attributed to
+their recorded runs. An exact clean recursive source retrieval proves repository
+integrity and submodule availability; it does not prove a newly installed host
+or representative traffic accuracy.

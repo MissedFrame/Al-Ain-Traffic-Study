@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:alain:dataset:dataset_manifest:1",
+  "title": "dataset_manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "dataset_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "taxonomy_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "taxonomy_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "state": {
+      "enum": [
+        "draft",
+        "frozen"
+      ]
+    },
+    "intended_use": {
+      "enum": [
+        "research",
+        "commercial"
+      ]
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "maxLength": 80
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    }
+  },
+  "required": [
+    "schema_version",
+    "dataset_version",
+    "taxonomy_version",
+    "taxonomy_sha256",
+    "state",
+    "intended_use",
+    "created_at"
+  ]
+}

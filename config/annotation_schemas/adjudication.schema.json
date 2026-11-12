@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:alain:annotation:adjudication:1",
+  "title": "Independent human track review and adjudication metadata",
+  "description": "Per JSONL row. Structural schema only; runtime checks cross-field agreement, distinct human labels, source references, times and exact XML decisions. Human assertions are not authenticated.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "dataset_version": {
+      "type": "string",
+      "pattern": "^[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?$|^[a-z0-9]$"
+    },
+    "taxonomy_version": {
+      "const": "alain-lvmvhv-mc-v1-draft"
+    },
+    "review_record_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?$|^[a-z0-9]$"
+    },
+    "cvat_task_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?$|^[a-z0-9]$"
+    },
+    "cvat_track_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?$|^[a-z0-9]$"
+    },
+    "annotator": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "reviewer": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "reviewed_at": {
+      "type": "string",
+      "format": "date-time",
+      "maxLength": 80
+    },
+    "initial_study_class": {
+      "enum": [
+        "LV",
+        "MV",
+        "HV",
+        "MC",
+        null
+      ]
+    },
+    "independent_study_class": {
+      "enum": [
+        "LV",
+        "MV",
+        "HV",
+        "MC",
+        null
+      ]
+    },
+    "final_study_class": {
+      "enum": [
+        "LV",
+        "MV",
+        "HV",
+        "MC",
+        null
+      ]
+    },
+    "final_status": {
+      "enum": [
+        "reviewed",
+        "adjudicated",
+        "unresolved",
+        "not_applicable"
+      ]
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "blind_review": {
+      "const": true
+    },
+    "boxes_reviewed": {
+      "const": true
+    },
+    "full_scene_reviewed": {
+      "const": true
+    },
+    "identity_reviewed": {
+      "const": true
+    },
+    "adjudicator": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "adjudicated_at": {
+      "type": "string",
+      "format": "date-time",
+      "maxLength": 80
+    }
+  },
+  "required": [
+    "schema_version",
+    "dataset_version",
+    "taxonomy_version",
+    "review_record_id",
+    "cvat_task_id",
+    "cvat_track_id",
+    "annotator",
+    "reviewer",
+    "reviewed_at",
+    "initial_study_class",
+    "independent_study_class",
+    "final_study_class",
+    "final_status",
+    "reason",
+    "blind_review",
+    "boxes_reviewed",
+    "full_scene_reviewed",
+    "identity_reviewed"
+  ]
+}

@@ -1,0 +1,26 @@
+[project]
+name = "al-ain-traffic-vision-gpu"
+version = "0.1.0"
+description = "Isolated ONNX Runtime CUDA inference environment for the live adapter"
+requires-python = "==3.12.*"
+license = "AGPL-3.0-only"
+dependencies = [
+  "otvision[inference_cpu]",
+  "onnx==1.17.0",
+  "onnxruntime-gpu[cuda,cudnn]==1.22.0",
+  "opencv-python==4.10.0.84",
+]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'win32'"]
+
+[tool.uv.sources]
+otvision = { path = "../third_party/OTVision", editable = true }
+torch = { index = "pytorch-cpu" }
+torchvision = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

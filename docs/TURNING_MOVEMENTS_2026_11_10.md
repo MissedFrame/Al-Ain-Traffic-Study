@@ -1,0 +1,30 @@
+# Turning movement diagrams — 2026-11-10
+
+**Delivered and verified locally:** ordered movement counting, durable events, immutable configuration revisions and whole-junction peak diagrams. The working demonstration uses generated metadata; road-traffic accuracy and live-video throughput remain unverified.
+
+## Behavior and design
+
+Each camera supports one enabled configuration, two to four finite bidirectional approach gates and up to twelve explicit Left/Through/Right routes. Operators supply road labels and turn semantics; schematic positions do not establish calibrated geography. Historical report selection never activates a camera. Configuration writes require stopped capture/analysis and existing local controls.
+
+Observed stable entry→exit crossings must share a source identity, session and pinned configuration. Confirmation commits the movement at its **entry time**; generic class comes from completion. Repeats have durable ordinals. Missing evidence, expiry, rollback and closed identities cannot bridge a route. No trajectory loading, historical last-box backcount or extra inference was added.
+
+Dare selected rolling 60-minute windows evaluated every 15 minutes. Editable AM 07:00–09:00 and PM 16:00–19:00 defaults come from the deck. Site Peak covers this camera/configuration's local day. Each candidate needs observations in all four quarters, but remains provisional: some frames do not certify continuous coverage or the true peak. Missing observations differ from observed zero; generic classes are not validated LV/MV/HV.
+
+Existing FastAPI/PostgreSQL/React boundaries avoid a new service or diagram dependency. Native SVG plus equivalent tables present all approaches. Bounded incremental state reuses tracked observations; state, events, coverage, tracks and watermark commit together. Already queued work uses the existing batch limit without waiting; every frame retains its SQLite FULL journal commit. Transaction-local checkpoint coalescing flushes before PostgreSQL commit and SQLite acknowledgement, and is discarded on rollback.
+
+## Evidence
+
+- **208/208 backend tests passed**, zero skips, 27.991 s (`backend-tests.log`). Independent QA passed 51 CPU and 33 client tests; Reviewer inspected the final optimized flush/rollback/replay boundaries. Frontend owner ran `npm run build` successfully after final UI changes and `node --test tests/*.test.mjs` 33/33; the raw build transcript was not retained. Actual browser evidence exercises that UI.
+- Generated 192 frames produced 864 durable movements: twelve routes 72 each, four generic labels 216 each. Independent API/browser checks matched AM 216 at 07:30, PM 168 at 16:30 and Site 360 at 12:00, Asia/Dubai, 2026-11-09. Missing/zero/no-candidate states, four-diagram overview, entry detail and mobile layout were exercised. [Site diagram](../output/vision/turning-movements-2026-11-10/qa-evidence-browser/qa-evidence-peak-site-desktop.png).
+- Root actually saved v2 through the mounted form; enabled v2 had no observations while disabled v1 retained 864 / Site 360. Reviewer GET readback independently confirmed both snapshots/hashes. Submitting AM end 08:05 produced the mounted quarter-hour alert without another POST. See `browser-proof.json` and [historical diagram](../output/playwright/turning-2026-11-10/historical-site-peak.png).
+- Final fresh-schema benchmark: 30 sources/frame, 96 frames, 390 events per enabled run; alternating runs included drain. Median metadata throughput 75.36 FPS disabled versus 52.13 FPS enabled, approximately 31% cost. Every enabled run exceeded 30 metadata FPS with zero drops/pending. This is **not live video FPS**; no detector/model-profile inference executes. `performance-result.json` includes host/runtime details and source/fixture hashes. Earlier inadequate 18.66/27.52 FPS experiments remain archived.
+- Backup, restore-copy upgrade and local migration `e7f9012c8532` passed. Final 10:11:24 UTC verification confirms all 24 original data-table fingerprints unchanged: 148 tracks, 11 sessions, six models, six passages. New five public turning tables remain empty; Alembic head intentionally changed. `.env`/active-selection hashes match and weights match the prior video-test hash. Normal API/UI/database/relay are healthy; USB/analysis stopped, no USB turning configuration, pending 0. Fixture schema, temporary databases and owned demo processes were removed (`final-runtime-verification.json`, `demo-cleanup.json`).
+
+## Research and corrections
+
+[OTAnalytics usage](https://opentrafficcam.org/OTAnalytics/usage/usage-ui/) and vendored v0.7.5 support ordered section-pair flows and START aggregation. We reused that concept without importing its batch stack. [FHWA turning-count guidance](https://highways.fhwa.dot.gov/sites/fhwa.dot.gov/files/Chapter_08-20251105.pdf#page=51), [FHWA coverage/demand guidance](https://ops.fhwa.dot.gov/trafficanalysistools/tat_vol4/sec2.htm) and [TxDOT study periods](https://www.txdot.gov/manuals/des/tsp/chapter-13-microsimulation-analysis/13-2-project-scope/13-2-3-study-time-period.html) support 15-minute counts, four-interval hours and honest coverage. These do not establish UAE regulatory compliance; official TR-514 retrieval timed out.
+
+Independent checks exposed and resolved delayed-confirmation expiry, uncertain POST retry, 24:00 validation and DST-fold peak eligibility defects. Performance work preserved failed experiments and added fault/restart/replay/outbox-budget tests. All 18 canonical roles participated; final QA/Reviewer reports identify executed checks and limits. Connected paid research was excluded; cached Playwright supplied actual browser evidence when CUA was unavailable. No install, extra AI pass, commit, deployment or external message occurred.
+
+Known limits: no representative field accuracy, calibrated geography, certified survey peaks, validated LV/MV/HV or live FPS guarantee. The earlier pickup fragmentation remains unscored and untuned. Authoritative contract/team evidence: `output/vision/turning-movements-2026-11-10/{contract.md,team-status.json,qa-report.md,reviewer-report.md}`.
+

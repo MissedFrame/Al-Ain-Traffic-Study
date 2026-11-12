@@ -1,0 +1,23 @@
+.study-panel { margin-top: 24px; }
+.study-panel p { color: #52636c; line-height: 1.55; font-size: .86rem; }
+.study-draft { color: #8b5611; background: #fff6e8; border: 1px solid #e5c89c; border-radius: 8px; padding: 9px 12px; font-size: .8rem; }
+.study-form { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin: 18px 0; }
+.study-form label { flex: 1 1 215px; }
+.study-panel label { display: flex; flex-direction: column; gap: 7px; font-size: .8rem; font-weight: 650; color: #324b56; }
+.study-panel input, .study-panel select, .study-panel textarea { width: 100%; min-width: 0; box-sizing: border-box; padding: 10px 12px; border: 1px solid #cbd9dd; border-radius: 7px; background: white; color: #243b46; font: inherit; }
+.study-panel textarea { min-height: 320px; font-family: Consolas, monospace; font-size: .78rem; resize: vertical; }
+.study-panel details { border: 1px solid #dce7e8; border-radius: 8px; padding: 13px; margin-top: 16px; }
+.study-panel summary { cursor: pointer; font-size: .85rem; color: #29424d; font-weight: 700; }
+.study-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 400px; overflow: auto; font-size: .75rem; }
+.study-panel .study-error { color: #9f251e; background: #fff0ee; padding: 12px; border-radius: 8px; }
+.study-actions { margin-top: 16px; justify-content: flex-start; }
+.study-recovery { border-left: 4px solid #b78325; padding: 0 15px 12px; background: #fff8ed; }
+.study-results ol { padding: 0; list-style: none; display: grid; gap: 8px; }
+.study-results ol li { display: flex; flex-wrap: wrap; gap: 6px 18px; justify-content: space-between; border-bottom: 1px solid #e5eded; padding: 10px 0; font-size: .83rem; }
+.study-results li span { color: #6b7981; }
+.study-panel a { color: #087f72; }
+.study-panel input:focus-visible, .study-panel select:focus-visible, .study-panel textarea:focus-visible, .study-panel summary:focus-visible { outline: 3px solid #55aa9c; outline-offset: 2px; }
+@media (max-width: 440px) {
+  .study-panel .study-actions { flex-direction: column; align-items: stretch; }
+  .study-panel .study-actions .button { width: 100%; flex: none; }
+}

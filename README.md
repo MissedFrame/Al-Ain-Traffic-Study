@@ -1,1 +1,131 @@
-# Al-Ain-Traffic-Study
+# Al Ain Traffic Data Collection
+
+Local camera capture, CPU OpenTrafficCam detection/tracking, site/camera registration and PostgreSQL track storage for the Al Ain traffic study.
+
+Experimental [CPU section-speed tracking](docs/LIVE_SPEED.md) now connects source video timestamps, two explicit measurement gates, immutable PostgreSQL evidence, and live per-track speed plus saved N/mean/P85. It is disabled until a calibration is configured. The reviewed [implementation summary](docs/evidence/SPEED_TRACKER_IMPLEMENTATION_2026_11_12.md) documents the supplied Short test. Its synthetic distance cannot establish actual road speeds or field acceptance. Raw videos, annotated frames and the embedded-video review remain local and are not redistributed here.
+
+## Project report and repository contents
+
+The detailed progress report covers the presentation requirements, architecture and reasons for the stack, current capabilities, evidence and remaining acceptance work: [editable Word report](docs/reports/2026-11-12/Al_Ain_Project_Progress_Report_2026-11-12.docx) and [Markdown report](docs/reports/2026-11-12/Al_Ain_Project_Progress_Report_2026-11-12.md). It is a dated snapshot prepared before the initial repository publication; its Git/runtime observations describe that inspection, not a continuing service monitor.
+
+This repository contains application source, tests, dependency locks, configuration examples, documentation and pinned upstream source. Machine-local secrets, databases, study records, footage, generated diagnostics, downloaded runtimes, model weights and executable binaries are excluded and preserved on the development PC. Start with [fresh-checkout prerequisites and publication boundaries](docs/SOURCE_CHECKOUT.md). Clone with `--recurse-submodules` to retrieve the pinned OTVision source.
+
+This PC uses **CPU-only OpenVINO inference** with **YOLOv8n FP32 at 640 input**. Serial inference with six performance-core threads remains the local default. The new three-request CPU pipeline is implemented and tested as an **experimental opt-in**, with ordered tracking and owned buffers. The [November 9 CPU follow-up](docs/CPU_30FPS_FOLLOWUP_2026_11_09.md) records 201 passing tests and the activation gate: sustained 30 analysed FPS under combined load and live identity quality are not established. The [earlier 20 FPS implementation](docs/CPU_20FPS_IMPLEMENTATION_2026_11_09.md) is historical evidence. The smaller model retains its known recall/classification trade-off against the available YOLOv8m checkpoint. CUDA/GPU inference and study classification remain disabled.
+
+The [LV/MV/HV/MC execution plans](docs/training-plans/README.md) cover the next
+classification work: dataset and taxonomy, annotation, CPU training, live
+integration, database/API/dashboard changes, and validation. Dataset,
+annotation and offline training tools are available; live study classification
+and representative model acceptance remain pending.
+
+[Durable assessment storage](docs/DURABLE_ASSESSMENT_STORAGE.md) adds a local
+SQLite journal, immutable PostgreSQL model history, safe track attachment and
+read APIs. Generic labels remain separate; an approved real classifier is still
+required before enabling study predictions. Camera capture remains explicit.
+
+The [validation and release tools](docs/VALIDATION_RELEASE_TOOLS.md) score explicit
+passage inventories and inspect preliminary readiness without starting capture
+or activating a model. Synthetic demonstrations validate software mechanics;
+real study release remains blocked on approved evidence.
+
+The [dataset and taxonomy tools](docs/DATASET_TAXONOMY_TOOLS.md) now provide an
+empty private draft, source-rights/hash checks, split auditing and immutable
+reviewed-dataset freeze. [P1 implementation and test evidence](docs/DATASET_TAXONOMY_IMPLEMENTATION_2026_11_08.md)
+distinguishes the tested tooling from the real footage and reviewed labels
+still required. No model training or recording is enabled by these tools.
+
+The [annotation and quality review tools](docs/ANNOTATION_QA_TOOLS.md) add a
+self-hosted CVAT Community label template, native video XML checks, independent
+review/adjudication validation, deterministic crop metadata and a hash-bound
+handoff to dataset freeze. The live detector remains generic; these tools do
+not train or activate LV/MV/HV/MC classification. Approved footage is still
+required before creating the real training corpus.
+
+The [CPU training tools](docs/CPU_TRAINING_TOOLS.md) now provide a separate
+locked CPU environment, frozen-dataset gates, whole-vehicle crop loading,
+scratch MobileNetV3-Small/YOLOv8n-cls experiments, group-level validation and
+FP32 ONNX/OpenVINO export checks. [P3 implementation evidence](docs/CPU_TRAINING_IMPLEMENTATION_2026_11_08.md)
+distinguishes synthetic software tests from real classifier quality. No study
+classifier has been accepted or activated; approved reviewed footage is still
+required. Training outputs remain private and exploratory.
+
+## Run locally
+
+The [phase-4 live classifier foundation](docs/LIVE_CLASSIFICATION_TOOLS.md) is
+implemented behind a disabled feature flag: bounded CPU inference, separate
+study assessments and offline-tested worker/backend seams. It preserves the
+existing generic labels and tracking. Durable assessment storage is implemented;
+approved compatible classifier artifacts and representative live validation are still pending.
+
+The current MediaMTX launcher uses the existing free Docker Engine inside WSL
+`Ubuntu-24.04`, with a pinned official Linux image and localhost-only RTSP/HLS/API
+ports. It does not use Docker Desktop or execute the unsigned Windows binary,
+which Smart App Control blocked again on November 11. Windows security stays
+enabled. See [relay operation and verification](docs/MEDIA_RELAY.md).
+
+From separate PowerShell terminals in this folder:
+
+```powershell
+.\scripts\start-postgres.ps1
+.\scripts\start-mediamtx.ps1
+.\scripts\start-api.ps1
+.\scripts\start-dashboard.ps1
+```
+
+Open [the dashboard](http://127.0.0.1:5173/). API startup and health polling keep capture and inference **stopped**. Register/select the active camera in **Sites and cameras**, then select **Start capture + analysis** when ready. Registration and activation do not start capture. See [PostgreSQL track storage](docs/POSTGRES_TRACKING.md). **Stop all** cancels retries, clears analysis images, and releases both owned processes. **Restart pipeline** creates a fresh tracking session. The API returns to stopped after a restart or development reload.
+
+The Razer Kiyo X uses the DirectShow name `USB Video Device`, 1280×720 MJPEG at 30 fps, and H.264 publishing through loopback MediaMTX. Audio and recording are disabled. The API owns FFmpeg and the separate vision worker; Windows Job Objects release each child if the parent exits.
+
+The analysis panel shows boxes, generic labels, confidence, and session-qualified track IDs drawn on the exact analyzed frame. The raw HLS preview is available below it as an opt-in comparison and stops loading when unused or hidden. Current-frame totals are not movement counts or traffic volumes. The baseline does not distinguish the study's LV/MV/HV classes.
+
+## Vision runtime
+
+`vision-openvino/.venv` is the active, separately locked CPU environment importing the pinned OpenTrafficCam source. OpenVINO 2026.4.1 compiles the selected local YOLOv8n ONNX model explicitly for CPU, requesting six performance-core inference threads and an f32 precision hint. The [November 7 CPU improvements](docs/CPU_PERFORMANCE_IMPROVEMENTS_2026_11_07.md) document scheduling, vectorized tracking, batched writes and validation. The experimental `ANALYSIS_INFERENCE_REQUESTS=3` mode overlaps CPU model computation using three owned requests and one ordered postprocessing/tracking owner. The local default stays at `1` pending live validation. A separate bounded output thread handles JPEG encoding; output order and buffer ownership are preserved. The adapter retains OTVision detection and Ultralytics preprocessing/NMS. The default application motion tracker uses Kalman prediction and global assignment. To use the original OTVision IoU tracker, first set `ANALYSIS_INFERENCE_REQUESTS=1`, then `ANALYSIS_TRACKER=iou`; three-request mode requires motion tracking. The independently locked `vision/.venv` and the stronger medium weights remain available. The local processing ceiling is 30 fps; the dashboard reports the achieved rate.
+
+The dashboard reports encoded output rate, loaded annotated images/sec, and browser-presented video FPS separately. Adaptive serial polling oversamples the worker output rate, with bounded backoff during stalls; conditional requests avoid re-sending an unchanged JPEG, and hidden tabs stop analysis polling. Image loads update refs; a stable 500 ms sampler updates the display-rate metric without another React update for every image. See [current configuration and measured limits](docs/CPU_30FPS_FOLLOWUP_2026_11_09.md), [historical USB CPU results](docs/CPU_LIVE_OPTIMIZATION.md), and [earlier performance work](docs/PERFORMANCE.md). Representative road-view accuracy and sustained throughput remain to be validated.
+
+To recreate the model/runtime without opening the camera:
+
+```powershell
+.\scripts\setup-vision.ps1 -Engine openvino
+.\scripts\setup-accuracy-model.ps1 -Model yolov8m
+```
+
+These commands prepare the original nano baseline and locked CPU environments, then optionally verify/restore the retained medium checkpoint/export. They do not change runtime selection or open the camera. [Accuracy settings and rollback](docs/MODEL_ACCURACY_IMPROVEMENTS.md) describe the stronger model and its historical selection. No model or package downloads occur in the live worker. Source/export hashes and licensing are in the model manifests, LICENSE, NOTICE.md, and THIRD_PARTY_LICENSES.md.
+
+See [live analysis](docs/LIVE_ANALYSIS.md) and [camera controls](docs/CAMERA_CONTROLS.md) for architecture, API routes, recovery and limitations. [Validation evidence](docs/LIVE_ANALYSIS_VALIDATION.md) records the checks completed without opening the USB camera.
+
+Restore the optional medium checkpoint/export with `.\scripts\setup-accuracy-model.ps1 -Model yolov8m` after preparing the locked OpenVINO environment. This verifies the pinned source and does not open the camera or select a different profile. See [accuracy results, limits and rollback](docs/MODEL_ACCURACY_IMPROVEMENTS.md).
+
+## Operations and data
+
+Database credentials remain in ignored `.env`; do not overwrite an existing file with `.env.example`. On the development PC, Python 3.12.13/PostgreSQL 18.6 are under `.toolchain`, API packages are in `backend/.venv`, and dashboard packages are in `frontend/node_modules`. These local installations are not bundled in Git. OTVision and OTAnalytics use separate environments. The current relay uses the pinned Linux container; `third_party/MediaMTX` retains documentation and its licence only in the repository.
+
+Logs rotate in ignored `data/logs`. Latest annotated images remain in memory; video/images are not recorded. Validated track metadata now flows through a bounded background queue and local SQLite retry outbox into PostgreSQL. Saved counts and recent tracks are visible in the dashboard. Outbox/backup data is ignored by Git. All services are local to this PC. Camera settings and URLs are in `backend/src/traffic_api/settings.py`; the current live worker accepts the existing loopback RTSP path.
+
+The optional PowerShell helpers send the same explicit control requests as the dashboard:
+
+```powershell
+.\scripts\start-usb-camera.ps1
+.\scripts\stop-usb-camera.ps1
+```
+
+Keep the relay terminal open so WSL stays alive. Stop PostgreSQL with
+`.\scripts\stop-postgres.ps1` and the relay with Ctrl+C or
+`.\scripts\stop-mediamtx.ps1`; use Ctrl+C in the API/dashboard terminals.
+`.\scripts\status-mediamtx.ps1` checks the relay. Relay start/stop does not operate
+the camera. `start-api.ps1 -Reload` is available for development and releases
+capture on each reload.
+
+## Checks
+
+```powershell
+$python = '.\.toolchain\python\cpython-3.12-windows-x86_64-none\python.exe'
+& $python -I -S scripts/run-python.py --venv backend/.venv -- -m unittest discover -s backend/tests -v
+& $python -I -S scripts/run-python.py --venv vision/.venv -- -m unittest discover -s vision -p "test_*.py" -v
+& $python -I -S scripts/run-python.py --venv vision-openvino/.venv -- -m unittest discover -s vision -p "test_*.py" -v
+```
+
+Frontend compilation: `npm run build` from `frontend`. Unit tests use fake processes and generated images/video. Offline benchmarks use a bundled OpenTrafficCam traffic fixture. Separate live USB/browser acceptance results are recorded in the CPU optimization notes; camera operation always requires an explicit Start after API startup.
+
+[Registration and track persistence](docs/POSTGRES_TRACKING.md), [provisional vehicle passages](docs/VEHICLE_PASSAGE_COUNTING_2026_11_09.md) and [ordered turning movements](docs/TURNING_MOVEMENTS_2026_11_10.md) are implemented. They do not establish complete field-study accuracy. Camera calibration, an accepted trained Al Ain classifier, calibrated speed results, long-duration survey recording/coverage and the complete study report/export package remain acceptance gaps. [Offline event time and bounded quality diagnostics](docs/OFFLINE_REPLAY_AND_QUALITY.md) explain explicit file origins, receipt-time preview freshness and uncertainty limits. The [actual USB/PostgreSQL acceptance test](docs/USB_POSTGRES_LIVE_TEST.md) measured 27.7 analyzed fps with an earlier nano configuration over 59.5 seconds; that historical result does not establish current live performance. Capture is currently stopped. See the [November 9 CPU follow-up](docs/CPU_30FPS_FOLLOWUP_2026_11_09.md) for the selected serial CPU configuration and measured limits.

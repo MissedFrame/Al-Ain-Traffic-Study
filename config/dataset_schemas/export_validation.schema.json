@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:alain:dataset:export_validation:1",
+  "title": "export_validation",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "dataset_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "status": {
+      "const": "passed"
+    },
+    "reviewed_by": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "reviewed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "artifact_hashes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "annotations/cvat_video.xml": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "annotations/adjudication.jsonl": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "exports/track_crops.jsonl": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "annotations/cvat_video.xml",
+        "annotations/adjudication.jsonl",
+        "exports/track_crops.jsonl"
+      ]
+    },
+    "checks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "native_export_reviewed": {
+          "const": true
+        },
+        "attributes_preserved": {
+          "const": true
+        },
+        "split_references_valid": {
+          "const": true
+        },
+        "crop_bounds_verified": {
+          "const": true
+        },
+        "unresolved_examples_preserved": {
+          "const": true
+        }
+      },
+      "required": [
+        "native_export_reviewed",
+        "attributes_preserved",
+        "split_references_valid",
+        "crop_bounds_verified",
+        "unresolved_examples_preserved"
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "dataset_version",
+    "status",
+    "reviewed_by",
+    "reviewed_at",
+    "artifact_hashes",
+    "checks"
+  ]
+}

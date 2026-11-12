@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:alain:dataset:manifest:1",
+  "title": "manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "dataset_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "media_asset_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "relative_path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "source_kind": {
+      "enum": [
+        "project_recorded",
+        "licensed_file",
+        "other_cleared_source"
+      ]
+    },
+    "source_permission_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "permitted_purposes": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 4,
+      "items": {
+        "enum": [
+          "annotation",
+          "training",
+          "validation",
+          "evaluation"
+        ]
+      }
+    },
+    "site_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "camera_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "capture_session_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "clip_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "captured_at_utc": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time",
+      "maxLength": 80
+    },
+    "width": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 16384
+    },
+    "height": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 16384
+    },
+    "fps": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 1000
+    },
+    "retention_review_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date"
+    }
+  },
+  "required": [
+    "schema_version",
+    "dataset_version",
+    "media_asset_id",
+    "relative_path",
+    "sha256",
+    "source_kind",
+    "source_permission_id",
+    "permitted_purposes",
+    "site_id",
+    "camera_id",
+    "capture_session_id",
+    "clip_id",
+    "captured_at_utc",
+    "width",
+    "height",
+    "fps",
+    "retention_review_at"
+  ]
+}

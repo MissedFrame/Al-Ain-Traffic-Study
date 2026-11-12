@@ -1,0 +1,11 @@
+{
+  "calibration_id": "intersection-short-SYNTHETIC-10m",
+  "version": 1,
+  "gate_a": {"start": [0.05, 0.48], "end": [0.95, 0.48]},
+  "gate_b": {"start": [0.05, 0.60], "end": [0.95, 0.60]},
+  "distance_m": 10,
+  "max_gap_s": 0.20,
+  "max_traversal_s": 15,
+  "status": "draft",
+  "test_only": true
+}

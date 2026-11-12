@@ -1,0 +1,584 @@
+[
+  {
+    "name": "person",
+    "color": "#e53935",
+    "type": "rectangle",
+    "attributes": [
+      {
+        "name": "study_class",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "none",
+        "values": [
+          "none",
+          "LV",
+          "MV",
+          "HV",
+          "MC"
+        ]
+      },
+      {
+        "name": "human_label_status",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "draft",
+        "values": [
+          "draft",
+          "annotated",
+          "reviewed",
+          "adjudicated",
+          "unresolved",
+          "not_applicable"
+        ]
+      },
+      {
+        "name": "taxonomy_version",
+        "mutable": false,
+        "input_type": "select",
+        "default_value": "alain-lvmvhv-mc-v1-draft",
+        "values": [
+          "alain-lvmvhv-mc-v1-draft"
+        ]
+      },
+      {
+        "name": "physical_vehicle_group_id",
+        "mutable": false,
+        "input_type": "text",
+        "default_value": "none",
+        "values": []
+      },
+      {
+        "name": "visual_subtype",
+        "mutable": true,
+        "input_type": "text",
+        "default_value": "none",
+        "values": []
+      },
+      {
+        "name": "ambiguity_reason",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "none",
+        "values": [
+          "none",
+          "taxonomy_boundary",
+          "insufficient_visual_evidence",
+          "unfamiliar_body_type",
+          "occlusion",
+          "truncation",
+          "blur",
+          "identity_conflict",
+          "generic_label_mismatch"
+        ]
+      },
+      {
+        "name": "visibility",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "unknown",
+        "values": [
+          "clear",
+          "partial",
+          "occluded",
+          "unknown"
+        ]
+      },
+      {
+        "name": "truncation",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "unknown",
+        "values": [
+          "none",
+          "partial",
+          "unknown"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "bicycle",
+    "color": "#8e24aa",
+    "type": "rectangle",
+    "attributes": [
+      {
+        "name": "study_class",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "none",
+        "values": [
+          "none",
+          "LV",
+          "MV",
+          "HV",
+          "MC"
+        ]
+      },
+      {
+        "name": "human_label_status",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "draft",
+        "values": [
+          "draft",
+          "annotated",
+          "reviewed",
+          "adjudicated",
+          "unresolved",
+          "not_applicable"
+        ]
+      },
+      {
+        "name": "taxonomy_version",
+        "mutable": false,
+        "input_type": "select",
+        "default_value": "alain-lvmvhv-mc-v1-draft",
+        "values": [
+          "alain-lvmvhv-mc-v1-draft"
+        ]
+      },
+      {
+        "name": "physical_vehicle_group_id",
+        "mutable": false,
+        "input_type": "text",
+        "default_value": "none",
+        "values": []
+      },
+      {
+        "name": "visual_subtype",
+        "mutable": true,
+        "input_type": "text",
+        "default_value": "none",
+        "values": []
+      },
+      {
+        "name": "ambiguity_reason",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "none",
+        "values": [
+          "none",
+          "taxonomy_boundary",
+          "insufficient_visual_evidence",
+          "unfamiliar_body_type",
+          "occlusion",
+          "truncation",
+          "blur",
+          "identity_conflict",
+          "generic_label_mismatch"
+        ]
+      },
+      {
+        "name": "visibility",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "unknown",
+        "values": [
+          "clear",
+          "partial",
+          "occluded",
+          "unknown"
+        ]
+      },
+      {
+        "name": "truncation",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "unknown",
+        "values": [
+          "none",
+          "partial",
+          "unknown"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "car",
+    "color": "#1e88e5",
+    "type": "rectangle",
+    "attributes": [
+      {
+        "name": "study_class",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "none",
+        "values": [
+          "none",
+          "LV",
+          "MV",
+          "HV",
+          "MC"
+        ]
+      },
+      {
+        "name": "human_label_status",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "draft",
+        "values": [
+          "draft",
+          "annotated",
+          "reviewed",
+          "adjudicated",
+          "unresolved",
+          "not_applicable"
+        ]
+      },
+      {
+        "name": "taxonomy_version",
+        "mutable": false,
+        "input_type": "select",
+        "default_value": "alain-lvmvhv-mc-v1-draft",
+        "values": [
+          "alain-lvmvhv-mc-v1-draft"
+        ]
+      },
+      {
+        "name": "physical_vehicle_group_id",
+        "mutable": false,
+        "input_type": "text",
+        "default_value": "none",
+        "values": []
+      },
+      {
+        "name": "visual_subtype",
+        "mutable": true,
+        "input_type": "text",
+        "default_value": "none",
+        "values": []
+      },
+      {
+        "name": "ambiguity_reason",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "none",
+        "values": [
+          "none",
+          "taxonomy_boundary",
+          "insufficient_visual_evidence",
+          "unfamiliar_body_type",
+          "occlusion",
+          "truncation",
+          "blur",
+          "identity_conflict",
+          "generic_label_mismatch"
+        ]
+      },
+      {
+        "name": "visibility",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "unknown",
+        "values": [
+          "clear",
+          "partial",
+          "occluded",
+          "unknown"
+        ]
+      },
+      {
+        "name": "truncation",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "unknown",
+        "values": [
+          "none",
+          "partial",
+          "unknown"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "motorcycle",
+    "color": "#43a047",
+    "type": "rectangle",
+    "attributes": [
+      {
+        "name": "study_class",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "none",
+        "values": [
+          "none",
+          "LV",
+          "MV",
+          "HV",
+          "MC"
+        ]
+      },
+      {
+        "name": "human_label_status",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "draft",
+        "values": [
+          "draft",
+          "annotated",
+          "reviewed",
+          "adjudicated",
+          "unresolved",
+          "not_applicable"
+        ]
+      },
+      {
+        "name": "taxonomy_version",
+        "mutable": false,
+        "input_type": "select",
+        "default_value": "alain-lvmvhv-mc-v1-draft",
+        "values": [
+          "alain-lvmvhv-mc-v1-draft"
+        ]
+      },
+      {
+        "name": "physical_vehicle_group_id",
+        "mutable": false,
+        "input_type": "text",
+        "default_value": "none",
+        "values": []
+      },
+      {
+        "name": "visual_subtype",
+        "mutable": true,
+        "input_type": "text",
+        "default_value": "none",
+        "values": []
+      },
+      {
+        "name": "ambiguity_reason",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "none",
+        "values": [
+          "none",
+          "taxonomy_boundary",
+          "insufficient_visual_evidence",
+          "unfamiliar_body_type",
+          "occlusion",
+          "truncation",
+          "blur",
+          "identity_conflict",
+          "generic_label_mismatch"
+        ]
+      },
+      {
+        "name": "visibility",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "unknown",
+        "values": [
+          "clear",
+          "partial",
+          "occluded",
+          "unknown"
+        ]
+      },
+      {
+        "name": "truncation",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "unknown",
+        "values": [
+          "none",
+          "partial",
+          "unknown"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "bus",
+    "color": "#fb8c00",
+    "type": "rectangle",
+    "attributes": [
+      {
+        "name": "study_class",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "none",
+        "values": [
+          "none",
+          "LV",
+          "MV",
+          "HV",
+          "MC"
+        ]
+      },
+      {
+        "name": "human_label_status",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "draft",
+        "values": [
+          "draft",
+          "annotated",
+          "reviewed",
+          "adjudicated",
+          "unresolved",
+          "not_applicable"
+        ]
+      },
+      {
+        "name": "taxonomy_version",
+        "mutable": false,
+        "input_type": "select",
+        "default_value": "alain-lvmvhv-mc-v1-draft",
+        "values": [
+          "alain-lvmvhv-mc-v1-draft"
+        ]
+      },
+      {
+        "name": "physical_vehicle_group_id",
+        "mutable": false,
+        "input_type": "text",
+        "default_value": "none",
+        "values": []
+      },
+      {
+        "name": "visual_subtype",
+        "mutable": true,
+        "input_type": "text",
+        "default_value": "none",
+        "values": []
+      },
+      {
+        "name": "ambiguity_reason",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "none",
+        "values": [
+          "none",
+          "taxonomy_boundary",
+          "insufficient_visual_evidence",
+          "unfamiliar_body_type",
+          "occlusion",
+          "truncation",
+          "blur",
+          "identity_conflict",
+          "generic_label_mismatch"
+        ]
+      },
+      {
+        "name": "visibility",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "unknown",
+        "values": [
+          "clear",
+          "partial",
+          "occluded",
+          "unknown"
+        ]
+      },
+      {
+        "name": "truncation",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "unknown",
+        "values": [
+          "none",
+          "partial",
+          "unknown"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "truck",
+    "color": "#546e7a",
+    "type": "rectangle",
+    "attributes": [
+      {
+        "name": "study_class",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "none",
+        "values": [
+          "none",
+          "LV",
+          "MV",
+          "HV",
+          "MC"
+        ]
+      },
+      {
+        "name": "human_label_status",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "draft",
+        "values": [
+          "draft",
+          "annotated",
+          "reviewed",
+          "adjudicated",
+          "unresolved",
+          "not_applicable"
+        ]
+      },
+      {
+        "name": "taxonomy_version",
+        "mutable": false,
+        "input_type": "select",
+        "default_value": "alain-lvmvhv-mc-v1-draft",
+        "values": [
+          "alain-lvmvhv-mc-v1-draft"
+        ]
+      },
+      {
+        "name": "physical_vehicle_group_id",
+        "mutable": false,
+        "input_type": "text",
+        "default_value": "none",
+        "values": []
+      },
+      {
+        "name": "visual_subtype",
+        "mutable": true,
+        "input_type": "text",
+        "default_value": "none",
+        "values": []
+      },
+      {
+        "name": "ambiguity_reason",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "none",
+        "values": [
+          "none",
+          "taxonomy_boundary",
+          "insufficient_visual_evidence",
+          "unfamiliar_body_type",
+          "occlusion",
+          "truncation",
+          "blur",
+          "identity_conflict",
+          "generic_label_mismatch"
+        ]
+      },
+      {
+        "name": "visibility",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "unknown",
+        "values": [
+          "clear",
+          "partial",
+          "occluded",
+          "unknown"
+        ]
+      },
+      {
+        "name": "truncation",
+        "mutable": true,
+        "input_type": "select",
+        "default_value": "unknown",
+        "values": [
+          "none",
+          "partial",
+          "unknown"
+        ]
+      }
+    ]
+  }
+]

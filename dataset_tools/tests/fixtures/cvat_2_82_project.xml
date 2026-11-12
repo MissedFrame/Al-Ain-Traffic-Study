@@ -1,0 +1,649 @@
+<?xml version='1.0' encoding='utf-8'?>
+<annotations>
+  <version>1.1</version>
+  <!--Generated synthetic CVAT Community 2.82.0 export; metadata identifiers sanitized; original SHA256 50a25fb3877c4ce1ececaa369195020415007e34391bcdfba7b8e092429191bf; no actual footage or human review.-->
+  <meta>
+    <project>
+      <id>1</id>
+      <tasks>
+        <task>
+          <id>1</id>
+          <size>10</size>
+          <mode>interpolation</mode>
+          <overlap>0</overlap>
+          <subset>default</subset>
+          <start_frame>0</start_frame>
+          <stop_frame>9</stop_frame>
+          <frame_filter />
+          <segments>
+            <segment>
+              <id>1</id>
+              <start>0</start>
+              <stop>9</stop>
+            </segment>
+          </segments>
+          <original_size>
+            <width>320</width>
+            <height>240</height>
+          </original_size>
+          <source>synthetic-test-only.mp4</source>
+        </task>
+      </tasks>
+      <subsets>default</subsets>
+      <labels>
+        <label>
+          <name>person</name>
+          <color>#e53935</color>
+          <type>rectangle</type>
+          <attributes>
+            <attribute>
+              <name>study_class</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>none</default_value>
+              <values>none
+LV
+MV
+HV
+MC</values>
+            </attribute>
+            <attribute>
+              <name>human_label_status</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>draft</default_value>
+              <values>draft
+annotated
+reviewed
+adjudicated
+unresolved
+not_applicable</values>
+            </attribute>
+            <attribute>
+              <name>taxonomy_version</name>
+              <mutable>False</mutable>
+              <input_type>select</input_type>
+              <default_value>alain-lvmvhv-mc-v1-draft</default_value>
+              <values>alain-lvmvhv-mc-v1-draft</values>
+            </attribute>
+            <attribute>
+              <name>physical_vehicle_group_id</name>
+              <mutable>False</mutable>
+              <input_type>text</input_type>
+              <default_value>none</default_value>
+              <values />
+            </attribute>
+            <attribute>
+              <name>visual_subtype</name>
+              <mutable>True</mutable>
+              <input_type>text</input_type>
+              <default_value>none</default_value>
+              <values />
+            </attribute>
+            <attribute>
+              <name>ambiguity_reason</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>none</default_value>
+              <values>none
+taxonomy_boundary
+insufficient_visual_evidence
+unfamiliar_body_type
+occlusion
+truncation
+blur
+identity_conflict
+generic_label_mismatch</values>
+            </attribute>
+            <attribute>
+              <name>visibility</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>unknown</default_value>
+              <values>clear
+partial
+occluded
+unknown</values>
+            </attribute>
+            <attribute>
+              <name>truncation</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>unknown</default_value>
+              <values>none
+partial
+unknown</values>
+            </attribute>
+          </attributes>
+        </label>
+        <label>
+          <name>bicycle</name>
+          <color>#8e24aa</color>
+          <type>rectangle</type>
+          <attributes>
+            <attribute>
+              <name>study_class</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>none</default_value>
+              <values>none
+LV
+MV
+HV
+MC</values>
+            </attribute>
+            <attribute>
+              <name>human_label_status</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>draft</default_value>
+              <values>draft
+annotated
+reviewed
+adjudicated
+unresolved
+not_applicable</values>
+            </attribute>
+            <attribute>
+              <name>taxonomy_version</name>
+              <mutable>False</mutable>
+              <input_type>select</input_type>
+              <default_value>alain-lvmvhv-mc-v1-draft</default_value>
+              <values>alain-lvmvhv-mc-v1-draft</values>
+            </attribute>
+            <attribute>
+              <name>physical_vehicle_group_id</name>
+              <mutable>False</mutable>
+              <input_type>text</input_type>
+              <default_value>none</default_value>
+              <values />
+            </attribute>
+            <attribute>
+              <name>visual_subtype</name>
+              <mutable>True</mutable>
+              <input_type>text</input_type>
+              <default_value>none</default_value>
+              <values />
+            </attribute>
+            <attribute>
+              <name>ambiguity_reason</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>none</default_value>
+              <values>none
+taxonomy_boundary
+insufficient_visual_evidence
+unfamiliar_body_type
+occlusion
+truncation
+blur
+identity_conflict
+generic_label_mismatch</values>
+            </attribute>
+            <attribute>
+              <name>visibility</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>unknown</default_value>
+              <values>clear
+partial
+occluded
+unknown</values>
+            </attribute>
+            <attribute>
+              <name>truncation</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>unknown</default_value>
+              <values>none
+partial
+unknown</values>
+            </attribute>
+          </attributes>
+        </label>
+        <label>
+          <name>car</name>
+          <color>#1e88e5</color>
+          <type>rectangle</type>
+          <attributes>
+            <attribute>
+              <name>study_class</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>none</default_value>
+              <values>none
+LV
+MV
+HV
+MC</values>
+            </attribute>
+            <attribute>
+              <name>human_label_status</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>draft</default_value>
+              <values>draft
+annotated
+reviewed
+adjudicated
+unresolved
+not_applicable</values>
+            </attribute>
+            <attribute>
+              <name>taxonomy_version</name>
+              <mutable>False</mutable>
+              <input_type>select</input_type>
+              <default_value>alain-lvmvhv-mc-v1-draft</default_value>
+              <values>alain-lvmvhv-mc-v1-draft</values>
+            </attribute>
+            <attribute>
+              <name>physical_vehicle_group_id</name>
+              <mutable>False</mutable>
+              <input_type>text</input_type>
+              <default_value>none</default_value>
+              <values />
+            </attribute>
+            <attribute>
+              <name>visual_subtype</name>
+              <mutable>True</mutable>
+              <input_type>text</input_type>
+              <default_value>none</default_value>
+              <values />
+            </attribute>
+            <attribute>
+              <name>ambiguity_reason</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>none</default_value>
+              <values>none
+taxonomy_boundary
+insufficient_visual_evidence
+unfamiliar_body_type
+occlusion
+truncation
+blur
+identity_conflict
+generic_label_mismatch</values>
+            </attribute>
+            <attribute>
+              <name>visibility</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>unknown</default_value>
+              <values>clear
+partial
+occluded
+unknown</values>
+            </attribute>
+            <attribute>
+              <name>truncation</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>unknown</default_value>
+              <values>none
+partial
+unknown</values>
+            </attribute>
+          </attributes>
+        </label>
+        <label>
+          <name>motorcycle</name>
+          <color>#43a047</color>
+          <type>rectangle</type>
+          <attributes>
+            <attribute>
+              <name>study_class</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>none</default_value>
+              <values>none
+LV
+MV
+HV
+MC</values>
+            </attribute>
+            <attribute>
+              <name>human_label_status</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>draft</default_value>
+              <values>draft
+annotated
+reviewed
+adjudicated
+unresolved
+not_applicable</values>
+            </attribute>
+            <attribute>
+              <name>taxonomy_version</name>
+              <mutable>False</mutable>
+              <input_type>select</input_type>
+              <default_value>alain-lvmvhv-mc-v1-draft</default_value>
+              <values>alain-lvmvhv-mc-v1-draft</values>
+            </attribute>
+            <attribute>
+              <name>physical_vehicle_group_id</name>
+              <mutable>False</mutable>
+              <input_type>text</input_type>
+              <default_value>none</default_value>
+              <values />
+            </attribute>
+            <attribute>
+              <name>visual_subtype</name>
+              <mutable>True</mutable>
+              <input_type>text</input_type>
+              <default_value>none</default_value>
+              <values />
+            </attribute>
+            <attribute>
+              <name>ambiguity_reason</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>none</default_value>
+              <values>none
+taxonomy_boundary
+insufficient_visual_evidence
+unfamiliar_body_type
+occlusion
+truncation
+blur
+identity_conflict
+generic_label_mismatch</values>
+            </attribute>
+            <attribute>
+              <name>visibility</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>unknown</default_value>
+              <values>clear
+partial
+occluded
+unknown</values>
+            </attribute>
+            <attribute>
+              <name>truncation</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>unknown</default_value>
+              <values>none
+partial
+unknown</values>
+            </attribute>
+          </attributes>
+        </label>
+        <label>
+          <name>bus</name>
+          <color>#fb8c00</color>
+          <type>rectangle</type>
+          <attributes>
+            <attribute>
+              <name>study_class</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>none</default_value>
+              <values>none
+LV
+MV
+HV
+MC</values>
+            </attribute>
+            <attribute>
+              <name>human_label_status</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>draft</default_value>
+              <values>draft
+annotated
+reviewed
+adjudicated
+unresolved
+not_applicable</values>
+            </attribute>
+            <attribute>
+              <name>taxonomy_version</name>
+              <mutable>False</mutable>
+              <input_type>select</input_type>
+              <default_value>alain-lvmvhv-mc-v1-draft</default_value>
+              <values>alain-lvmvhv-mc-v1-draft</values>
+            </attribute>
+            <attribute>
+              <name>physical_vehicle_group_id</name>
+              <mutable>False</mutable>
+              <input_type>text</input_type>
+              <default_value>none</default_value>
+              <values />
+            </attribute>
+            <attribute>
+              <name>visual_subtype</name>
+              <mutable>True</mutable>
+              <input_type>text</input_type>
+              <default_value>none</default_value>
+              <values />
+            </attribute>
+            <attribute>
+              <name>ambiguity_reason</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>none</default_value>
+              <values>none
+taxonomy_boundary
+insufficient_visual_evidence
+unfamiliar_body_type
+occlusion
+truncation
+blur
+identity_conflict
+generic_label_mismatch</values>
+            </attribute>
+            <attribute>
+              <name>visibility</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>unknown</default_value>
+              <values>clear
+partial
+occluded
+unknown</values>
+            </attribute>
+            <attribute>
+              <name>truncation</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>unknown</default_value>
+              <values>none
+partial
+unknown</values>
+            </attribute>
+          </attributes>
+        </label>
+        <label>
+          <name>truck</name>
+          <color>#546e7a</color>
+          <type>rectangle</type>
+          <attributes>
+            <attribute>
+              <name>study_class</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>none</default_value>
+              <values>none
+LV
+MV
+HV
+MC</values>
+            </attribute>
+            <attribute>
+              <name>human_label_status</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>draft</default_value>
+              <values>draft
+annotated
+reviewed
+adjudicated
+unresolved
+not_applicable</values>
+            </attribute>
+            <attribute>
+              <name>taxonomy_version</name>
+              <mutable>False</mutable>
+              <input_type>select</input_type>
+              <default_value>alain-lvmvhv-mc-v1-draft</default_value>
+              <values>alain-lvmvhv-mc-v1-draft</values>
+            </attribute>
+            <attribute>
+              <name>physical_vehicle_group_id</name>
+              <mutable>False</mutable>
+              <input_type>text</input_type>
+              <default_value>none</default_value>
+              <values />
+            </attribute>
+            <attribute>
+              <name>visual_subtype</name>
+              <mutable>True</mutable>
+              <input_type>text</input_type>
+              <default_value>none</default_value>
+              <values />
+            </attribute>
+            <attribute>
+              <name>ambiguity_reason</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>none</default_value>
+              <values>none
+taxonomy_boundary
+insufficient_visual_evidence
+unfamiliar_body_type
+occlusion
+truncation
+blur
+identity_conflict
+generic_label_mismatch</values>
+            </attribute>
+            <attribute>
+              <name>visibility</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>unknown</default_value>
+              <values>clear
+partial
+occluded
+unknown</values>
+            </attribute>
+            <attribute>
+              <name>truncation</name>
+              <mutable>True</mutable>
+              <input_type>select</input_type>
+              <default_value>unknown</default_value>
+              <values>none
+partial
+unknown</values>
+            </attribute>
+          </attributes>
+        </label>
+      </labels>
+    </project>
+  </meta>
+  <track id="0" label="car" source="manual" task_id="1" subset="default">
+    <box frame="0" keyframe="1" outside="0" occluded="0" xtl="60.00" ytl="80.00" xbr="140.00" ybr="140.00" z_order="0">
+      <attribute name="study_class">LV</attribute>
+      <attribute name="human_label_status">reviewed</attribute>
+      <attribute name="visual_subtype">sedan</attribute>
+      <attribute name="ambiguity_reason">none</attribute>
+      <attribute name="visibility">clear</attribute>
+      <attribute name="truncation">none</attribute>
+      <attribute name="taxonomy_version">alain-lvmvhv-mc-v1-draft</attribute>
+      <attribute name="physical_vehicle_group_id">synthetic-group-1</attribute>
+    </box>
+    <box frame="1" keyframe="0" outside="0" occluded="0" xtl="60.00" ytl="80.00" xbr="140.00" ybr="140.00" z_order="0">
+      <attribute name="study_class">LV</attribute>
+      <attribute name="human_label_status">reviewed</attribute>
+      <attribute name="visual_subtype">sedan</attribute>
+      <attribute name="ambiguity_reason">none</attribute>
+      <attribute name="visibility">clear</attribute>
+      <attribute name="truncation">none</attribute>
+      <attribute name="taxonomy_version">alain-lvmvhv-mc-v1-draft</attribute>
+      <attribute name="physical_vehicle_group_id">synthetic-group-1</attribute>
+    </box>
+    <box frame="2" keyframe="0" outside="0" occluded="0" xtl="60.00" ytl="80.00" xbr="140.00" ybr="140.00" z_order="0">
+      <attribute name="study_class">LV</attribute>
+      <attribute name="human_label_status">reviewed</attribute>
+      <attribute name="visual_subtype">sedan</attribute>
+      <attribute name="ambiguity_reason">none</attribute>
+      <attribute name="visibility">clear</attribute>
+      <attribute name="truncation">none</attribute>
+      <attribute name="taxonomy_version">alain-lvmvhv-mc-v1-draft</attribute>
+      <attribute name="physical_vehicle_group_id">synthetic-group-1</attribute>
+    </box>
+    <box frame="3" keyframe="0" outside="0" occluded="0" xtl="60.00" ytl="80.00" xbr="140.00" ybr="140.00" z_order="0">
+      <attribute name="study_class">LV</attribute>
+      <attribute name="human_label_status">reviewed</attribute>
+      <attribute name="visual_subtype">sedan</attribute>
+      <attribute name="ambiguity_reason">none</attribute>
+      <attribute name="visibility">clear</attribute>
+      <attribute name="truncation">none</attribute>
+      <attribute name="taxonomy_version">alain-lvmvhv-mc-v1-draft</attribute>
+      <attribute name="physical_vehicle_group_id">synthetic-group-1</attribute>
+    </box>
+    <box frame="4" keyframe="0" outside="0" occluded="0" xtl="60.00" ytl="80.00" xbr="140.00" ybr="140.00" z_order="0">
+      <attribute name="study_class">LV</attribute>
+      <attribute name="human_label_status">reviewed</attribute>
+      <attribute name="visual_subtype">sedan</attribute>
+      <attribute name="ambiguity_reason">none</attribute>
+      <attribute name="visibility">clear</attribute>
+      <attribute name="truncation">none</attribute>
+      <attribute name="taxonomy_version">alain-lvmvhv-mc-v1-draft</attribute>
+      <attribute name="physical_vehicle_group_id">synthetic-group-1</attribute>
+    </box>
+    <box frame="5" keyframe="0" outside="0" occluded="0" xtl="60.00" ytl="80.00" xbr="140.00" ybr="140.00" z_order="0">
+      <attribute name="study_class">LV</attribute>
+      <attribute name="human_label_status">reviewed</attribute>
+      <attribute name="visual_subtype">sedan</attribute>
+      <attribute name="ambiguity_reason">none</attribute>
+      <attribute name="visibility">clear</attribute>
+      <attribute name="truncation">none</attribute>
+      <attribute name="taxonomy_version">alain-lvmvhv-mc-v1-draft</attribute>
+      <attribute name="physical_vehicle_group_id">synthetic-group-1</attribute>
+    </box>
+    <box frame="6" keyframe="0" outside="0" occluded="0" xtl="60.00" ytl="80.00" xbr="140.00" ybr="140.00" z_order="0">
+      <attribute name="study_class">LV</attribute>
+      <attribute name="human_label_status">reviewed</attribute>
+      <attribute name="visual_subtype">sedan</attribute>
+      <attribute name="ambiguity_reason">none</attribute>
+      <attribute name="visibility">clear</attribute>
+      <attribute name="truncation">none</attribute>
+      <attribute name="taxonomy_version">alain-lvmvhv-mc-v1-draft</attribute>
+      <attribute name="physical_vehicle_group_id">synthetic-group-1</attribute>
+    </box>
+    <box frame="7" keyframe="0" outside="0" occluded="0" xtl="60.00" ytl="80.00" xbr="140.00" ybr="140.00" z_order="0">
+      <attribute name="study_class">LV</attribute>
+      <attribute name="human_label_status">reviewed</attribute>
+      <attribute name="visual_subtype">sedan</attribute>
+      <attribute name="ambiguity_reason">none</attribute>
+      <attribute name="visibility">clear</attribute>
+      <attribute name="truncation">none</attribute>
+      <attribute name="taxonomy_version">alain-lvmvhv-mc-v1-draft</attribute>
+      <attribute name="physical_vehicle_group_id">synthetic-group-1</attribute>
+    </box>
+    <box frame="8" keyframe="0" outside="0" occluded="0" xtl="60.00" ytl="80.00" xbr="140.00" ybr="140.00" z_order="0">
+      <attribute name="study_class">LV</attribute>
+      <attribute name="human_label_status">reviewed</attribute>
+      <attribute name="visual_subtype">sedan</attribute>
+      <attribute name="ambiguity_reason">none</attribute>
+      <attribute name="visibility">clear</attribute>
+      <attribute name="truncation">none</attribute>
+      <attribute name="taxonomy_version">alain-lvmvhv-mc-v1-draft</attribute>
+      <attribute name="physical_vehicle_group_id">synthetic-group-1</attribute>
+    </box>
+    <box frame="9" keyframe="1" outside="0" occluded="0" xtl="60.00" ytl="80.00" xbr="140.00" ybr="140.00" z_order="0">
+      <attribute name="study_class">LV</attribute>
+      <attribute name="human_label_status">reviewed</attribute>
+      <attribute name="visual_subtype">sedan</attribute>
+      <attribute name="ambiguity_reason">none</attribute>
+      <attribute name="visibility">clear</attribute>
+      <attribute name="truncation">none</attribute>
+      <attribute name="taxonomy_version">alain-lvmvhv-mc-v1-draft</attribute>
+      <attribute name="physical_vehicle_group_id">synthetic-group-1</attribute>
+    </box>
+  </track>
+</annotations>

@@ -1,0 +1,44 @@
+# Separate local relay deployment; never starts PostgreSQL, capture or inference.
+services:
+  relay:
+    image: bluenviron/mediamtx:1.21.3@sha256:a620222875948ed1a9c7706d8089a82a09bb33726e3b2cfbfddbc8959aee95dd
+    platform: linux/amd64
+    container_name: alain-traffic-mediamtx
+    restart: "no"
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 1.0
+    mem_limit: 256m
+    pids_limit: 128
+    environment:
+      GOMAXPROCS: "2"
+    labels:
+      org.alain.media.profile-sha256: "${MEDIAMTX_PROFILE_SHA256:?Use scripts/start-mediamtx.ps1 to bind the verified profile hash}"
+    command: ["/mediamtx.yml"]
+    volumes:
+      - type: bind
+        source: ./config/mediamtx.container.yml
+        target: /mediamtx.yml
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      - "127.0.0.1:8554:8554/tcp"
+      - "127.0.0.1:8888:8888/tcp"
+      - "127.0.0.1:9997:9997/tcp"
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+    networks: [relay]
+
+networks:
+  relay:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.31.240.0/28
+          gateway: 172.31.240.1

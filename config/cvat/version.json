@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "component": "CVAT Community",
+  "version": "v2.82.0",
+  "commit": "02bd74fde78e00f770b7dfc3c33761ad9ab00095",
+  "source": "https://github.com/cvat-ai/cvat",
+  "license": "MIT",
+  "compose_origin": "Derived from CVAT docker-compose.yml at pinned commit; copyright notices in UPSTREAM_LICENSE.txt",
+  "runtime": "Ubuntu-24.04 WSL2 Docker Engine; Docker Desktop not required",
+  "cpu_only": true,
+  "annotation_url": "http://localhost:8080",
+  "analytics_enabled": false,
+  "serverless_enabled": false,
+  "notes": [
+    "No GPU devices or NVIDIA runtime requested.",
+    "Compose image references are pinned to the actual pulled repository digests; friendly version tags are retained in this inventory.",
+    "Only loopback port8080 published; internal CVAT database/cache separate from traffic application.",
+    "Limits are local pilot defaults, not throughput guarantees."
+  ],
+  "images": [
+    {
+      "tag": "postgres:15-alpine",
+      "digest": "postgres@sha256:aae6554de426ae1990f1a939ff183a0299146cf7142a6f4c379c3357af9cc2d8"
+    },
+    {
+      "tag": "cvat/server:v2.82.0",
+      "digest": "cvat/server@sha256:e4ff37f1b598b35e65d399230443c4dd4a60fe6131c8952239c7089ea3b518fb"
+    },
+    {
+      "tag": "cvat/ui:v2.82.0",
+      "digest": "cvat/ui@sha256:d317c320fbcd60f1e07e9529706bd5d3af6ae9e40d659ac9449d655f3d71b47e"
+    },
+    {
+      "tag": "traefik:v3.6",
+      "digest": "traefik@sha256:31267173a15b4944e797a76ffd9c419707c8d8b32fe5b610f80cd0cfa05f372d"
+    },
+    {
+      "tag": "apache/kvrocks:2.15.0",
+      "digest": "apache/kvrocks@sha256:0192707bd335ad546d8ec7826b1553b674fff27d6cea4195e22c0f1adbdbea40"
+    },
+    {
+      "tag": "openpolicyagent/opa:1.12.2",
+      "digest": "openpolicyagent/opa@sha256:b1400dba9c2356292d8229cbceddcd95158c7d2a8e1f53947ae3bd8e70478b61"
+    },
+    {
+      "tag": "redis:7.2.11-alpine",
+      "digest": "redis@sha256:1a34bdba051ecd8a58ec8a3cc460acef697a1605e918149cc53d920673c1a0a7"
+    }
+  ]
+}

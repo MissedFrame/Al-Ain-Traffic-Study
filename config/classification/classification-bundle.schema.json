@@ -1,0 +1,289 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:alain:classification:bundle:1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "bundle_id",
+    "classifier_model_version",
+    "taxonomy_version",
+    "class_order",
+    "assets",
+    "runtime",
+    "policy"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "bundle_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "classifier_model_version": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "taxonomy_version": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "class_order": {
+      "const": [
+        "LV",
+        "MV",
+        "HV",
+        "MC"
+      ]
+    },
+    "assets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "detector",
+        "tracker",
+        "classifier",
+        "taxonomy",
+        "preprocessing",
+        "calibration",
+        "model_card",
+        "validation"
+      ],
+      "properties": {
+        "detector": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "tracker": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "classifier": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "taxonomy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "preprocessing": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "calibration": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "model_card": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "validation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engine",
+        "device",
+        "precision",
+        "threads"
+      ],
+      "properties": {
+        "engine": {
+          "const": "openvino"
+        },
+        "device": {
+          "const": "CPU"
+        },
+        "precision": {
+          "const": "float32"
+        },
+        "threads": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+        }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "min_views",
+        "min_separation_seconds",
+        "deadline_seconds",
+        "max_evidence",
+        "max_tracks",
+        "retention_seconds",
+        "min_confidence",
+        "max_outstanding",
+        "max_owned_bytes"
+      ],
+      "properties": {
+        "min_views": {
+          "type": "integer",
+          "minimum": 3,
+          "maximum": 5
+        },
+        "min_separation_seconds": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 10
+        },
+        "deadline_seconds": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 30
+        },
+        "max_evidence": {
+          "type": "integer",
+          "minimum": 3,
+          "maximum": 5
+        },
+        "max_tracks": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 512
+        },
+        "retention_seconds": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 300
+        },
+        "min_confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "max_outstanding": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "max_owned_bytes": {
+          "type": "integer",
+          "minimum": 4096,
+          "maximum": 33554432
+        }
+      }
+    }
+  }
+}

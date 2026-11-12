@@ -1,0 +1,27 @@
+{
+  "standard": {
+    "profile": "standard",
+    "max_output_objects": 300,
+    "passes": 1
+  },
+  "accuracy": {
+    "profile": "accuracy_tiled_v1",
+    "base_profile": "standard",
+    "base_inference_passes": 1,
+    "tile_count": 4,
+    "max_passes_per_frame": 5,
+    "tile_fraction_per_axis": 0.55,
+    "overlap_fraction_within_tile": 0.181818,
+    "min_frame_side_for_tiling": 256,
+    "input_size": 640,
+    "precision": "FP32",
+    "confidence_threshold": 0.25,
+    "nms_iou": 0.45,
+    "same_class_cross_pass_iou": 0.82,
+    "cross_vehicle_class_iou": 0.93,
+    "cross_vehicle_max_area_ratio": 1.6,
+    "deduplication_scope": "cross-pass only; no within-pass suppression",
+    "class_policy": "preserve model label; no shape-based relabeling",
+    "prediction_policy": "observed detections only; no predicted boxes"
+  }
+}

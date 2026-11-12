@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:alain:annotation:task-binding:1",
+  "title": "One unsegmented native CVAT task to P1 media binding",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "cvat_task_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?$|^[a-z0-9]$"
+    },
+    "cvat_xml_task_id": {
+      "type": "string",
+      "pattern": "^[0-9]+$",
+      "maxLength": 30
+    },
+    "media_asset_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?$|^[a-z0-9]$"
+    }
+  },
+  "required": [
+    "cvat_task_id",
+    "cvat_xml_task_id",
+    "media_asset_id"
+  ]
+}

@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "version": "alain-lvmvhv-mc-v1-draft",
+  "name": "Al Ain traffic study vehicle taxonomy",
+  "status": "draft",
+  "source_refs": [
+    {
+      "type": "presentation",
+      "title": "Traffic_data_collection_study_al_ain.pptx",
+      "slide": 7,
+      "note": "Class names and examples transcribed from the supplied project presentation."
+    }
+  ],
+  "classes": [
+    {
+      "code": "LV",
+      "name": "Light vehicle",
+      "description": "The presentation lists passenger cars, sedans, SUVs, and small pickups.",
+      "examples": ["passenger car", "sedan", "SUV", "small pickup"]
+    },
+    {
+      "code": "MV",
+      "name": "Medium vehicle",
+      "description": "The presentation lists vans, minibuses, and small delivery vehicles.",
+      "examples": ["van", "minibus", "small delivery vehicle"]
+    },
+    {
+      "code": "HV",
+      "name": "Heavy vehicle",
+      "description": "The presentation lists trucks, trailers, tankers, and large buses.",
+      "examples": ["truck", "trailer", "tanker", "large bus"]
+    },
+    {
+      "code": "MC",
+      "name": "Motorcycle",
+      "description": "The presentation lists motorbikes and scooters as a separate study class.",
+      "examples": ["motorbike", "scooter"]
+    }
+  ],
+  "generic_labels": [
+    "person",
+    "bicycle",
+    "car",
+    "motorcycle",
+    "bus",
+    "truck"
+  ],
+  "human_label_statuses": [
+    "draft",
+    "annotated",
+    "reviewed",
+    "adjudicated",
+    "unresolved",
+    "not_applicable"
+  ],
+  "ambiguity_reasons": [
+    "taxonomy_boundary",
+    "insufficient_visual_evidence",
+    "unfamiliar_body_type",
+    "occlusion",
+    "truncation",
+    "blur",
+    "identity_conflict",
+    "generic_label_mismatch"
+  ]
+}

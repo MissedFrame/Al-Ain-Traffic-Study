@@ -1,0 +1,19 @@
+{
+  "python": "3.12.13",
+  "opentrafficcam": {
+    "otvision": {"version": "v0.7.2", "commit": "2602db6a9bcdb496119aacbc5beb9259a6501fac", "url": "https://github.com/OpenTrafficCam/OTVision"},
+    "otanalytics": {"version": "v0.7.5", "url": "https://github.com/OpenTrafficCam/OTAnalytics/releases/tag/v0.7.5"}
+  },
+  "mediamtx": {
+    "version": "v1.21.3",
+    "url": "https://github.com/bluenviron/mediamtx/releases/tag/v1.21.3",
+    "windows_amd64_sha256": "b2f5246b07cb72961df03b8d5e8cad43dc657bcf3f49a87bb031bdf22721af74",
+    "linux_container": {
+      "image": "bluenviron/mediamtx:1.21.3@sha256:a620222875948ed1a9c7706d8089a82a09bb33726e3b2cfbfddbc8959aee95dd",
+      "platform": "linux/amd64",
+      "oci_index_digest": "sha256:59e43552f3be43695b70c19424dc2a42fcec18075f88d91561a24ac5d70a586c",
+      "deployment": "compose.media.yaml",
+      "host": "existing Docker Engine inside WSL Ubuntu-24.04"
+    }
+  }
+}

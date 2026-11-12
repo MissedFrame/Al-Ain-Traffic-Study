@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "class_order": [
+    "LV",
+    "MV",
+    "HV",
+    "MC"
+  ],
+  "scope": "scratch_architecture_code_only_not_training_data_or_pretrained_weights",
+  "environment_lock_sha256": "27af7e2bb272ae507eefd6d7f130162de5c0b6547283131ddbbeb51e3abdc280",
+  "architecture_path_base": "vision-training/.venv/Lib/site-packages",
+  "candidates": [
+    {
+      "candidate": "mobilenet_v3_small",
+      "weights": "none",
+      "pretrained": false,
+      "code_packages": {
+        "torch": "2.7.1+cpu",
+        "torchvision": "0.22.1+cpu"
+      },
+      "code_license": "BSD-3-Clause",
+      "source_refs": [
+        "https://github.com/pytorch/vision/blob/v0.22.1/torchvision/models/mobilenetv3.py",
+        "https://github.com/pytorch/vision/blob/v0.22.1/LICENSE"
+      ],
+      "architecture_file": "torchvision/models/mobilenetv3.py",
+      "architecture_sha256": "835525d5192884f1e15dfb1e720dabd16ecd56512055473b5ffb93d5bc71ad34",
+      "decision": "scratch_architecture_only_no_pretrained_artifact",
+      "pretrained_artifact": null,
+      "notes": "Constructor uses weights=None and num_classes=4; architecture code permission does not grant training data rights."
+    },
+    {
+      "candidate": "yolov8n_cls",
+      "weights": "none",
+      "pretrained": false,
+      "code_packages": {
+        "torch": "2.7.1+cpu",
+        "ultralytics": "8.3.159"
+      },
+      "code_license": "AGPL-3.0-only",
+      "source_refs": [
+        "https://github.com/ultralytics/ultralytics/blob/v8.3.159/ultralytics/cfg/models/v8/yolov8-cls.yaml",
+        "https://github.com/ultralytics/ultralytics/blob/v8.3.159/LICENSE"
+      ],
+      "architecture_file": "ultralytics/cfg/models/v8/yolov8-cls.yaml",
+      "architecture_sha256": "1b9d269f0f82d125ab669665e70ce8bf576e81d8d930ceb34f7d2de5c42b7094",
+      "decision": "scratch_architecture_only_no_pretrained_artifact",
+      "pretrained_artifact": null,
+      "notes": "Local YAML, scale n and nc=4; AGPL open-source route only; no enterprise license or pretrained checkpoint used."
+    }
+  ]
+}

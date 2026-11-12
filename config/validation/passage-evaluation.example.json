@@ -1,0 +1,632 @@
+{
+  "schema_version": 1,
+  "evaluation_id": "fabricated-demo-v1",
+  "data_kind": "synthetic",
+  "dataset_version": "fabricated-data-v1",
+  "taxonomy_version": "fabricated-taxonomy-v1",
+  "split": "validation",
+  "ground_truth": [
+    {
+      "passage_id": "fabricated-passage-1",
+      "study_class": "LV",
+      "site_id": "fabricated-site",
+      "capture_session_id": "fabricated-session",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "classifier_input_eligible": true,
+      "strata": {
+        "lighting": "day",
+        "visibility": "clear"
+      }
+    },
+    {
+      "passage_id": "fabricated-passage-2",
+      "study_class": "LV",
+      "site_id": "fabricated-site",
+      "capture_session_id": "fabricated-session",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "classifier_input_eligible": true,
+      "strata": {
+        "lighting": "day",
+        "visibility": "clear"
+      }
+    },
+    {
+      "passage_id": "fabricated-passage-3",
+      "study_class": "MV",
+      "site_id": "fabricated-site",
+      "capture_session_id": "fabricated-session",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "classifier_input_eligible": true,
+      "strata": {
+        "lighting": "day",
+        "visibility": "clear"
+      }
+    },
+    {
+      "passage_id": "fabricated-passage-4",
+      "study_class": "HV",
+      "site_id": "fabricated-site",
+      "capture_session_id": "fabricated-session",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "classifier_input_eligible": true,
+      "strata": {
+        "lighting": "day",
+        "visibility": "clear"
+      }
+    },
+    {
+      "passage_id": "fabricated-passage-5",
+      "study_class": "MC",
+      "site_id": "fabricated-site",
+      "capture_session_id": "fabricated-session",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "classifier_input_eligible": false,
+      "strata": {
+        "lighting": "night",
+        "visibility": "clear"
+      }
+    },
+    {
+      "passage_id": "fabricated-passage-6",
+      "study_class": "MC",
+      "site_id": "fabricated-site",
+      "capture_session_id": "fabricated-session",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "classifier_input_eligible": true,
+      "strata": {
+        "lighting": "night",
+        "visibility": "clear"
+      }
+    },
+    {
+      "passage_id": "fabricated-passage-7",
+      "study_class": "LV",
+      "site_id": "fabricated-site",
+      "capture_session_id": "fabricated-session",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "classifier_input_eligible": true,
+      "strata": {
+        "lighting": "night",
+        "visibility": "clear"
+      }
+    },
+    {
+      "passage_id": "fabricated-passage-8",
+      "study_class": "UNRESOLVED",
+      "site_id": "fabricated-site",
+      "capture_session_id": "fabricated-session",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "classifier_input_eligible": true,
+      "strata": {
+        "lighting": "night",
+        "visibility": "clear"
+      }
+    }
+  ],
+  "matches": [
+    {
+      "passage_id": "fabricated-passage-1",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "source_track_id": 1,
+      "adjudicated": true
+    },
+    {
+      "passage_id": "fabricated-passage-2",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "source_track_id": 2,
+      "adjudicated": true
+    },
+    {
+      "passage_id": "fabricated-passage-3",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "source_track_id": 3,
+      "adjudicated": true
+    },
+    {
+      "passage_id": "fabricated-passage-5",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "source_track_id": 5,
+      "adjudicated": true
+    },
+    {
+      "passage_id": "fabricated-passage-6",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "source_track_id": 6,
+      "adjudicated": true
+    },
+    {
+      "passage_id": "fabricated-passage-7",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "source_track_id": 7,
+      "adjudicated": true
+    },
+    {
+      "passage_id": "fabricated-passage-8",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "source_track_id": 8,
+      "adjudicated": true
+    }
+  ],
+  "assessments": [
+    {
+      "type": "assessment",
+      "schema_version": 1,
+      "event_id": "abe34d63-7167-5784-bc18-c10d0ccc8c0c",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "source_track_id": 1,
+      "source_frame_id": 100,
+      "source_occurred_at": "2026-11-08T10:00:00Z",
+      "occurred_at": "2026-11-08T10:00:00Z",
+      "job_id": "08378919-2100-582e-a40e-de3b6529f7c4",
+      "bundle_id": "33333333-3333-4333-8333-333333333333",
+      "classifier_model_version": "fabricated-model-v1",
+      "taxonomy_version": "fabricated-taxonomy-v1",
+      "preprocessing_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "observed_label": "car",
+      "assessment_revision": 10,
+      "assessment_status": "classified",
+      "study_class": "LV",
+      "class_order": [
+        "LV",
+        "MV",
+        "HV",
+        "MC"
+      ],
+      "probabilities": [
+        0.7,
+        0.1,
+        0.1,
+        0.1
+      ],
+      "confidence": 0.7,
+      "reason": "fabricated_example",
+      "evidence_count": 0,
+      "evidence": [],
+      "completed_at": "2026-11-08T10:00:01Z",
+      "inference_ms": null,
+      "provenance": {
+        "detector_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "tracker_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "classifier_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "taxonomy_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "preprocessing_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+        "calibration_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+        "engine": "openvino",
+        "device": "CPU",
+        "precision": "float32"
+      }
+    },
+    {
+      "type": "assessment",
+      "schema_version": 1,
+      "event_id": "1f27bc17-80b4-5c98-8623-4d3dfdae3c4d",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "source_track_id": 2,
+      "source_frame_id": 100,
+      "source_occurred_at": "2026-11-08T10:00:00Z",
+      "occurred_at": "2026-11-08T10:00:00Z",
+      "job_id": "c15c3d4b-7290-50b5-856d-5bcd898854a9",
+      "bundle_id": "33333333-3333-4333-8333-333333333333",
+      "classifier_model_version": "fabricated-model-v1",
+      "taxonomy_version": "fabricated-taxonomy-v1",
+      "preprocessing_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "observed_label": "car",
+      "assessment_revision": 20,
+      "assessment_status": "classified",
+      "study_class": "MV",
+      "class_order": [
+        "LV",
+        "MV",
+        "HV",
+        "MC"
+      ],
+      "probabilities": [
+        0.1,
+        0.7,
+        0.1,
+        0.1
+      ],
+      "confidence": 0.7,
+      "reason": "fabricated_example",
+      "evidence_count": 0,
+      "evidence": [],
+      "completed_at": "2026-11-08T10:00:01Z",
+      "inference_ms": null,
+      "provenance": {
+        "detector_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "tracker_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "classifier_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "taxonomy_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "preprocessing_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+        "calibration_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+        "engine": "openvino",
+        "device": "CPU",
+        "precision": "float32"
+      }
+    },
+    {
+      "type": "assessment",
+      "schema_version": 1,
+      "event_id": "62438c17-417b-540a-9258-d43f307550ff",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "source_track_id": 3,
+      "source_frame_id": 100,
+      "source_occurred_at": "2026-11-08T10:00:00Z",
+      "occurred_at": "2026-11-08T10:00:00Z",
+      "job_id": "8e9933e2-a1e3-5d3a-93f0-3f323a0ee219",
+      "bundle_id": "33333333-3333-4333-8333-333333333333",
+      "classifier_model_version": "fabricated-model-v1",
+      "taxonomy_version": "fabricated-taxonomy-v1",
+      "preprocessing_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "observed_label": "car",
+      "assessment_revision": 30,
+      "assessment_status": "unknown",
+      "study_class": null,
+      "class_order": [
+        "LV",
+        "MV",
+        "HV",
+        "MC"
+      ],
+      "probabilities": null,
+      "confidence": null,
+      "reason": "fabricated_example",
+      "evidence_count": 0,
+      "evidence": [],
+      "completed_at": "2026-11-08T10:00:01Z",
+      "inference_ms": null,
+      "provenance": {
+        "detector_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "tracker_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "classifier_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "taxonomy_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "preprocessing_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+        "calibration_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+        "engine": "openvino",
+        "device": "CPU",
+        "precision": "float32"
+      }
+    },
+    {
+      "type": "assessment",
+      "schema_version": 1,
+      "event_id": "8ebc715b-21e4-5401-9745-dfe3e48ce576",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "source_track_id": 5,
+      "source_frame_id": 100,
+      "source_occurred_at": "2026-11-08T10:00:00Z",
+      "occurred_at": "2026-11-08T10:00:00Z",
+      "job_id": "6ccb9394-71cf-5d28-b12d-fdc8c5f3d746",
+      "bundle_id": "33333333-3333-4333-8333-333333333333",
+      "classifier_model_version": "fabricated-model-v1",
+      "taxonomy_version": "fabricated-taxonomy-v1",
+      "preprocessing_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "observed_label": "bicycle",
+      "assessment_revision": 40,
+      "assessment_status": "not_applicable",
+      "study_class": null,
+      "class_order": [
+        "LV",
+        "MV",
+        "HV",
+        "MC"
+      ],
+      "probabilities": null,
+      "confidence": null,
+      "reason": "fabricated_example",
+      "evidence_count": 0,
+      "evidence": [],
+      "completed_at": "2026-11-08T10:00:01Z",
+      "inference_ms": null,
+      "provenance": {
+        "detector_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "tracker_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "classifier_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "taxonomy_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "preprocessing_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+        "calibration_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+        "engine": "openvino",
+        "device": "CPU",
+        "precision": "float32"
+      }
+    },
+    {
+      "type": "assessment",
+      "schema_version": 1,
+      "event_id": "64180748-250a-5bac-9100-0b557efa4f56",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "source_track_id": 6,
+      "source_frame_id": 100,
+      "source_occurred_at": "2026-11-08T10:00:00Z",
+      "occurred_at": "2026-11-08T10:00:00Z",
+      "job_id": "303f0781-8e4b-5ac8-83e7-916fc7dcc1f1",
+      "bundle_id": "33333333-3333-4333-8333-333333333333",
+      "classifier_model_version": "fabricated-model-v1",
+      "taxonomy_version": "fabricated-taxonomy-v1",
+      "preprocessing_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "observed_label": "motorcycle",
+      "assessment_revision": 50,
+      "assessment_status": "classified",
+      "study_class": "MC",
+      "class_order": [
+        "LV",
+        "MV",
+        "HV",
+        "MC"
+      ],
+      "probabilities": [
+        0.1,
+        0.1,
+        0.1,
+        0.7
+      ],
+      "confidence": 0.7,
+      "reason": "fabricated_example",
+      "evidence_count": 0,
+      "evidence": [],
+      "completed_at": "2026-11-08T10:00:01Z",
+      "inference_ms": null,
+      "provenance": {
+        "detector_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "tracker_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "classifier_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "taxonomy_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "preprocessing_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+        "calibration_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+        "engine": "openvino",
+        "device": "CPU",
+        "precision": "float32"
+      }
+    },
+    {
+      "type": "assessment",
+      "schema_version": 1,
+      "event_id": "b4fafbd9-d8f3-5e74-8de3-4fed1063ad75",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "source_track_id": 8,
+      "source_frame_id": 100,
+      "source_occurred_at": "2026-11-08T10:00:00Z",
+      "occurred_at": "2026-11-08T10:00:00Z",
+      "job_id": "d515108c-d0e9-51ae-956e-6e8d8c173af0",
+      "bundle_id": "33333333-3333-4333-8333-333333333333",
+      "classifier_model_version": "fabricated-model-v1",
+      "taxonomy_version": "fabricated-taxonomy-v1",
+      "preprocessing_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "observed_label": "car",
+      "assessment_revision": 60,
+      "assessment_status": "review_required",
+      "study_class": null,
+      "class_order": [
+        "LV",
+        "MV",
+        "HV",
+        "MC"
+      ],
+      "probabilities": null,
+      "confidence": null,
+      "reason": "fabricated_example",
+      "evidence_count": 0,
+      "evidence": [],
+      "completed_at": "2026-11-08T10:00:01Z",
+      "inference_ms": null,
+      "provenance": {
+        "detector_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "tracker_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "classifier_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "taxonomy_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "preprocessing_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+        "calibration_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+        "engine": "openvino",
+        "device": "CPU",
+        "precision": "float32"
+      }
+    },
+    {
+      "type": "assessment",
+      "schema_version": 1,
+      "event_id": "f3e5be84-30f3-524b-b20c-6abae1bf51fe",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "source_track_id": 9,
+      "source_frame_id": 100,
+      "source_occurred_at": "2026-11-08T10:00:00Z",
+      "occurred_at": "2026-11-08T10:00:00Z",
+      "job_id": "c7aacc64-e5f2-5f02-afe7-5331adab164a",
+      "bundle_id": "33333333-3333-4333-8333-333333333333",
+      "classifier_model_version": "fabricated-model-v1",
+      "taxonomy_version": "fabricated-taxonomy-v1",
+      "preprocessing_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "observed_label": "car",
+      "assessment_revision": 70,
+      "assessment_status": "classified",
+      "study_class": "LV",
+      "class_order": [
+        "LV",
+        "MV",
+        "HV",
+        "MC"
+      ],
+      "probabilities": [
+        0.7,
+        0.1,
+        0.1,
+        0.1
+      ],
+      "confidence": 0.7,
+      "reason": "fabricated_example",
+      "evidence_count": 0,
+      "evidence": [],
+      "completed_at": "2026-11-08T10:00:01Z",
+      "inference_ms": null,
+      "provenance": {
+        "detector_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "tracker_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "classifier_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "taxonomy_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "preprocessing_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+        "calibration_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+        "engine": "openvino",
+        "device": "CPU",
+        "precision": "float32"
+      }
+    },
+    {
+      "type": "assessment",
+      "schema_version": 1,
+      "event_id": "6039867f-7ec5-5b82-a593-9b583b969270",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "source_track_id": 10,
+      "source_frame_id": 100,
+      "source_occurred_at": "2026-11-08T10:00:00Z",
+      "occurred_at": "2026-11-08T10:00:00Z",
+      "job_id": "419883ab-a472-52f9-911f-e084d746657c",
+      "bundle_id": "33333333-3333-4333-8333-333333333333",
+      "classifier_model_version": "fabricated-model-v1",
+      "taxonomy_version": "fabricated-taxonomy-v1",
+      "preprocessing_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "observed_label": "person",
+      "assessment_revision": 80,
+      "assessment_status": "not_applicable",
+      "study_class": null,
+      "class_order": [
+        "LV",
+        "MV",
+        "HV",
+        "MC"
+      ],
+      "probabilities": null,
+      "confidence": null,
+      "reason": "fabricated_example",
+      "evidence_count": 0,
+      "evidence": [],
+      "completed_at": "2026-11-08T10:00:01Z",
+      "inference_ms": null,
+      "provenance": {
+        "detector_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "tracker_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "classifier_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "taxonomy_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "preprocessing_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+        "calibration_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+        "engine": "openvino",
+        "device": "CPU",
+        "precision": "float32"
+      }
+    },
+    {
+      "type": "assessment",
+      "schema_version": 1,
+      "event_id": "dc488b4b-e87c-59af-8c63-f26dc1c862f7",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "source_track_id": 1,
+      "source_frame_id": 100,
+      "source_occurred_at": "2026-11-08T10:00:00Z",
+      "occurred_at": "2026-11-08T10:00:00Z",
+      "job_id": "08378919-2100-582e-a40e-de3b6529f7c4",
+      "bundle_id": "33333333-3333-4333-8333-333333333333",
+      "classifier_model_version": "fabricated-model-v1",
+      "taxonomy_version": "fabricated-taxonomy-v1",
+      "preprocessing_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "observed_label": "car",
+      "assessment_revision": 1,
+      "assessment_status": "pending",
+      "study_class": null,
+      "class_order": [
+        "LV",
+        "MV",
+        "HV",
+        "MC"
+      ],
+      "probabilities": null,
+      "confidence": null,
+      "reason": "fabricated_example",
+      "evidence_count": 0,
+      "evidence": [],
+      "completed_at": "2026-11-08T10:00:01Z",
+      "inference_ms": null,
+      "provenance": {
+        "detector_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "tracker_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "classifier_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "taxonomy_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "preprocessing_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+        "calibration_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+        "engine": "openvino",
+        "device": "CPU",
+        "precision": "float32"
+      }
+    },
+    {
+      "type": "assessment",
+      "schema_version": 1,
+      "event_id": "abe34d63-7167-5784-bc18-c10d0ccc8c0c",
+      "camera_id": "11111111-1111-4111-8111-111111111111",
+      "session_id": "22222222-2222-4222-8222-222222222222",
+      "source_track_id": 1,
+      "source_frame_id": 100,
+      "source_occurred_at": "2026-11-08T10:00:00Z",
+      "occurred_at": "2026-11-08T10:00:00Z",
+      "job_id": "08378919-2100-582e-a40e-de3b6529f7c4",
+      "bundle_id": "33333333-3333-4333-8333-333333333333",
+      "classifier_model_version": "fabricated-model-v1",
+      "taxonomy_version": "fabricated-taxonomy-v1",
+      "preprocessing_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "observed_label": "car",
+      "assessment_revision": 10,
+      "assessment_status": "classified",
+      "study_class": "LV",
+      "class_order": [
+        "LV",
+        "MV",
+        "HV",
+        "MC"
+      ],
+      "probabilities": [
+        0.7,
+        0.1,
+        0.1,
+        0.1
+      ],
+      "confidence": 0.7,
+      "reason": "fabricated_example",
+      "evidence_count": 0,
+      "evidence": [],
+      "completed_at": "2026-11-08T10:00:01Z",
+      "inference_ms": null,
+      "provenance": {
+        "detector_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "tracker_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "classifier_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "taxonomy_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "preprocessing_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+        "calibration_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+        "engine": "openvino",
+        "device": "CPU",
+        "precision": "float32"
+      }
+    }
+  ]
+}

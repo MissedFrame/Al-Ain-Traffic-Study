@@ -1,0 +1,20 @@
+{
+  "model": "YOLOv8n",
+  "manifest": "models/model-manifest.json",
+  "weights": "models/weights/yolov8n.onnx",
+  "weights_sha256": "2978db707f219624d58e58e72d9819d6fd205da7807d9959a852beaedbe95009",
+  "engine": "openvino",
+  "device": "cpu",
+  "profile": "standard",
+  "input_size": 640,
+  "precision": "FP32",
+  "confidence": 0.25,
+  "nms_iou": 0.45,
+  "max_objects": 300,
+  "selection": "User-selected faster YOLOv8n CPU model. Serial inference with six performance-core threads remains the local default. A tested three-request pipeline is experimental and opt-in: sustained 30 fully analysed FPS under combined load and live identity quality are not established. Same 640/FP32/model/thresholds; camera remains stopped.",
+  "not_a_recall_guarantee": true,
+  "cpu_threads": 6,
+  "cpu_core_type": "performance",
+  "max_fps": 30,
+  "inference_requests": 1
+}

@@ -1,0 +1,27 @@
+[project]
+name = "al-ain-traffic-vision-openvino"
+version = "0.1.0"
+description = "Isolated CPU inference environment for Al Ain traffic vision using OpenVINO and the FP32 ONNX model"
+requires-python = "==3.12.*"
+dependencies = [
+  "openvino==2026.4.1",
+  "onnx==1.17.0",
+  "onnxruntime==1.22.0",
+  "opencv-python==4.10.0.84",
+  "otvision[inference_cpu]",
+  "av==13.0.0",
+  "scipy==1.17.1",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+otvision = { path = "../third_party/OTVision", editable = true }
+torch = { index = "pytorch-cpu" }
+torchvision = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

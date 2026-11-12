@@ -1,0 +1,39 @@
+.passage-panel { display: grid; gap: 16px; }
+.passage-panel .panel-heading { margin-bottom: 0; }
+.passage-panel h3 { margin: 0; font-size: 1rem; color: #293f4a; }
+.passage-panel p { line-height: 1.5; }
+.passage-note { margin: 0; color: #60717a; font-size: .8rem; }
+.passage-scope { margin: 0; overflow-wrap: anywhere; color: #40545e; font-size: .88rem; }
+.passage-controls, .passage-coordinates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.passage-coordinates { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.passage-panel label { display: grid; gap: 6px; color: #52636c; font-size: .8rem; font-weight: 700; }
+.passage-panel input, .passage-panel select { width: 100%; min-width: 0; padding: 9px 10px; border: 1px solid #cbd9dc; border-radius: 7px; background: white; color: #203640; font: inherit; font-weight: 450; }
+.passage-panel :is(input, select, summary):focus-visible { outline: 3px solid #40b9a355; outline-offset: 2px; }
+.passage-panel input:disabled, .passage-panel select:disabled { background: #f5f8f8; }
+.passage-panel summary { width: fit-content; cursor: pointer; color: #264e50; font-weight: 700; padding: 7px 0; }
+.passage-line-summary { display: grid; grid-template-columns: minmax(150px, 210px) minmax(0, 1fr); gap: 18px; align-items: start; border: 1px solid #e1e9eb; border-radius: 10px; padding: 14px; }
+.passage-line-summary p { color: #596b74; font-size: .8rem; overflow-wrap: anywhere; }
+.passage-schematic { width: 100%; max-width: 230px; margin: 0; color: #087f72; }
+.passage-schematic svg { display: block; width: 100%; overflow: visible; }
+.passage-schematic text { text-anchor: middle; fill: #293f4a; font-size: 5px; }
+.passage-schematic figcaption { color: #60717a; font-size: .7rem; text-align: center; }
+.passage-results { display: grid; gap: 12px; min-width: 0; }
+.passage-results .notice { margin: 0; }
+.passage-table-wrap { overflow-x: auto; max-width: 100%; border: 1px solid #e1e9eb; border-radius: 9px; }
+.passage-table { width: 100%; min-width: 1000px; border-collapse: collapse; font-size: .75rem; text-align: left; }
+.passage-table caption { padding: 12px; text-align: left; font-weight: 700; color: #293f4a; }
+.passage-table th, .passage-table td { padding: 10px; vertical-align: top; border-top: 1px solid #e1e9eb; color: #40545e; font-variant-numeric: tabular-nums; }
+.passage-table thead th { background: #f7faf9; }
+.passage-table tbody th { min-width: 235px; font-weight: 500; }
+.passage-table small { display: block; margin-top: 4px; color: #687780; font-size: .68rem; font-weight: 450; overflow-wrap: anywhere; }
+.passage-config { border-top: 1px solid #e1e9eb; padding-top: 10px; }
+.passage-config > p { margin: 10px 0; }
+.passage-config fieldset { display: grid; gap: 14px; min-width: 0; border: 1px solid #dce7e8; border-radius: 10px; padding: 16px; }
+.passage-config legend { padding: 0 6px; font-size: .83rem; color: #52636c; }
+.passage-config button { justify-self: start; }
+@media (max-width: 620px) {
+  .passage-panel .panel-heading { align-items: flex-start; gap: 12px; }
+  .passage-controls, .passage-line-summary { grid-template-columns: 1fr; }
+  .passage-coordinates { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .passage-config fieldset { padding: 12px; }
+}

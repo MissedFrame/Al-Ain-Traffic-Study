@@ -1,0 +1,294 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:alain:classification:assessment:1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "type",
+    "schema_version",
+    "event_id",
+    "camera_id",
+    "session_id",
+    "source_track_id",
+    "source_frame_id",
+    "source_occurred_at",
+    "occurred_at",
+    "job_id",
+    "bundle_id",
+    "classifier_model_version",
+    "taxonomy_version",
+    "preprocessing_sha256",
+    "observed_label",
+    "assessment_revision",
+    "assessment_status",
+    "study_class",
+    "class_order",
+    "probabilities",
+    "confidence",
+    "reason",
+    "evidence_count",
+    "evidence",
+    "completed_at",
+    "inference_ms",
+    "provenance"
+  ],
+  "properties": {
+    "type": {
+      "const": "assessment"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "event_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "camera_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "session_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "source_track_id": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "source_frame_id": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "source_occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "job_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "bundle_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "classifier_model_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "taxonomy_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "preprocessing_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "observed_label": {
+      "enum": [
+        "person",
+        "bicycle",
+        "car",
+        "motorcycle",
+        "bus",
+        "truck"
+      ]
+    },
+    "assessment_revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "assessment_status": {
+      "enum": [
+        "pending",
+        "classified",
+        "unknown",
+        "review_required",
+        "not_applicable",
+        "error"
+      ]
+    },
+    "study_class": {
+      "enum": [
+        "LV",
+        "MV",
+        "HV",
+        "MC",
+        null
+      ]
+    },
+    "class_order": {
+      "const": [
+        "LV",
+        "MV",
+        "HV",
+        "MC"
+      ]
+    },
+    "probabilities": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        }
+      ]
+    },
+    "confidence": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 1
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "evidence_count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 5
+    },
+    "evidence": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_frame_id",
+          "source_occurred_at",
+          "quality_reason"
+        ],
+        "properties": {
+          "source_frame_id": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "source_occurred_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "quality_reason": {
+            "type": "string",
+            "maxLength": 128
+          }
+        }
+      }
+    },
+    "completed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "inference_ms": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 3600000
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "detector_sha256",
+        "tracker_sha256",
+        "classifier_sha256",
+        "taxonomy_sha256",
+        "preprocessing_sha256",
+        "calibration_sha256",
+        "engine",
+        "device",
+        "precision"
+      ],
+      "properties": {
+        "detector_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "tracker_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "classifier_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "taxonomy_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "preprocessing_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "calibration_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "engine": {
+          "const": "openvino"
+        },
+        "device": {
+          "const": "CPU"
+        },
+        "precision": {
+          "const": "float32"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "assessment_status": {
+            "const": "classified"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "study_class": {
+            "enum": [
+              "LV",
+              "MV",
+              "HV",
+              "MC"
+            ]
+          },
+          "probabilities": {
+            "type": "array"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "study_class": {
+            "type": "null"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "protocol_id": "alain-pilot-unapproved-validation-draft",
+  "dataset_version": "alain-study-v1-pilot",
+  "taxonomy_version": "alain-lvmvhv-mc-v1-draft",
+  "status": "draft",
+  "unit": "physical_vehicle_group",
+  "selection_split": "validation",
+  "test_policy": "sealed_not_decoded",
+  "approved_by": null,
+  "approved_at": null,
+  "acceptance": {
+    "per_class_recall": null,
+    "min_coverage": null
+  }
+}

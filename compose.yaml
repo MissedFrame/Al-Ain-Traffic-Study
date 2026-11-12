@@ -1,0 +1,23 @@
+# Legacy optional database example; the current Windows runtime uses native PG.
+# Review PostgreSQL 18 PGDATA/persistence before use; see docs/SOURCE_CHECKOUT.md.
+# Do not start this example unchanged or migrate existing local data on checkout.
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: alain-traffic-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-traffic}
+      POSTGRES_USER: ${POSTGRES_USER:-traffic_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      TZ: Asia/Dubai
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - ./data/postgres-container:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-traffic_app} -d ${POSTGRES_DB:-traffic}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+

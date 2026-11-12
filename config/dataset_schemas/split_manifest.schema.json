@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:alain:dataset:split_manifest:1",
+  "title": "split_manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "dataset_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "physical_vehicle_group_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "site_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "capture_session_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "clip_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "cvat_task_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "cvat_track_ids": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      }
+    },
+    "split": {
+      "enum": [
+        "train",
+        "validation",
+        "test"
+      ]
+    },
+    "grouping_basis": {
+      "enum": [
+        "same_vehicle_reviewed",
+        "same_clip_conservative"
+      ]
+    },
+    "taxonomy_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "required": [
+    "dataset_version",
+    "physical_vehicle_group_id",
+    "site_id",
+    "capture_session_id",
+    "clip_id",
+    "cvat_task_id",
+    "cvat_track_ids",
+    "split",
+    "grouping_basis",
+    "taxonomy_version"
+  ]
+}

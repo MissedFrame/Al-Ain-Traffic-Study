@@ -1,0 +1,510 @@
+{
+  "name": "alain-cvat",
+  "services": {
+    "cvat_db": {
+      "image": "postgres@sha256:aae6554de426ae1990f1a939ff183a0299146cf7142a6f4c379c3357af9cc2d8",
+      "restart": "unless-stopped",
+      "environment": {
+        "POSTGRES_USER": "root",
+        "POSTGRES_DB": "cvat",
+        "POSTGRES_PASSWORD": "${CVAT_DB_PASSWORD:?Run scripts/start-cvat.ps1 first}"
+      },
+      "volumes": [
+        "cvat_db:/var/lib/postgresql/data"
+      ],
+      "networks": [
+        "cvat"
+      ],
+      "cpus": 1,
+      "mem_limit": "768m",
+      "healthcheck": {
+        "test": [
+          "CMD-SHELL",
+          "pg_isready -U root -d cvat"
+        ],
+        "interval": "5s",
+        "timeout": "3s",
+        "retries": 20
+      }
+    },
+    "cvat_redis_inmem": {
+      "image": "redis@sha256:1a34bdba051ecd8a58ec8a3cc460acef697a1605e918149cc53d920673c1a0a7",
+      "restart": "unless-stopped",
+      "command": [
+        "redis-server",
+        "--save",
+        "60",
+        "100",
+        "--appendonly",
+        "yes",
+        "--maxmemory",
+        "192mb",
+        "--maxmemory-policy",
+        "noeviction"
+      ],
+      "volumes": [
+        "cvat_inmem_db:/data"
+      ],
+      "networks": [
+        "cvat"
+      ],
+      "cpus": 0.5,
+      "mem_limit": "256m"
+    },
+    "cvat_redis_ondisk": {
+      "image": "apache/kvrocks@sha256:0192707bd335ad546d8ec7826b1553b674fff27d6cea4195e22c0f1adbdbea40",
+      "restart": "unless-stopped",
+      "init": true,
+      "volumes": [
+        "cvat_cache_db:/var/lib/kvrocks"
+      ],
+      "networks": [
+        "cvat"
+      ],
+      "command": [
+        "--compact-cron",
+        "0 3 * * *"
+      ],
+      "cpus": 0.5,
+      "mem_limit": "512m"
+    },
+    "cvat_server": {
+      "image": "cvat/server@sha256:e4ff37f1b598b35e65d399230443c4dd4a60fe6131c8952239c7089ea3b518fb",
+      "restart": "unless-stopped",
+      "environment": {
+        "CVAT_POSTGRES_HOST": "cvat_db",
+        "CVAT_POSTGRES_PASSWORD": "${CVAT_DB_PASSWORD:?Run scripts/start-cvat.ps1 first}",
+        "CVAT_REDIS_INMEM_HOST": "cvat_redis_inmem",
+        "CVAT_REDIS_INMEM_PORT": "6379",
+        "CVAT_REDIS_ONDISK_HOST": "cvat_redis_ondisk",
+        "CVAT_REDIS_ONDISK_PORT": "6666",
+        "CVAT_LOG_IMPORT_ERRORS": "true",
+        "CVAT_ALLOW_STATIC_CACHE": "no",
+        "CVAT_NUM_PROXIES": "1",
+        "CVAT_ANALYTICS": "0",
+        "SMOKESCREEN_OPTS": "",
+        "ADAPTIVE_AUTO_ANNOTATION": "false",
+        "CVAT_BASE_URL": "http://localhost:8080",
+        "DJANGO_LOG_SERVER_HOST": "",
+        "DJANGO_LOG_SERVER_PORT": "8282",
+        "no_proxy": "cvat_db,cvat_redis_inmem,cvat_redis_ondisk,cvat-server,opa,localhost,127.0.0.1",
+        "ALLOWED_HOSTS": "localhost,127.0.0.1,cvat-server,cvat_server",
+        "DJANGO_MODWSGI_EXTRA_ARGS": "",
+        "NUMPROCS": "1"
+      },
+      "volumes": [
+        "cvat_data:/home/django/data",
+        "cvat_keys:/home/django/keys",
+        "cvat_logs:/home/django/logs"
+      ],
+      "networks": {
+        "cvat": {
+          "aliases": [
+            "cvat-server"
+          ]
+        }
+      },
+      "cpus": 1,
+      "mem_limit": "1536m",
+      "pids_limit": 512,
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "command": [
+        "init",
+        "run",
+        "server",
+        "nginx"
+      ],
+      "depends_on": {
+        "cvat_db": {
+          "condition": "service_healthy"
+        },
+        "cvat_redis_inmem": {
+          "condition": "service_started"
+        },
+        "cvat_redis_ondisk": {
+          "condition": "service_started"
+        },
+        "cvat_opa": {
+          "condition": "service_started"
+        }
+      },
+      "labels": {
+        "traefik.enable": "true",
+        "traefik.http.services.cvat.loadbalancer.server.port": "8080",
+        "traefik.http.routers.cvat.rule": "(Host(`localhost`) || Host(`127.0.0.1`)) && (PathPrefix(`/api/`) || PathPrefix(`/static/`) || PathPrefix(`/admin`) || PathPrefix(`/django-rq`))",
+        "traefik.http.routers.cvat.entrypoints": "web"
+      }
+    },
+    "cvat_opa": {
+      "image": "openpolicyagent/opa@sha256:b1400dba9c2356292d8229cbceddcd95158c7d2a8e1f53947ae3bd8e70478b61",
+      "restart": "unless-stopped",
+      "networks": {
+        "cvat": {
+          "aliases": [
+            "opa"
+          ]
+        }
+      },
+      "command": [
+        "run",
+        "--server",
+        "--addr=:8181",
+        "--log-level=error",
+        "--set=services.cvat.url=http://cvat-server:8080",
+        "--set=bundles.cvat.service=cvat",
+        "--set=bundles.cvat.resource=/api/auth/rules",
+        "--set=bundles.cvat.polling.min_delay_seconds=5",
+        "--set=bundles.cvat.polling.max_delay_seconds=15"
+      ],
+      "cpus": 0.5,
+      "mem_limit": "256m"
+    },
+    "cvat_ui": {
+      "image": "cvat/ui@sha256:d317c320fbcd60f1e07e9529706bd5d3af6ae9e40d659ac9449d655f3d71b47e",
+      "restart": "unless-stopped",
+      "depends_on": [
+        "cvat_server"
+      ],
+      "networks": [
+        "cvat"
+      ],
+      "cpus": 0.5,
+      "mem_limit": "256m",
+      "labels": {
+        "traefik.enable": "true",
+        "traefik.http.services.cvat-ui.loadbalancer.server.port": "8000",
+        "traefik.http.routers.cvat-ui.rule": "Host(`localhost`) || Host(`127.0.0.1`)",
+        "traefik.http.routers.cvat-ui.entrypoints": "web"
+      }
+    },
+    "traefik": {
+      "image": "traefik@sha256:31267173a15b4944e797a76ffd9c419707c8d8b32fe5b610f80cd0cfa05f372d",
+      "restart": "unless-stopped",
+      "ports": [
+        "127.0.0.1:8080:8080"
+      ],
+      "environment": {
+        "TRAEFIK_ENTRYPOINTS_web_ADDRESS": ":8080",
+        "TRAEFIK_PROVIDERS_DOCKER_EXPOSEDBYDEFAULT": "false",
+        "TRAEFIK_PROVIDERS_DOCKER_NETWORK": "alain-cvat_cvat",
+        "TRAEFIK_API_DASHBOARD": "false",
+        "TRAEFIK_GLOBAL_SENDANONYMOUSUSAGE": "false",
+        "TRAEFIK_GLOBAL_CHECKNEWVERSION": "false"
+      },
+      "volumes": [
+        "/var/run/docker.sock:/var/run/docker.sock:ro"
+      ],
+      "networks": [
+        "cvat"
+      ],
+      "cpus": 0.5,
+      "mem_limit": "256m"
+    },
+    "cvat_worker_utils": {
+      "image": "cvat/server@sha256:e4ff37f1b598b35e65d399230443c4dd4a60fe6131c8952239c7089ea3b518fb",
+      "restart": "unless-stopped",
+      "environment": {
+        "CVAT_POSTGRES_HOST": "cvat_db",
+        "CVAT_POSTGRES_PASSWORD": "${CVAT_DB_PASSWORD:?Run scripts/start-cvat.ps1 first}",
+        "CVAT_REDIS_INMEM_HOST": "cvat_redis_inmem",
+        "CVAT_REDIS_INMEM_PORT": "6379",
+        "CVAT_REDIS_ONDISK_HOST": "cvat_redis_ondisk",
+        "CVAT_REDIS_ONDISK_PORT": "6666",
+        "CVAT_LOG_IMPORT_ERRORS": "true",
+        "CVAT_ALLOW_STATIC_CACHE": "no",
+        "CVAT_NUM_PROXIES": "1",
+        "CVAT_ANALYTICS": "0",
+        "SMOKESCREEN_OPTS": "",
+        "ADAPTIVE_AUTO_ANNOTATION": "false",
+        "CVAT_BASE_URL": "http://localhost:8080",
+        "DJANGO_LOG_SERVER_HOST": "",
+        "DJANGO_LOG_SERVER_PORT": "8282",
+        "no_proxy": "cvat_db,cvat_redis_inmem,cvat_redis_ondisk,cvat-server,opa,localhost,127.0.0.1",
+        "NUMPROCS": "1",
+        "CVAT_REDIS_INMEM_PASSWORD": ""
+      },
+      "volumes": [
+        "cvat_data:/home/django/data",
+        "cvat_keys:/home/django/keys",
+        "cvat_logs:/home/django/logs"
+      ],
+      "networks": [
+        "cvat"
+      ],
+      "cpus": 1,
+      "mem_limit": "1536m",
+      "pids_limit": 512,
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "command": [
+        "run",
+        "worker",
+        "notifications",
+        "cleaning"
+      ],
+      "depends_on": {
+        "cvat_db": {
+          "condition": "service_healthy"
+        },
+        "cvat_redis_inmem": {
+          "condition": "service_started"
+        },
+        "cvat_redis_ondisk": {
+          "condition": "service_started"
+        }
+      }
+    },
+    "cvat_worker_import": {
+      "image": "cvat/server@sha256:e4ff37f1b598b35e65d399230443c4dd4a60fe6131c8952239c7089ea3b518fb",
+      "restart": "unless-stopped",
+      "environment": {
+        "CVAT_POSTGRES_HOST": "cvat_db",
+        "CVAT_POSTGRES_PASSWORD": "${CVAT_DB_PASSWORD:?Run scripts/start-cvat.ps1 first}",
+        "CVAT_REDIS_INMEM_HOST": "cvat_redis_inmem",
+        "CVAT_REDIS_INMEM_PORT": "6379",
+        "CVAT_REDIS_ONDISK_HOST": "cvat_redis_ondisk",
+        "CVAT_REDIS_ONDISK_PORT": "6666",
+        "CVAT_LOG_IMPORT_ERRORS": "true",
+        "CVAT_ALLOW_STATIC_CACHE": "no",
+        "CVAT_NUM_PROXIES": "1",
+        "CVAT_ANALYTICS": "0",
+        "SMOKESCREEN_OPTS": "",
+        "ADAPTIVE_AUTO_ANNOTATION": "false",
+        "CVAT_BASE_URL": "http://localhost:8080",
+        "DJANGO_LOG_SERVER_HOST": "",
+        "DJANGO_LOG_SERVER_PORT": "8282",
+        "no_proxy": "cvat_db,cvat_redis_inmem,cvat_redis_ondisk,cvat-server,opa,localhost,127.0.0.1",
+        "NUMPROCS": "1"
+      },
+      "volumes": [
+        "cvat_data:/home/django/data",
+        "cvat_keys:/home/django/keys",
+        "cvat_logs:/home/django/logs"
+      ],
+      "networks": [
+        "cvat"
+      ],
+      "cpus": 1,
+      "mem_limit": "1536m",
+      "pids_limit": 512,
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "command": [
+        "run",
+        "worker",
+        "import",
+        "--with-scheduler"
+      ],
+      "depends_on": {
+        "cvat_db": {
+          "condition": "service_healthy"
+        },
+        "cvat_redis_inmem": {
+          "condition": "service_started"
+        },
+        "cvat_redis_ondisk": {
+          "condition": "service_started"
+        }
+      }
+    },
+    "cvat_worker_export": {
+      "image": "cvat/server@sha256:e4ff37f1b598b35e65d399230443c4dd4a60fe6131c8952239c7089ea3b518fb",
+      "restart": "unless-stopped",
+      "environment": {
+        "CVAT_POSTGRES_HOST": "cvat_db",
+        "CVAT_POSTGRES_PASSWORD": "${CVAT_DB_PASSWORD:?Run scripts/start-cvat.ps1 first}",
+        "CVAT_REDIS_INMEM_HOST": "cvat_redis_inmem",
+        "CVAT_REDIS_INMEM_PORT": "6379",
+        "CVAT_REDIS_ONDISK_HOST": "cvat_redis_ondisk",
+        "CVAT_REDIS_ONDISK_PORT": "6666",
+        "CVAT_LOG_IMPORT_ERRORS": "true",
+        "CVAT_ALLOW_STATIC_CACHE": "no",
+        "CVAT_NUM_PROXIES": "1",
+        "CVAT_ANALYTICS": "0",
+        "SMOKESCREEN_OPTS": "",
+        "ADAPTIVE_AUTO_ANNOTATION": "false",
+        "CVAT_BASE_URL": "http://localhost:8080",
+        "DJANGO_LOG_SERVER_HOST": "",
+        "DJANGO_LOG_SERVER_PORT": "8282",
+        "no_proxy": "cvat_db,cvat_redis_inmem,cvat_redis_ondisk,cvat-server,opa,localhost,127.0.0.1",
+        "NUMPROCS": "1"
+      },
+      "volumes": [
+        "cvat_data:/home/django/data",
+        "cvat_keys:/home/django/keys",
+        "cvat_logs:/home/django/logs"
+      ],
+      "networks": [
+        "cvat"
+      ],
+      "cpus": 1,
+      "mem_limit": "1536m",
+      "pids_limit": 512,
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "command": [
+        "run",
+        "worker",
+        "export",
+        "--with-scheduler"
+      ],
+      "depends_on": {
+        "cvat_db": {
+          "condition": "service_healthy"
+        },
+        "cvat_redis_inmem": {
+          "condition": "service_started"
+        },
+        "cvat_redis_ondisk": {
+          "condition": "service_started"
+        }
+      }
+    },
+    "cvat_worker_annotation": {
+      "image": "cvat/server@sha256:e4ff37f1b598b35e65d399230443c4dd4a60fe6131c8952239c7089ea3b518fb",
+      "restart": "unless-stopped",
+      "environment": {
+        "CVAT_POSTGRES_HOST": "cvat_db",
+        "CVAT_POSTGRES_PASSWORD": "${CVAT_DB_PASSWORD:?Run scripts/start-cvat.ps1 first}",
+        "CVAT_REDIS_INMEM_HOST": "cvat_redis_inmem",
+        "CVAT_REDIS_INMEM_PORT": "6379",
+        "CVAT_REDIS_ONDISK_HOST": "cvat_redis_ondisk",
+        "CVAT_REDIS_ONDISK_PORT": "6666",
+        "CVAT_LOG_IMPORT_ERRORS": "true",
+        "CVAT_ALLOW_STATIC_CACHE": "no",
+        "CVAT_NUM_PROXIES": "1",
+        "CVAT_ANALYTICS": "0",
+        "SMOKESCREEN_OPTS": "",
+        "ADAPTIVE_AUTO_ANNOTATION": "false",
+        "CVAT_BASE_URL": "http://localhost:8080",
+        "DJANGO_LOG_SERVER_HOST": "",
+        "DJANGO_LOG_SERVER_PORT": "8282",
+        "no_proxy": "cvat_db,cvat_redis_inmem,cvat_redis_ondisk,cvat-server,opa,localhost,127.0.0.1",
+        "NUMPROCS": "1"
+      },
+      "volumes": [
+        "cvat_data:/home/django/data",
+        "cvat_keys:/home/django/keys",
+        "cvat_logs:/home/django/logs"
+      ],
+      "networks": [
+        "cvat"
+      ],
+      "cpus": 1,
+      "mem_limit": "1536m",
+      "pids_limit": 512,
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "command": [
+        "run",
+        "worker",
+        "annotation"
+      ],
+      "depends_on": {
+        "cvat_db": {
+          "condition": "service_healthy"
+        },
+        "cvat_redis_inmem": {
+          "condition": "service_started"
+        },
+        "cvat_redis_ondisk": {
+          "condition": "service_started"
+        }
+      }
+    },
+    "cvat_worker_chunks": {
+      "image": "cvat/server@sha256:e4ff37f1b598b35e65d399230443c4dd4a60fe6131c8952239c7089ea3b518fb",
+      "restart": "unless-stopped",
+      "environment": {
+        "CVAT_POSTGRES_HOST": "cvat_db",
+        "CVAT_POSTGRES_PASSWORD": "${CVAT_DB_PASSWORD:?Run scripts/start-cvat.ps1 first}",
+        "CVAT_REDIS_INMEM_HOST": "cvat_redis_inmem",
+        "CVAT_REDIS_INMEM_PORT": "6379",
+        "CVAT_REDIS_ONDISK_HOST": "cvat_redis_ondisk",
+        "CVAT_REDIS_ONDISK_PORT": "6666",
+        "CVAT_LOG_IMPORT_ERRORS": "true",
+        "CVAT_ALLOW_STATIC_CACHE": "no",
+        "CVAT_NUM_PROXIES": "1",
+        "CVAT_ANALYTICS": "0",
+        "SMOKESCREEN_OPTS": "",
+        "ADAPTIVE_AUTO_ANNOTATION": "false",
+        "CVAT_BASE_URL": "http://localhost:8080",
+        "DJANGO_LOG_SERVER_HOST": "",
+        "DJANGO_LOG_SERVER_PORT": "8282",
+        "no_proxy": "cvat_db,cvat_redis_inmem,cvat_redis_ondisk,cvat-server,opa,localhost,127.0.0.1",
+        "NUMPROCS": "1"
+      },
+      "volumes": [
+        "cvat_data:/home/django/data",
+        "cvat_keys:/home/django/keys",
+        "cvat_logs:/home/django/logs"
+      ],
+      "networks": [
+        "cvat"
+      ],
+      "cpus": 1,
+      "mem_limit": "1536m",
+      "pids_limit": 512,
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "command": [
+        "run",
+        "worker",
+        "chunks"
+      ],
+      "depends_on": {
+        "cvat_db": {
+          "condition": "service_healthy"
+        },
+        "cvat_redis_inmem": {
+          "condition": "service_started"
+        },
+        "cvat_redis_ondisk": {
+          "condition": "service_started"
+        }
+      }
+    }
+  },
+  "volumes": {
+    "cvat_db": {},
+    "cvat_data": {},
+    "cvat_keys": {},
+    "cvat_logs": {},
+    "cvat_inmem_db": {},
+    "cvat_cache_db": {}
+  },
+  "networks": {
+    "cvat": {}
+  }
+}

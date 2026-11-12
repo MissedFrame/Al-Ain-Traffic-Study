@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "request_id": "alain-pilot-preliminary-readiness",
+  "dataset_root": "data/training/alain-study-v1-pilot",
+  "protocol": "config/validation/evaluation-protocol.draft.json",
+  "bundle_manifest": null,
+  "evaluation_input": null
+}
