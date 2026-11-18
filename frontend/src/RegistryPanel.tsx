@@ -84,6 +84,7 @@ export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilit
   const [cameraName, setCameraName] = useState('')
   const [cameraMediaPath, setCameraMediaPath] = useState(expectedMediaPath)
   const refreshRef = useRef<((includeCatalogs?: boolean) => void) | null>(null)
+  const refreshGenerationRef = useRef(0)
 
   const activeCamera = registryStatus?.active_camera ?? null
   const activeSiteTimezone = sites.find((site) => site.id === activeCamera?.site_id)?.timezone_name ?? 'Asia/Dubai'
@@ -120,27 +121,29 @@ export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilit
       if (!active || controller) return
       controller = new AbortController()
       const currentController = controller
+      const requestGeneration = refreshGenerationRef.current
+      const isCurrent = () => active && requestGeneration === refreshGenerationRef.current
       setRefreshing(true)
       try {
         const nextStatus = await getRegistryStatus(currentController.signal)
-        if (!active) return
+        if (!isCurrent()) return
         setRegistryStatus(nextStatus)
         setRegistryError(null)
         setCheckedAt(new Date().toISOString())
 
         try {
           const cameraResult = await getRegistryCameras(currentController.signal)
-          if (!active) return
+          if (!isCurrent()) return
           setCameras(cameraResult.items)
           if (includeCatalogs) {
             const siteResult = await getRegistrySites(currentController.signal)
-            if (!active) return
+            if (!isCurrent()) return
             setSites(siteResult.items)
             setCatalogLoaded(true)
           }
           setCatalogError(null)
         } catch (error) {
-          if (!active || currentController.signal.aborted) return
+          if (!isCurrent() || currentController.signal.aborted) return
           if (includeCatalogs) setCatalogLoaded(false)
           setCatalogError(errorText(error, 'Could not load registered sites and cameras.'))
         }
@@ -148,11 +151,11 @@ export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilit
         if (nextStatus.active_camera_id) {
           try {
             const result = await getRegistryTracks(nextStatus.active_camera_id, 25, null, currentController.signal)
-            if (!active) return
+            if (!isCurrent()) return
             setTracks(result.items)
             setTracksError(null)
           } catch (error) {
-            if (!active || currentController.signal.aborted) return
+            if (!isCurrent() || currentController.signal.aborted) return
             setTracksError(errorText(error, 'Could not load recent saved tracks.'))
           }
         } else {
@@ -160,7 +163,7 @@ export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilit
           setTracksError(null)
         }
       } catch (error) {
-        if (active && !currentController.signal.aborted) {
+        if (isCurrent() && !currentController.signal.aborted) {
           setRegistryStatus(null)
           setTracks([])
           setRegistryError(errorText(error, 'Could not read registry status.'))
@@ -248,6 +251,7 @@ export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilit
     setMutationError(null)
     try {
       const result = await activateRegistryCamera(camera.id)
+      refreshGenerationRef.current += 1
       setCameras((current) => current.map((item) => ({ ...item, is_active: item.id === result.active_camera.id })))
       setRegistryStatus((current) => current ? {
         ...current,

@@ -59,6 +59,9 @@ def evaluate_references(document):
 
 def evaluate_study(document, project_root, derived=None):
     study=validate_study(document);derived=derived or {}
+    if study['schema_version']==3:
+        from .prototype_reports import evaluate_prototype
+        return evaluate_prototype(study,project_root,derived.get('snapshot') or {})
     references=evaluate_references(study)
     pipeline=inspect_pipeline(Path(project_root),study['readiness_request'])
     recording=derived.get('recording',{'state':'not_checked','reason':'recording_adapter_not_supplied'})

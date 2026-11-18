@@ -113,7 +113,7 @@ class PostgresCapacityTests(unittest.TestCase):
             url='/api/studies/'+self.study['study_id']
             response=client.post(url+'/evaluate',json={});self.assertEqual(response.status_code,200,response.text)
             evaluation=response.json()['evaluation'];descriptor=evaluation['snapshot']
-            self.assertEqual(descriptor['counts'],{'events':n,'turning_events':n,'assessments':0})
+            self.assertEqual(descriptor['counts'],{'events':n,'turning_events':n,'assessments':0,'speed_measurements':0,'speed_timing_diagnostics':0})
             self.assertFalse(set(descriptor)&{'events','turning_events','assessments','turning_analysis'})
             self.assertNotIn('passage_coverage_buckets',descriptor['provenance'])
             self.assertLess(len(response.content),64000)
@@ -228,7 +228,7 @@ class PostgresCapacityTests(unittest.TestCase):
                     self.assertEqual(row['id'],str(UUID(int=i)));self.assertEqual(row['study_class'],'')
                 self.assertEqual(i,n)
             evaluation=json.loads((package/'evaluation.json').read_text('utf-8'))
-            self.assertEqual(evaluation['snapshot']['counts'],{'events':n,'turning_events':n,'assessments':0})
+            self.assertEqual(evaluation['snapshot']['counts'],{'events':n,'turning_events':n,'assessments':0,'speed_measurements':0,'speed_timing_diagnostics':0})
             self.assertFalse(set(evaluation['snapshot'])&{'events','turning_events','assessments'})
             self.assertFalse(evaluation['field_acceptance'])
             result={'state':'actual_private_postgres_20003_operator_job_completed','generated_non_field':True,'field_acceptance':False,

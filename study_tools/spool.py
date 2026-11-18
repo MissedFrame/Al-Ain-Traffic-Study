@@ -11,11 +11,18 @@ import re
 from pathlib import Path
 import shutil
 import sqlite3
+import tempfile
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from dataset_tools.paths import _absolute_path_without_reparse, safe_file
 from .contracts import canonical, digest, aware, CLASSES, MAX_BYTES
+from .speed_reports import (SPEED_TIME_BASIS, SPEED_GROUP_COLUMNS, SPEED_RAW_COLUMNS,
+    SPEED_SUMMARY_COLUMNS, PERCENTILE_CONVENTION, SpeedAccumulator,
+    validate_speed_row, validate_speed_summary)
+from .speed_reports import (OBSERVATION_SPEED_RAW_COLUMNS, SPEED_TIMING_DIAGNOSTIC_COLUMNS,
+    OBSERVATION_SPEED_TIME_BASIS, validate_observation_speed_row, validate_speed_timing_diagnostic,
+    speed_time_basis, speed_timing_diagnostic_scope)
 
 CHUNK = 1024 * 1024
 MAX_ROW_BYTES = 4 * CHUNK
@@ -35,14 +42,17 @@ def cancellation_scope(event):
 def check_cancelled():
     event=_CANCEL.get()
     if event is not None and event.is_set():raise InterruptedError('Package job interrupted before publication')
-RAW_COLUMNS = {
+BASE_RAW_COLUMNS = {
  'events': ['id','occurred_at','session_id','camera_id','track_id','line_id','source_track_id','direction','line_version','line_config_sha256','observed_label','route','study_class','reference_id','context_sha256'],
  'turning_events': ['id','occurred_at','exited_at','session_id','camera_id','track_id','configuration_id','source_track_id','route','from_approach','to_approach','turn','observed_label','study_class','reference_id','config_sha256'],
  'assessments': ['id','session_id','camera_id','source_track_id','assessment_status','study_class','payload_sha256','completed_at','bundle_id','taxonomy_version'],
 }
+RAW_COLUMNS = {**BASE_RAW_COLUMNS, 'speed_measurements':SPEED_RAW_COLUMNS}
 ANCILLARY = {'sites','cameras','counting_lines','turning_configurations','models','sessions',
-             'passage_coverage_buckets','turning_coverage_buckets','turning_analysis'}
+             'passage_coverage_buckets','turning_coverage_buckets','turning_analysis','speed_summary'}
 TABLES = set(RAW_COLUMNS) | ANCILLARY
+OBSERVATION_RAW_COLUMNS = {**BASE_RAW_COLUMNS,'speed_measurements':OBSERVATION_SPEED_RAW_COLUMNS,
+                          'speed_timing_diagnostics':SPEED_TIMING_DIAGNOSTIC_COLUMNS}
 SOURCE_COLUMNS = ['camera_id','line_id','line_version','line_config_sha256','context_sha256','direction']
 VOLUME_COLUMNS = ['interval_minutes','source_index','source_group',*SOURCE_COLUMNS,'bucket_start_local','observed_passages','coverage','timezone']
 SOURCE_MAP_COLUMNS = ['source_index','source_group',*SOURCE_COLUMNS]
@@ -88,9 +98,46 @@ def durable_json(path,value,limit=MAX_BYTES):
         handle.write(data);handle.flush();os.fsync(handle.fileno())
 
 
-def validate_row(name,row,columns):
+def raw_columns_for_version(version):
+    if type(version) is not int or version not in (2,3,4,5):raise ValueError('Unsupported snapshot schema version')
+    if version==5:
+        from .prototype_reports import OPERATOR_REVIEW_COLUMNS, REVIEW_SELECTION_COLUMNS
+        return {**BASE_RAW_COLUMNS,'operator_reviews':OPERATOR_REVIEW_COLUMNS,'review_selections':REVIEW_SELECTION_COLUMNS}
+    return OBSERVATION_RAW_COLUMNS if version==4 else RAW_COLUMNS if version==3 else BASE_RAW_COLUMNS
+
+
+def _validate_timing_provenance(provenance,selection):
+    start,end=aware(selection['start']),aware(selection['end'])
+    if not selection['camera_ids'] or end<=start or (end-start).total_seconds()>31*86400:
+        raise ValueError('Observation/diagnostic snapshot requires bounded cameras and time selection')
+    if (provenance.get('speed_time_basis')!=OBSERVATION_SPEED_TIME_BASIS
+            or provenance.get('speed_selected_instant')!='section_traversal_completion'
+            or provenance.get('speed_timing_precision')!='utc_microsecond_half_even'
+            or provenance.get('speed_timing_diagnostic_scope')!=speed_timing_diagnostic_scope(selection)):
+        raise ValueError('Observation snapshot timing/diagnostic provenance mismatch')
+
+
+def validate_row(name,row,columns,*,schema_version=None):
     if type(row) is not dict or set(row)!=set(columns):
         raise ValueError('Snapshot row does not match declared columns')
+    if name in ('operator_reviews','review_selections'):
+        if schema_version!=5:raise ValueError('Operator review evidence requires snapshot5')
+        from .prototype_reports import validate_operator_review_row, validate_review_selection_row
+        (validate_operator_review_row if name=='operator_reviews' else validate_review_selection_row)(row)
+        return
+    if name=='speed_measurements':
+        if schema_version==4:
+            result=validate_observation_speed_row(row)
+            if row['observed_at']!=result['observed_at']:raise ValueError('Observation wire timestamp must be canonical UTC microseconds')
+        elif schema_version in (None,3):validate_speed_row(row)
+        else:raise ValueError('Speed evidence requires snapshot schema3 or4')
+        return
+    if name=='speed_timing_diagnostics':
+        if schema_version!=4:raise ValueError('Timing diagnostics require snapshot schema4')
+        validate_speed_timing_diagnostic(row);return
+    if name=='speed_summary':
+        if schema_version==2:raise ValueError('Speed summary requires snapshot schema3 or4')
+        validate_speed_summary(row,time_basis=speed_time_basis(schema_version or 3));return
     if name in RAW_COLUMNS:
         identity(row['id'])
         for key in ('session_id','camera_id'): identity(row[key])
@@ -124,7 +171,9 @@ def validate_row(name,row,columns):
 
 
 class SpoolWriter:
-    def __init__(self,root,study):
+    def __init__(self,root,study,*,schema_version=None):
+        if schema_version is not None:raw_columns_for_version(schema_version)
+        self.schema_version=schema_version
         self.root=_absolute_path_without_reparse(Path(root));self.study=study
         self.snapshot_id=str(uuid4());self.entries=[];self.total=0
         parent=self.root/'data'/'studies'/identity(study['study_id'])/'snapshots'
@@ -137,14 +186,23 @@ class SpoolWriter:
         self.destination=parent/self.snapshot_id
 
     def write(self,name,columns,rows,order):
-        if name not in TABLES or name in {row['name'] for row in self.entries}:
+        version=self.schema_version or 3
+        allowed=set(raw_columns_for_version(version))|ANCILLARY
+        if version==2:allowed.discard('speed_summary')
+        if version==5:allowed.discard('speed_summary')
+        if name not in allowed or name in {row['name'] for row in self.entries}:
             raise ValueError('Unexpected/duplicate snapshot table')
         if not columns or len(set(columns))!=len(columns) or not set(order)<=set(columns):
             raise ValueError('Invalid snapshot table columns/order')
         count=0;size=0;hashed=hashlib.sha256();previous=None
         with (self.path/(name+'.jsonl')).open('xb') as handle:
             for value in rows:
-                row=normalized(dict(value));validate_row(name,row,columns)
+                row=normalized(dict(value))
+                if version==4 and name=='speed_measurements':
+                    # PG-aware datetime/offset spellings normalize to one wire
+                    # projection, without changing timing JSON or its hash.
+                    row['observed_at']=validate_observation_speed_row(row)['observed_at']
+                validate_row(name,row,columns,schema_version=version)
                 key=tuple(row[column] for column in order)
                 if previous is not None and key<=previous: raise ValueError('Snapshot row identity/order conflict')
                 previous=key;data=canonical(row)+b'\n'
@@ -158,8 +216,20 @@ class SpoolWriter:
         self.entries.append(entry);return entry
 
     def publish(self,provenance,peaks):
-        counts={name:next(row['rows'] for row in self.entries if row['name']==name) for name in RAW_COLUMNS}
-        manifest={'schema_version':2,'storage':'jsonl_spool','snapshot_id':self.snapshot_id,
+        names={row['name'] for row in self.entries}
+        speed=bool(names & {'speed_measurements','speed_summary'})
+        version=self.schema_version or (3 if speed else 2)
+        raw=raw_columns_for_version(version)
+        required=set(raw)|({'speed_summary'} if version in (3,4) else set())
+        if version==5:
+            from .prototype_reports import PROTOTYPE_SNAPSHOT_TABLES, validate_snapshot_provenance
+            required=set(PROTOTYPE_SNAPSHOT_TABLES)
+            if names!=required:raise ValueError('Prototype snapshot table inventory mismatch')
+            validate_snapshot_provenance(self.study,provenance)
+        if not required<=names:raise ValueError('Snapshot required population missing')
+        if version==4:_validate_timing_provenance(provenance,self.study['source_selection'])
+        counts={name:next(row['rows'] for row in self.entries if row['name']==name) for name in raw}
+        manifest={'schema_version':version,'storage':'jsonl_spool','snapshot_id':self.snapshot_id,
             'study_id':self.study['study_id'],'revision':self.study['revision'],'input_sha256':digest(self.study),
             'selection':self.study['source_selection'],'timezone':self.study['timezone'],
             'created_at':datetime.now(timezone.utc).isoformat(),'tables':self.entries,
@@ -171,7 +241,7 @@ class SpoolWriter:
         if self.destination.exists(): raise FileExistsError('Snapshot identity already exists')
         check_cancelled()
         os.rename(self.path,self.destination)
-        return {'schema_version':2,'storage':'jsonl_spool','snapshot_id':self.snapshot_id,
+        return {'schema_version':version,'storage':'jsonl_spool','snapshot_id':self.snapshot_id,
             'study_id':self.study['study_id'],'revision':self.study['revision'],'input_sha256':digest(self.study),
             'manifest_ref':(self.destination/'manifest.json').relative_to(self.root).as_posix(),
             'manifest_sha256':sha,'counts':counts,'provenance':{**provenance,'snapshot_sha256':sha},'peaks':peaks}
@@ -193,7 +263,9 @@ class SpoolReader:
         sid=identity(descriptor['snapshot_id']);study_id=identity(study['study_id'])
         expected=f'data/studies/{study_id}/snapshots/{sid}/manifest.json'
         if descriptor.get('manifest_ref')!=expected: raise ValueError('Snapshot manifest path binding failed')
-        for key,value in [('schema_version',2),('storage','jsonl_spool'),('study_id',study_id),('revision',study['revision']),('input_sha256',digest(study))]:
+        version=descriptor.get('schema_version')
+        raw=raw_columns_for_version(version)
+        for key,value in [('storage','jsonl_spool'),('study_id',study_id),('revision',study['revision']),('input_sha256',digest(study))]:
             if descriptor.get(key)!=value: raise ValueError('Snapshot study/revision/input binding failed')
         path=safe_file(self.root,expected)
         if path.stat().st_size>MAX_BYTES: raise ValueError('Snapshot manifest exceeds metadata bound')
@@ -206,18 +278,33 @@ class SpoolReader:
             raise ValueError('Snapshot selection/timezone binding mismatch')
         if {**self.manifest.get('provenance',{}),'snapshot_sha256':descriptor['manifest_sha256']} != descriptor.get('provenance'):
             raise ValueError('Snapshot provenance binding mismatch')
+        if version==4:_validate_timing_provenance(self.manifest['provenance'],self.manifest['selection'])
+        if version==5:
+            from .prototype_reports import validate_snapshot_provenance
+            validate_snapshot_provenance(study,self.manifest['provenance'])
         entries=self.manifest.get('tables')
         if type(entries) is not list or len(entries)>MAX_TABLES: raise ValueError('Snapshot table inventory exceeds bound')
         self.entries={}
         for entry in entries:
             name=entry['name']
-            if name not in TABLES or name in self.entries: raise ValueError('Snapshot table inventory conflict')
-            if name in RAW_COLUMNS and entry['columns']!=RAW_COLUMNS[name]: raise ValueError('Snapshot raw column schema mismatch')
+            if name not in set(raw)|ANCILLARY or name in self.entries: raise ValueError('Snapshot table inventory conflict')
+            if name in raw and entry['columns']!=raw[name]: raise ValueError('Snapshot raw column schema mismatch')
+            if name=='speed_summary' and entry['columns']!=SPEED_SUMMARY_COLUMNS:raise ValueError('Snapshot speed summary schema mismatch')
+            if name in ('speed_measurements','speed_summary','speed_timing_diagnostics'):
+                if version not in (3,4) or name=='speed_timing_diagnostics' and version!=4:raise ValueError('Speed evidence requires matching snapshot version')
+                if entry['order']!=(SPEED_GROUP_COLUMNS if name=='speed_summary' else ['id']):raise ValueError('Snapshot speed ordering schema mismatch')
             if not entry['order'] or not set(entry['order'])<=set(entry['columns']): raise ValueError('Snapshot ordering schema mismatch')
             if type(entry['rows']) is not int or entry['rows']<0 or type(entry['bytes']) is not int or entry['bytes']<0: raise ValueError('Invalid snapshot table counts')
             self.entries[name]=entry
-        if not set(RAW_COLUMNS)<=set(self.entries): raise ValueError('Snapshot raw population missing')
-        for name in RAW_COLUMNS:
+        required=set(raw)|({'speed_summary'} if version in (3,4) else set())
+        if version==5:
+            from .prototype_reports import PROTOTYPE_SNAPSHOT_TABLES
+            required=set(PROTOTYPE_SNAPSHOT_TABLES)
+            if set(self.entries)!=required:raise ValueError('Prototype snapshot table inventory mismatch')
+        if not required<=set(self.entries): raise ValueError('Snapshot raw population missing')
+        if type(descriptor.get('counts')) is not dict or set(descriptor['counts'])!=set(raw):raise ValueError('Snapshot count inventory mismatch')
+        for name in raw:
+            if type(descriptor['counts'][name]) is not int or descriptor['counts'][name]<0:raise ValueError('Invalid snapshot population count')
             if self.entries[name]['rows']!=descriptor['counts'][name]: raise ValueError('Snapshot population count mismatch')
 
     def rows(self,name):
@@ -237,7 +324,7 @@ class SpoolReader:
                 if len(data)>MAX_ROW_BYTES or not data.endswith(b'\n'): raise ValueError('Snapshot member has oversized/partial row')
                 hashed.update(data);size+=len(data);count+=1
                 if count%512==0:check_cancelled()
-                row=json.loads(data);validate_row(name,row,entry['columns'])
+                row=json.loads(data);validate_row(name,row,entry['columns'],schema_version=self.descriptor['schema_version'])
                 if canonical(row)+b'\n'!=data: raise ValueError('Snapshot member is not canonical finite JSONL')
                 key=tuple(row[column] for column in entry['order'])
                 if previous is not None and key<=previous: raise ValueError('Snapshot row identity/order conflict')
@@ -248,6 +335,46 @@ class SpoolReader:
     def verify(self):
         for name in self.entries:
             for _ in self.rows(name): pass
+
+
+def speed_summary_rows(reader):
+    """Yield complete exact populations after validating retained raw/summary parity.
+
+    The iterator must be exhausted before a report is published. Historical schema2
+    has no captured speed population; callers determine that status from its version.
+    """
+    from itertools import zip_longest
+    if reader.descriptor['schema_version']==2:return
+    with tempfile.TemporaryDirectory(prefix='study-speed-') as temporary:
+        disk_preflight(temporary)
+        version=reader.descriptor['schema_version']
+        accumulator=SpeedAccumulator(Path(temporary)/'speed.sqlite',time_basis=speed_time_basis(version))
+        try:
+            for index,row in enumerate(reader.rows('speed_measurements')):
+                if index%512==0:disk_preflight(temporary)
+                # Selection is evidence too: a retained row cannot escape the bound scope.
+                selection=reader.manifest['selection'];stamp=aware(row['observed_at'] if version==4 else row['created_at'])
+                if row['camera_id'] not in selection['camera_ids'] or not aware(selection['start'])<=stamp<aware(selection['end']):
+                    raise SnapshotIntegrityError('Retained speed row lies outside snapshot selection')
+                accumulator.add(row)
+            if version==4:
+                for row in speed_timing_diagnostic_rows(reader):
+                    if accumulator.db.execute('SELECT 1 FROM speed WHERE id=?',(row['id'],)).fetchone():
+                        raise SnapshotIntegrityError('Measurement appears in both known and unknown timing populations')
+            for computed,retained in zip_longest(accumulator.rows(),reader.rows('speed_summary')):
+                if computed!=retained:raise SnapshotIntegrityError('Retained speed summary does not reconcile with raw evidence')
+                yield retained
+        finally:accumulator.close()
+
+
+def speed_timing_diagnostic_rows(reader):
+    """Only the separately frozen ingestion diagnostic universe, never known N."""
+    if reader.descriptor['schema_version']!=4:return
+    scope=reader.manifest['provenance']['speed_timing_diagnostic_scope']
+    for row in reader.rows('speed_timing_diagnostics'):
+        if row['camera_id'] not in scope['camera_ids'] or not aware(scope['start'])<=aware(row['created_at'])<aware(scope['end']):
+            raise SnapshotIntegrityError('Unknown timing row lies outside its ingestion diagnostic scope')
+        yield row
 
 
 class Summaries:

@@ -12,7 +12,7 @@ from openpyxl import load_workbook
 from study_tools.contracts import new_study, digest, canonical
 from study_tools.acceptance import evaluate_study
 from study_tools.reporting import build_package, EXCEL_DATA_ROWS
-from study_tools.spool import SpoolWriter, SpoolReader, RAW_COLUMNS, file_hash
+from study_tools.spool import SpoolWriter, SpoolReader, RAW_COLUMNS, BASE_RAW_COLUMNS, file_hash
 
 
 def generated(root,n=3):
@@ -30,7 +30,7 @@ def generated(root,n=3):
                 else:row.update(configuration_id=str(UUID(int=104)),exited_at='2026-11-10T01:01:02Z',route='north:through:south',from_approach='north',to_approach='south',turn='through',config_sha256='a'*64)
             else:row.update(assessment_status='unknown',completed_at='2026-11-10T01:01:02Z',payload_sha256='a'*64)
             yield row
-    for kind in RAW_COLUMNS:writer.write(kind,RAW_COLUMNS[kind],rows(kind),['id'])
+    for kind in BASE_RAW_COLUMNS:writer.write(kind,BASE_RAW_COLUMNS[kind],rows(kind),['id'])
     snapshot=writer.publish({'state':'read_only_snapshot','authoritative':True,'transaction':'repeatable_read_read_only',
         'selection':study['source_selection'],'coverage_acceptance':'not_established_by_frame_buckets','study_class_release_accepted':False},[])
     evaluation=evaluate_study(study,root,{'snapshot':snapshot})

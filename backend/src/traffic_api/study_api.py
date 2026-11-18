@@ -17,6 +17,7 @@ from study_tools.spool import SnapshotIntegrityError
 from traffic_api.study_store import StudyConflict, StudyStore
 from traffic_api.study_recording import compute_recording, operational_preflight, record_local_file, digest_file
 from traffic_api.study_speed import compute_speed
+from traffic_api.study_live_speed import compute_postgresql_speed
 from traffic_api.study_snapshot import snapshot_events
 from traffic_api.study_package_jobs import PackageJobs
 from traffic_api.turning_api import NoStoreRoute
@@ -45,7 +46,8 @@ async def payload(request):
         raise HTTPException(422, 'A bounded finite JSON object with unique fields is required') from None
 
 
-def create_study_router(*, project_root, require_control, session_factory=None, allowed_origins=None):
+def create_study_router(*, project_root, require_control, session_factory=None, allowed_origins=None,
+                        prototype_run_resolver=None, prototype_only=False):
     root = _absolute_path_without_reparse(Path(project_root))
     store = StudyStore(root)
     origins = frozenset(allowed_origins if allowed_origins is not None else (
@@ -77,9 +79,16 @@ def create_study_router(*, project_root, require_control, session_factory=None, 
             raise HTTPException(503,'Local study storage is unavailable; refresh before retry') from None
 
     def evaluate(document):
+        if document.get('schema_version')==3:
+            if prototype_run_resolver is None:raise SnapshotIntegrityError('Prototype run resolver is unavailable')
+            profile=document['prototype_profile']
+            run=prototype_run_resolver(profile['run_id'],profile['run_manifest_sha256'])
+            snapshot=snapshot_events(document,session_factory,project_root=root,prototype_run=run)
+            return evaluate_study(document,root,derived={'snapshot':snapshot})
         recording = compute_recording(document,root)
         speed = compute_speed(document,root)
         snapshot = snapshot_events(document,session_factory,project_root=root)
+        speed['postgresql'] = compute_postgresql_speed(document,snapshot,root)
         evaluation = evaluate_study(document,root,derived={'recording':recording,
             'speed':speed,'snapshot':snapshot})
         evaluation['preflight'] = operational_preflight(root,document,recording)
@@ -87,6 +96,8 @@ def create_study_router(*, project_root, require_control, session_factory=None, 
         return evaluation
 
     def generate_package(document,package_id=None):
+        if document.get('schema_version')==3 and document['prototype_profile']['expected_review_selection_sha256'] is None:
+            raise SnapshotIntegrityError('Preview and save a review selection before generating a package')
         evaluation=evaluate(document)
         study_id=document['study_id'];parent=store.directory(study_id)/'packages'
         parent.mkdir(exist_ok=True);_absolute_path_without_reparse(parent)
@@ -101,31 +112,45 @@ def create_study_router(*, project_root, require_control, session_factory=None, 
     # The application owner registers this manager's close() at shutdown.
     router.study_package_jobs=jobs
 
+    def require_profile(document):
+        if prototype_only and document.get('schema_version')!=3:
+            raise HTTPException(404,'Prototype study not found')
+        return document
+
+    def read_document(study_id):
+        return require_profile(store.read(study_id))
+
     @router.get('',dependencies=[Depends(local_read)])
     async def list_studies():
-        return {'items':await execute(store.list)}
+        documents=await execute(store.list)
+        return {'items':[row for row in documents if row.get('schema_version')==3] if prototype_only else documents}
 
     @router.post('',dependencies=[Depends(require_control)])
     async def create(request: Request):
         body = await payload(request)
+        require_profile(body)
         return {'study':await execute(store.create,body)}
 
     @router.get('/{study_id}',dependencies=[Depends(local_read)])
     async def read(study_id: str):
-        return {'study':await execute(store.read,study_id)}
+        return {'study':await execute(read_document,study_id)}
 
     @router.put('/{study_id}',dependencies=[Depends(require_control)])
     async def update(study_id: str,request: Request):
         body = await payload(request)
         if set(body) != {'expected_revision','study'}:
             raise HTTPException(422,'Expected revision and study are required')
+        if prototype_only:
+            await execute(read_document,study_id)
+            if type(body['study']) is not dict:raise HTTPException(422,'Prototype study object required')
+            require_profile(body['study'])
         return {'study':await execute(store.update,study_id,body['study'],body['expected_revision'])}
 
     @router.post('/{study_id}/evaluate',dependencies=[Depends(require_control)])
     async def evaluation(study_id: str,request: Request):
         if await payload(request) != {}:
             raise HTTPException(422,'Evaluation requires an empty object')
-        document = await execute(store.read,study_id)
+        document = await execute(read_document,study_id)
         return {'evaluation':await execute(evaluate,document)}
 
     @router.post('/{study_id}/package',dependencies=[Depends(require_control)])
@@ -141,10 +166,12 @@ def create_study_router(*, project_root, require_control, session_factory=None, 
     async def start_package_job(study_id: str,request: Request):
         body=await payload(request)
         if set(body)!={'expected_revision','job_id'}:raise HTTPException(422,'Package job requires expected_revision and a client UUID job_id')
+        if prototype_only:await execute(read_document,study_id)
         return {'job':await execute(jobs.submit,study_id,body['job_id'],body['expected_revision'])}
 
     @router.get('/{study_id}/package-jobs/{job_id}',dependencies=[Depends(local_read)])
     async def read_package_job(study_id: str,job_id: str):
+        if prototype_only:await execute(read_document,study_id)
         return {'job':await execute(jobs.get,study_id,job_id)}
 
     @router.post('/{study_id}/recording',dependencies=[Depends(require_control)])
@@ -219,6 +246,7 @@ def create_study_router(*, project_root, require_control, session_factory=None, 
     @router.get('/{study_id}/files/{package_id}/{filename}',dependencies=[Depends(local_read)])
     async def download(study_id: str,package_id: str,filename: str):
         def authorized():
+            if prototype_only:read_document(study_id)
             store.identity(package_id)
             directory = store.directory(study_id)/'packages'/package_id
             _absolute_path_without_reparse(directory)
@@ -237,4 +265,7 @@ def create_study_router(*, project_root, require_control, session_factory=None, 
         path = await execute(authorized)
         return FileResponse(path,filename=filename,headers={'Cache-Control':'no-store'})
 
+    if prototype_only:
+        safe={'list_studies','create','read','update','evaluation','start_package_job','read_package_job','download'}
+        router.routes[:]=[route for route in router.routes if getattr(route.endpoint,'__name__','') in safe]
     return router

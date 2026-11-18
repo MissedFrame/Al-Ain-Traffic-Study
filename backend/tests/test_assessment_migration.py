@@ -63,12 +63,14 @@ class AssessmentMigrationTests(unittest.TestCase):
                 return hashes
             with engine.begin() as connection:
                 before=fingerprint(connection)
-                self.migrate(connection,"head")
+                # Scope this reversible roundtrip to assessment history; later
+                # speed history intentionally rejects downgrade across its revision.
+                self.migrate(connection,"b5c9d021a630")
                 self.assertEqual(fingerprint(connection),before)
                 self.assertEqual(connection.scalar(text("SELECT count(*) FROM study_assessments")),0)
                 self.assertEqual(connection.execute(text("SELECT code FROM study_classes ORDER BY code")).scalars().all(),["HV","LV","MC","MV"])
                 self.assertEqual(connection.scalar(text("SELECT count(*) FROM vehicle_classes WHERE code='MC'")),0)
-                self.migrate(connection,"head")
+                self.migrate(connection,"b5c9d021a630")
                 self.assertEqual(fingerprint(connection),before)
             event,context=fixture(camera_id,sid,uuid4(),track=7)
             with factory() as db:
@@ -104,7 +106,7 @@ class AssessmentMigrationTests(unittest.TestCase):
                 self.assertEqual(fingerprint(connection),before)
                 self.migrate(connection,"a4b7c8d91e20",downgrade=True)
                 self.assertEqual(fingerprint(connection),before)
-                self.migrate(connection,"head")
+                self.migrate(connection,"b5c9d021a630")
                 self.assertEqual(fingerprint(connection),before)
                 self.assertEqual(connection.scalar(text("SELECT count(*) FROM study_assessments")),0)
 

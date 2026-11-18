@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 from threading import Event,RLock,Thread
+from time import monotonic,sleep
 from uuid import uuid4
 
 from dataset_tools.paths import _absolute_path_without_reparse,safe_file
@@ -75,7 +76,18 @@ class PackageJobs:
         temporary=path.parent/('.'+uuid4().hex+'.partial')
         try:
             durable_json(temporary,value,limit=JOB_MAX_BYTES)
-            os.replace(temporary,path)
+            deadline=monotonic()+.5
+            while True:
+                try:
+                    os.replace(temporary,path);break
+                except PermissionError as error:
+                    # An open Windows polling reader can briefly deny replace.
+                    # Retry only publication of these same durable bytes.
+                    if os.name!='nt' or getattr(error,'winerror',None) not in (5,32,33):raise
+                    remaining=deadline-monotonic()
+                    if remaining<=0:raise
+                    sleep(min(.01,remaining))
+                    if monotonic()>=deadline:raise
         finally:temporary.unlink(missing_ok=True)
 
     def _record(self,study_id,job_id):

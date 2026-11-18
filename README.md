@@ -2,7 +2,11 @@
 
 Local camera capture, CPU OpenTrafficCam detection/tracking, site/camera registration and PostgreSQL track storage for the Al Ain traffic study.
 
+The current **Review Studio prototype** adds recorded-video tracking overlays, explicitly started browser-camera CPU analysis, operator-drawn counting and turning geometry, review-assisted LV/MV/HV/MC assignments, and reports from saved recordings or eligible stopped live segments. Start with the [current system overview](docs/SYSTEM_OVERVIEW.md) for the architecture, operator workflow, storage and verification limits. Vehicle speed and standalone travel direction are excluded from this prototype; the experimental speed modules documented below remain separate. The configured local prototype uses `http://127.0.0.1:18086/prototype`; its private runtime assembly is not a one-command fresh-checkout installer.
+
 Experimental [CPU section-speed tracking](docs/LIVE_SPEED.md) now connects source video timestamps, two explicit measurement gates, immutable PostgreSQL evidence, and live per-track speed plus saved N/mean/P85. It is disabled until a calibration is configured. The reviewed [implementation summary](docs/evidence/SPEED_TRACKER_IMPLEMENTATION_2026_11_12.md) documents the supplied Short test. Its synthetic distance cannot establish actual road speeds or field acceptance. Raw videos, annotated frames and the embedded-video review remain local and are not redistributed here.
+
+[Study speed reporting](docs/LIVE_SPEED_REPORTS.md) connects saved experimental measurements to frozen study snapshots and draft PDF, Excel and CSV outputs. New schema4 selections use mapped completion observation time; measurements without retained timing enter a separate ingestion-scoped diagnostic population. Historical schema3 snapshots retain ingestion-time selection. Camera/session/calculation/direction populations stay separate. This experimental subsystem remains outside the current prototype's speed-excluded workflow.
 
 ## Project report and repository contents
 
@@ -50,6 +54,8 @@ classifier has been accepted or activated; approved reviewed footage is still
 required. Training outputs remain private and exploratory.
 
 ## Run locally
+
+This section describes the original RTSP application and its launchers. Review Studio uses a separate private prototype assembly described in the [system overview](docs/SYSTEM_OVERVIEW.md); these commands do not recreate that assembly.
 
 The [phase-4 live classifier foundation](docs/LIVE_CLASSIFICATION_TOOLS.md) is
 implemented behind a disabled feature flag: bounded CPU inference, separate
@@ -101,7 +107,7 @@ Restore the optional medium checkpoint/export with `.\scripts\setup-accuracy-mod
 
 Database credentials remain in ignored `.env`; do not overwrite an existing file with `.env.example`. On the development PC, Python 3.12.13/PostgreSQL 18.6 are under `.toolchain`, API packages are in `backend/.venv`, and dashboard packages are in `frontend/node_modules`. These local installations are not bundled in Git. OTVision and OTAnalytics use separate environments. The current relay uses the pinned Linux container; `third_party/MediaMTX` retains documentation and its licence only in the repository.
 
-Logs rotate in ignored `data/logs`. Latest annotated images remain in memory; video/images are not recorded. Validated track metadata now flows through a bounded background queue and local SQLite retry outbox into PostgreSQL. Saved counts and recent tracks are visible in the dashboard. Outbox/backup data is ignored by Git. All services are local to this PC. Camera settings and URLs are in `backend/src/traffic_api/settings.py`; the current live worker accepts the existing loopback RTSP path.
+In the original RTSP pipeline, logs rotate in ignored `data/logs` and latest annotated images remain in memory; that path does not record video/images. Validated track metadata flows through a bounded background queue and local SQLite retry outbox into PostgreSQL. Saved counts and recent tracks are visible in its dashboard. Review Studio separately retains recording copies and bounded review evidence as described in the system overview. Outbox/backup data is ignored by Git. Camera settings and URLs for the RTSP path are in `backend/src/traffic_api/settings.py`.
 
 The optional PowerShell helpers send the same explicit control requests as the dashboard:
 
@@ -128,4 +134,4 @@ $python = '.\.toolchain\python\cpython-3.12-windows-x86_64-none\python.exe'
 
 Frontend compilation: `npm run build` from `frontend`. Unit tests use fake processes and generated images/video. Offline benchmarks use a bundled OpenTrafficCam traffic fixture. Separate live USB/browser acceptance results are recorded in the CPU optimization notes; camera operation always requires an explicit Start after API startup.
 
-[Registration and track persistence](docs/POSTGRES_TRACKING.md), [provisional vehicle passages](docs/VEHICLE_PASSAGE_COUNTING_2026_11_09.md) and [ordered turning movements](docs/TURNING_MOVEMENTS_2026_11_10.md) are implemented. They do not establish complete field-study accuracy. Camera calibration, an accepted trained Al Ain classifier, calibrated speed results, long-duration survey recording/coverage and the complete study report/export package remain acceptance gaps. [Offline event time and bounded quality diagnostics](docs/OFFLINE_REPLAY_AND_QUALITY.md) explain explicit file origins, receipt-time preview freshness and uncertainty limits. The [actual USB/PostgreSQL acceptance test](docs/USB_POSTGRES_LIVE_TEST.md) measured 27.7 analyzed fps with an earlier nano configuration over 59.5 seconds; that historical result does not establish current live performance. Capture is currently stopped. See the [November 9 CPU follow-up](docs/CPU_30FPS_FOLLOWUP_2026_11_09.md) for the selected serial CPU configuration and measured limits.
+[Registration and track persistence](docs/POSTGRES_TRACKING.md), [provisional vehicle passages](docs/VEHICLE_PASSAGE_COUNTING_2026_11_09.md) and [ordered turning movements](docs/TURNING_MOVEMENTS_2026_11_10.md) are implemented. They do not establish complete field-study accuracy. Review Studio now provides draft PDF, Excel and CSV packages. Camera calibration, an accepted trained Al Ain classifier, long-duration survey coverage and field acceptance remain gaps; calibrated speed belongs to the separate experimental subsystem. [Offline event time and bounded quality diagnostics](docs/OFFLINE_REPLAY_AND_QUALITY.md) explain explicit file origins, receipt-time preview freshness and uncertainty limits. The [actual USB/PostgreSQL acceptance test](docs/USB_POSTGRES_LIVE_TEST.md) measured 27.7 analyzed fps with an earlier nano configuration over 59.5 seconds; that historical result does not establish current live performance. Camera state depends on the operator's current session, not this document. See the [November 9 CPU follow-up](docs/CPU_30FPS_FOLLOWUP_2026_11_09.md) for the selected serial CPU configuration and measured limits.

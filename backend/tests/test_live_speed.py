@@ -485,10 +485,55 @@ class LiveSpeedPostgresTests(unittest.TestCase):
                     context.run_migrations()
             self.assertIn('speed_measurements', inspect(connection).get_table_names())
             self.assertEqual(fingerprint(), before)
-            expected = {column.name for column in SpeedMeasurement.__table__.columns}
-            self.assertEqual({column['name'] for column in inspect(connection).get_columns('speed_measurements')}, expected)
+            frozen_f8_columns = {'id','camera_id','session_id','source_track_id','source_epoch','calibration_id',
+                'calculation_sha256','direction','observed_label','speed_kmh','elapsed_seconds',
+                'payload_sha256','evidence','created_at'}
+            self.assertEqual({column['name'] for column in inspect(connection).get_columns('speed_measurements')}, frozen_f8_columns)
+            # Populate genuine f8 evidence BEFORE the actual next migration; no ORM
+            # with new columns is used against the historical fourteen-column table.
+            legacy_sid = uuid4()
+            legacy_measurement, _ = traversal(self.camera, legacy_sid, track=999)
+            connection.execute(text('INSERT INTO analysis_sessions(id,camera_id,model_version_id,started_at) '
+                'VALUES (:id,:camera,:model,:started)'),
+                {'id': legacy_sid, 'camera': self.camera, 'model': self.model, 'started': NOW})
+            connection.execute(text('INSERT INTO speed_measurements('
+                'id,camera_id,session_id,source_track_id,source_epoch,calibration_id,calculation_sha256,'
+                'direction,observed_label,speed_kmh,elapsed_seconds,payload_sha256,evidence) VALUES ('
+                ':id,:camera,:session,:track,:epoch,:calibration,:calculation,:direction,:label,:speed,:elapsed,'
+                ':payload,CAST(:evidence AS JSONB))'),
+                {'id': legacy_measurement['measurement_id'], 'camera': self.camera, 'session': legacy_sid,
+                 'track': 999, 'epoch': legacy_measurement['source_epoch'],
+                 'calibration': legacy_measurement['calibration_id'],
+                 'calculation': legacy_measurement['calibration']['calculation_sha256'],
+                 'direction': legacy_measurement['direction'], 'label': legacy_measurement['label'],
+                 'speed': legacy_measurement['speed_kmh'], 'elapsed': legacy_measurement['elapsed_seconds'],
+                 'payload': legacy_measurement['payload_sha256'], 'evidence': json.dumps(legacy_measurement, allow_nan=False)})
+            legacy_before = connection.execute(text('SELECT to_jsonb(s) FROM speed_measurements s WHERE id=:id'),
+                {'id': legacy_measurement['measurement_id']}).scalar_one()
+            other_tables_before = fingerprint()
+            timing_revision = script.get_revision('0a9c72de4b61')
+            self.assertEqual(timing_revision.down_revision, 'f810ab3d9624')
+            with EnvironmentContext(config, script, fn=lambda current, context: script._upgrade_revs(timing_revision.revision, current)) as context:
+                context.configure(connection=connection, target_metadata=Base.metadata)
+                with context.begin_transaction():
+                    context.run_migrations()
+            projection_columns = {'observed_at','observation_timing','observation_timing_sha256'}
+            self.assertEqual({column['name'] for column in inspect(connection).get_columns('speed_measurements')},
+                             frozen_f8_columns | projection_columns)
+            self.assertEqual(fingerprint(), other_tables_before)
+            legacy_after = connection.execute(text("SELECT to_jsonb(s)-ARRAY['observed_at','observation_timing',"
+                "'observation_timing_sha256'] FROM speed_measurements s WHERE id=:id"),
+                {'id': legacy_measurement['measurement_id']}).scalar_one()
+            self.assertEqual(legacy_after, legacy_before)
+            null_state = connection.execute(text('SELECT observed_at IS NULL, observation_timing IS NULL, '
+                'observation_timing_sha256 IS NULL FROM speed_measurements WHERE id=:id'),
+                {'id': legacy_measurement['measurement_id']}).one()
+            self.assertEqual(tuple(null_state), (True, True, True))
         self.apply(self.event)
-        self.assertEqual(len(self.rows()), 1)
+        retained = self.rows()
+        self.assertEqual({row.id for row in retained}, {legacy_measurement['measurement_id'],
+            self.event['speed']['measurements'][0]['measurement_id']})
+        self.assertEqual(next(row.evidence for row in retained if row.id == legacy_measurement['measurement_id']), legacy_measurement)
         self.assert_database_immutable()
 
 

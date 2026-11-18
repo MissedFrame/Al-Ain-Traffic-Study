@@ -227,6 +227,7 @@ function StudyPanel({ apiAvailable }: { apiAvailable: boolean }) {
         <label>Source start (ISO timestamp with offset)<input disabled={disabled || uncertain} value={scope?.start ?? ''} placeholder="2026-11-11T00:00:00+04:00" onChange={(e) => editScope('start', e.target.value || null)} /></label>
         <label>Source end (exclusive, with offset)<input disabled={disabled || uncertain} value={scope?.end ?? ''} placeholder="2026-11-12T00:00:00+04:00" onChange={(e) => editScope('end', e.target.value || null)} /></label>
       </div>
+      <p>The selected window includes its start and excludes its end. Passage and turning evidence use event timestamps. Speed selection follows each retained snapshot's declared time basis. Observation-timed snapshots use section-traversal completion; historical snapshots retain ingestion-time selection or no captured speed. Unknown observation times remain separate ingestion-scoped diagnostics; their counts are not observation-window denominators or coverage. Inspect the retained basis, diagnostic interval and scope in each package. Video timestamps support elapsed-speed calculations, but declared mappings do not establish physical camera UTC.</p>
       {(scope?.camera_ids.length ?? 0) > 1 && <p role="status">This report selects {scope!.camera_ids.length} cameras: {scope!.camera_ids.map((id) => cameras.find((camera) => camera.id === id)?.name ?? id).join('; ')}. Choosing a camera above replaces this multi-camera selection; advanced evidence retains the full list.</p>}
       <details><summary>Advanced study evidence: permissions, reviewed references and calibration</summary>
         <p>Record the reviewed protocol, permission references, physical-vehicle inventory, source-linked predictions and measured calibration. Leave unknown values empty. Approval fields are metadata; they do not grant recording permission or certify a study.</p>
@@ -259,7 +260,7 @@ function StudyPanel({ apiAvailable }: { apiAvailable: boolean }) {
           try { document = parseStudy(draft, study) } catch (reason) { setError(String((reason as Error).message)); return }
           void run('Saving study evidence', true, async (signal) => { const result = await saveStudy(document, study.revision, signal); if (mounted.current) { accept(result.study); setNotice('Evidence saved as a new revision.') } })
         }}>Save study evidence</button>
-        <button className="button button--secondary" disabled={disabled || dirty || uncertain} onClick={() => void run('Checking study evidence', false, async (signal) => { const result = await evaluateStudy(study.study_id, signal); if (mounted.current) setEvaluation(result.evaluation) })}>Check readiness</button>
+        <button className="button button--secondary" disabled={disabled || dirty || uncertain} onClick={() => void run('Checking study evidence', false, async (signal) => { setEvaluation(null); const result = await evaluateStudy(study.study_id, signal); if (mounted.current) setEvaluation(result.evaluation) })}>Check readiness</button>
         <button className="button button--secondary" disabled={disabled || dirty || uncertain || packageRetry !== null} onClick={() => {
           if (pending.current || disabled || dirty || uncertain || packageRetry) return
           const jobId = crypto.randomUUID()

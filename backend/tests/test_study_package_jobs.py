@@ -1,15 +1,19 @@
 """Job control uses actual files/OS locks/threads; fake generators are explicit."""
 from pathlib import Path
+import os
 import tempfile
-from threading import Event
+from threading import Event,Thread
 import time
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock,patch
 from uuid import uuid4
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from traffic_api.study_api import create_study_router
 from traffic_api.study_package_jobs import PackageJobs,PackageLease
+from traffic_api import study_package_jobs as package_jobs
 from traffic_api.study_store import StudyStore,StudyConflict
 from study_tools.contracts import new_study,canonical,digest
 from study_tools.spool import check_cancelled
@@ -64,6 +68,133 @@ class PackageJobTests(unittest.TestCase):
         self.assertTrue(self.started.wait(2));result=self.jobs.close(cancel=True,timeout=2)
         self.assertTrue(result['worker_stopped']);self.assertEqual(self.jobs.get(self.study['study_id'],job_id)['state'],'interrupted')
         self.assertFalse((self.store.directory(self.study['study_id'])/'packages'/job_id).exists())
+
+    def test_record_replacement_while_another_manager_holds_a_reader(self):
+        other=PackageJobs(StudyStore(self.root),lambda *_a,**_k:None)
+        self.addCleanup(other.close)
+        job_id=str(uuid4());path=self.store.directory(self.study['study_id'])/'jobs'/job_id/'job.json'
+        opened=Event();release=Event();ready=Event();rows=[];errors=[];denials=[];calls=[]
+        original_open=Path.open;original_replace=os.replace;original_save=self.jobs._save
+        def fail(*_a,**_k):
+            calls.append(1);raise ValueError('injected validation failure')
+        self.jobs.generate=fail
+        class HeldReader:
+            def __init__(self,handle):self.handle=handle
+            def __enter__(self):
+                self.handle.__enter__();opened.set()
+                if not release.wait(5):
+                    self.handle.close();raise TimeoutError('Reader overlap was not released')
+                return self.handle
+            def __exit__(self,*args):return self.handle.__exit__(*args)
+        def observe_open(file,*args,**kwargs):
+            handle=original_open(file,*args,**kwargs)
+            mode=args[0] if args else kwargs.get('mode','r')
+            if file==path and mode=='r':return HeldReader(handle)
+            return handle
+        def observe_replace(source,destination,*args,**kwargs):
+            try:return original_replace(source,destination,*args,**kwargs)
+            except PermissionError as error:
+                if destination==path:denials.append(getattr(error,'winerror',None))
+                raise
+            finally:
+                if destination==path and ready.is_set():release.set()
+        def observe_save(record):
+            if record['state']=='running':
+                ready.set()
+                if not opened.wait(5):raise TimeoutError('Reader did not reach overlap')
+            return original_save(record)
+        def read():
+            try:rows.append(other._read(path))
+            except BaseException as error:errors.append(error)
+        with patch.object(Path,'open',new=observe_open), \
+                patch('os.replace',new=observe_replace), \
+                patch.object(self.jobs,'_save',new=observe_save):
+            self.jobs.submit(self.study['study_id'],job_id,1)
+            self.assertTrue(ready.wait(5),'Writer must reach its running-state save')
+            reader=Thread(target=read,name='held-job-record-reader');reader.start()
+            try:
+                if not opened.wait(5):
+                    if errors:raise errors[0]
+                    self.fail('Reader must hold the real file before replacement')
+                reader.join(5)
+                failed=self.wait(self.jobs,job_id)
+            finally:
+                release.set();reader.join(5)
+            self.assertFalse(reader.is_alive())
+        if errors:raise errors[0]
+        self.assertEqual([row['state'] for row in rows],['queued'])
+        self.assertEqual(failed['state'],'failed');self.assertIsNone(failed['manifest'])
+        self.assertIn('validation',failed['error'])
+        self.assertEqual(calls,[1],'Publication retries must not rerun generation')
+        if os.name=='nt':
+            self.assertTrue(denials,'The held Windows reader must cause an actual replace denial')
+            self.assertIn(denials[0],(5,32,33))
+        self.assertEqual(list(path.parent.glob('.*.partial')),[])
+
+    def test_publication_retry_only_for_recognized_windows_denials(self):
+        path=self.store.directory(self.study['study_id'])/'record.json'
+        for platform,code in [('posix',5),('nt',None),('nt',2)]:
+            with self.subTest(platform=platform,winerror=code):
+                error=PermissionError('injected publication denial');error.winerror=code
+                replace=Mock(side_effect=error)
+                with patch.object(package_jobs,'os',SimpleNamespace(name=platform,replace=replace)), \
+                        patch.object(package_jobs,'sleep') as pause:
+                    with self.assertRaises(PermissionError) as raised:self.jobs._write(path,{'state':'queued'})
+                self.assertIs(raised.exception,error);self.assertEqual(replace.call_count,1)
+                pause.assert_not_called();self.assertFalse(path.exists())
+                self.assertEqual(list(path.parent.glob('.*.partial')),[])
+        error=OSError('injected non-permission failure')
+        with patch.object(package_jobs,'os',SimpleNamespace(name='nt',replace=Mock(side_effect=error))), \
+                patch.object(package_jobs,'sleep') as pause:
+            with self.assertRaises(OSError) as raised:self.jobs._write(path,{'state':'queued'})
+        self.assertIs(raised.exception,error);pause.assert_not_called()
+        self.assertEqual(list(path.parent.glob('.*.partial')),[])
+
+    def test_publication_retry_deadline_preserves_error_and_cleans_temporary(self):
+        path=self.store.directory(self.study['study_id'])/'record.json'
+        error=PermissionError('injected persistent denial');error.winerror=32
+        replace=Mock(side_effect=error)
+        with patch.object(package_jobs,'os',SimpleNamespace(name='nt',replace=replace)), \
+                patch.object(package_jobs,'monotonic',side_effect=[10.,10.25,10.26,10.5]), \
+                patch.object(package_jobs,'sleep') as pause, \
+                patch.object(package_jobs,'durable_json',wraps=package_jobs.durable_json) as serialize:
+            with self.assertRaises(PermissionError) as raised:self.jobs._write(path,{'state':'queued'})
+        self.assertIs(raised.exception,error);self.assertEqual(replace.call_count,2)
+        serialize.assert_called_once();pause.assert_called_once_with(.01)
+        self.assertFalse(path.exists());self.assertEqual(list(path.parent.glob('.*.partial')),[])
+
+    def test_publication_retry_oversleep_does_not_start_another_replace(self):
+        path=self.store.directory(self.study['study_id'])/'record.json'
+        error=PermissionError('injected sharing denial');error.winerror=32
+        replace=Mock(side_effect=error)
+        with patch.object(package_jobs,'os',SimpleNamespace(name='nt',replace=replace)), \
+                patch.object(package_jobs,'monotonic',side_effect=[10.,10.1,10.6]), \
+                patch.object(package_jobs,'sleep') as pause:
+            with self.assertRaises(PermissionError) as raised:self.jobs._write(path,{'state':'queued'})
+        self.assertIs(raised.exception,error);replace.assert_called_once()
+        pause.assert_called_once_with(.01)
+        self.assertFalse(path.exists());self.assertEqual(list(path.parent.glob('.*.partial')),[])
+
+    def test_recognized_publication_retry_reuses_the_same_serialized_bytes(self):
+        path=self.store.directory(self.study['study_id'])/'record.json'
+        original_replace=os.replace
+        for code in (5,32,33):
+            with self.subTest(winerror=code):
+                error=PermissionError('injected transient denial');error.winerror=code
+                targets=[]
+                def replace(source,destination):
+                    targets.append((source,destination))
+                    if len(targets)==1:raise error
+                    return original_replace(source,destination)
+                with patch.object(package_jobs,'os',SimpleNamespace(name='nt',replace=replace)), \
+                        patch.object(package_jobs,'monotonic',side_effect=[10.,10.1,10.11]), \
+                        patch.object(package_jobs,'sleep') as pause, \
+                        patch.object(package_jobs,'durable_json',wraps=package_jobs.durable_json) as serialize:
+                    self.jobs._write(path,{'state':'running','attempt':code})
+                self.assertEqual(len(targets),2);self.assertEqual(targets[0],targets[1])
+                serialize.assert_called_once();pause.assert_called_once_with(.01)
+                self.assertEqual(self.jobs._read(path),{'state':'running','attempt':code})
+                self.assertEqual(list(path.parent.glob('.*.partial')),[])
 
     def _cancel_generator(self):
         self.started.set()

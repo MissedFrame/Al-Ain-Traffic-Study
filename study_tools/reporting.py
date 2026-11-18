@@ -16,8 +16,41 @@ from zoneinfo import ZoneInfo
 from .contracts import aware, canonical, digest, validate_study
 from .contracts import CLASSES
 from .spool import SpoolReader, Summaries, VOLUME_COLUMNS, SOURCE_MAP_COLUMNS, file_hash, disk_preflight, durable_json, check_cancelled
+from .spool import (SPEED_RAW_COLUMNS, SPEED_SUMMARY_COLUMNS, SPEED_GROUP_COLUMNS,
+                    SPEED_TIME_BASIS, speed_summary_rows, SnapshotIntegrityError)
+from .spool import speed_timing_diagnostic_rows
+from .speed_reports import (OBSERVATION_SPEED_RAW_COLUMNS, SPEED_TIMING_DIAGNOSTIC_COLUMNS,
+    speed_time_basis, timing_report_metadata)
 
 EXCEL_DATA_ROWS = 1048575  # one of Excel's 1,048,576 rows is the header
+SPEED_TABLES = ('raw_speed_measurements','speed_summary','speed_status')
+
+
+def _speed_status(snapshot, supplied=None, reader=None):
+    """Derive bounded status from captured populations, never from legacy samples."""
+    captured=reader is not None and 'speed_measurements' in reader.entries
+    historical=(snapshot.get('storage')=='jsonl_spool' and snapshot.get('schema_version')==2)
+    samples=reader.entries['speed_measurements']['rows'] if captured else None
+    populations=reader.entries['speed_summary']['rows'] if captured else None
+    state=('exploratory' if samples else 'empty') if captured else ('not_captured' if historical else 'blocked')
+    status={'state':state,'source':'postgresql_speed_measurements','time_basis':speed_time_basis(4 if snapshot.get('schema_version')==4 else 3),
+        'sample_count':samples,'population_count':populations,'summary_table':'speed_summary',
+        'grouping_columns':list(SPEED_GROUP_COLUMNS),'percentile_convention':'linear_interpolation_(n-1)*0.85',
+        'test_only':True,'field_accepted':False,
+        'blockers':([] if captured else ['historical_speed_not_captured' if historical else 'postgres_snapshot_unavailable'])}
+    timing=timing_report_metadata(snapshot,reader.entries['speed_timing_diagnostics']['rows'] if reader and snapshot.get('schema_version')==4 else None)
+    status.update(timing)
+    if supplied is not None:
+        if type(supplied) is not dict:raise SnapshotIntegrityError('PostgreSQL speed metadata is malformed')
+        for key in ('state','sample_count','population_count','time_basis','grouping_columns','percentile_convention','test_only','field_accepted',*timing):
+            if key in supplied and supplied[key]!=status[key]:
+                raise SnapshotIntegrityError('PostgreSQL speed metadata disagrees with retained snapshot')
+        # Preserve bounded, source-specific reasons without accepting population arrays.
+        blockers=supplied.get('blockers',status['blockers'])
+        if type(blockers) is not list or len(blockers)>100 or any(type(item) is not str or len(item)>1000 for item in blockers):
+            raise SnapshotIntegrityError('PostgreSQL speed blockers exceed metadata contract')
+        status['blockers']=blockers
+    return status
 
 
 def spreadsheet_safe(value):
@@ -45,6 +78,8 @@ def _rows(snapshot, key):
 
 
 def tables_for(study,evaluation):
+    if study.get('schema_version')==3:
+        raise SnapshotIntegrityError('Prototype tables require the retained PrototypeTables path')
     snapshot=evaluation.get('snapshot')
     events=_rows(snapshot,'events');turns=_rows(snapshot,'turning_events')
     assessments=_rows(snapshot,'assessments')
@@ -75,7 +110,9 @@ def tables_for(study,evaluation):
         'reference_predictions':study['predictions'],'reference_inventory':study['references'],
         'recording_segments':study['recording_segments'],'calibrations':study['calibrations'],
         'speed_inputs':study['speed_samples'],
-        'speed_results':[{'metric':key,'value':value} for key,value in evaluation.get('speed',{}).items()],
+        'speed_results':[{'metric':key,'value':value} for key,value in evaluation.get('speed',{}).items() if key!='postgresql'],
+        'raw_speed_measurements':[],'speed_summary':[],
+        'speed_status':[_speed_status(snapshot or {})],
         'coverage_results':[{'metric':key,'value':value} for key,value in evaluation.get('recording',{}).items()],
         'blockers':[{'reason':value} for value in evaluation['blockers']],
     }
@@ -168,6 +205,8 @@ def _pdf_diagram(rows):
 
 
 def _pdf(path,study,evaluation,tables,accounting):
+    if study.get('schema_version')==3:
+        raise SnapshotIntegrityError('Prototype PDF requires the versioned prototype renderer')
     from reportlab.lib import colors
     from reportlab.lib.styles import getSampleStyleSheet,ParagraphStyle
     from reportlab.lib.pagesizes import A4
@@ -226,7 +265,73 @@ def _pdf(path,study,evaluation,tables,accounting):
             if name=='volumes':rows=[{**row,'source_display':f"Source {row['source_index']} / v{row['line_version']}" if 'source_index' in row else 'Inline fixture'} for row in rows]
             pdf_table(rows[:100],columns,labels,widths)
             if len(rows)>100:paragraph('PDF preview includes first 100 rows; all '+str(len(rows))+' rows are in editable CSV/XLSX.')
-    paragraph('Speed and calibration','Heading2')
+    if 'comparison_status' in tables:
+        story.append(PageBreak())
+        paragraph('Weekday / weekend observed-passage comparison','Heading2')
+        policy=study['day_comparison'];status=tables['comparison_status'][0]
+        paragraph('Explicit policy version '+str(policy['schema_version'])+' / SHA256: '+digest(policy))
+        paragraph('ISO local weekdays '+str(policy['weekday_iso_days'])+'; weekend days '+str(policy['weekend_iso_days'])+'. Monday=1, Sunday=7. Timezone: '+study['timezone']+'.')
+        paragraph('Partial / not certified. Means describe observed passage counts per contributing event-bearing date, not average complete-day traffic. Missing dates are unknown, never zero-filled. Different partial observation windows may not be comparable.')
+        paragraph('Comparison status: '+status['state'].replace('_',' ')+'; '+status['reason'].replace('_',' ')+'. Verified full-day count is not established.')
+        paragraph('Selected local dates: '+', '.join(status['selected_local_dates'])+'. Configured exclusions within selection: '+(', '.join(status['configured_excluded_local_dates_in_selection']) or 'none')+'.')
+        pdf_table([{'metric':label,'value':value} for label,value in [
+            ('Selected retained passage events',status['selected_passage_events']),
+            ('Included passage events',status['included_passage_events']),
+            ('Excluded passage events (retained, not zero)',status['excluded_passage_events']),
+            ('Separate source populations',status['source_count'])]],['metric','value'],['Measure','Observed result'],[300,150])
+        rows=tables['comparison_summary']
+        if rows:
+            paragraph('Preview of at most 100 source/day-kind rows; complete daily, summary, exclusion and binding data are in comparison CSV/XLSX. Source numbers map to full camera/line/revision/config/context/direction in volume_sources and comparison tables.')
+            visible=[{**row,'source_display':f"Source {row['source_index']} / v{row['line_version']}"} for row in rows[:100]]
+            pdf_table(visible,['source_display','day_kind','contributing_date_count','observed_passages','mean_observed_passages_per_contributing_date'],
+                ['Source','Day kind','Date N','Observed sum','Mean per contributing date'],[75,70,55,95,155])
+            for row in rows[:100]:
+                if row['day_kind']!='weekday':continue
+                def shown(value):return 'N/A' if value is None else str(value)
+                paragraph('Source '+str(row['source_index'])+': '+row['status'].replace('_',' ')+'. Weekend minus weekday descriptive mean = '+shown(row['absolute_difference'])+'; relative change against weekday mean = '+shown(row['relative_change_percent'])+' percent (ratio '+shown(row['relative_change_ratio'])+'). '+row['comparison_reason'].replace('_',' ')+'.')
+                paragraph('Unrepresented local dates (unknown): '+(', '.join(row['unrepresented_local_dates']) or 'none')+'. Selected / included / excluded events: '+str(row['selected_passages'])+' / '+str(row['included_passages'])+' / '+str(row['excluded_passages'])+'.')
+        else:paragraph('No comparison source/day rows are available. This is not observed zero traffic.')
+        paragraph('Interpretation: use these explicitly stated observed-date cohorts only; full-day or representative traffic conclusions require comparable observation evidence. Four-class and other field limitations remain unchanged.')
+    speed_status_start=len(story)
+    paragraph('Stored PostgreSQL speed — experimental','Heading2')
+    pg=tables['speed_status'][0]
+    observation=snapshot.get('schema_version')==4
+    if observation:
+        paragraph('Time basis: '+pg['time_basis']+'. Observation selection uses the mapped second chronological gate crossing (section traversal completion), inclusive start and exclusive end. The original created_at remains separate ingestion evidence.')
+        paragraph('Observation selection: '+str(selection['start'] or 'not selected')+' <= observed_at < '+str(selection['end'] or 'not selected')+'. Precision: UTC microsecond, total-tick half-even. Submicrosecond values may quantize onto a boundary.')
+        paragraph('UTC derives only from a retained declared source-PTS anchor. TEST_ONLY or recorded origins are declarations, not authenticated physical capture UTC, road-speed accuracy or field acceptance. Decode, receipt and emission time are not fallbacks.')
+        scope=pg.get('diagnostic_scope')
+        if scope:
+            paragraph('Separate unknown-timing diagnostics: '+str(pg['diagnostic_unknown_count'])+' retained rows; '+scope['start']+' <= created_at < '+scope['end']+' for the selected cameras and all retained sessions. This is an ingestion-associated transaction-start interval, not an observation interval.')
+            paragraph('Unknowns outside that diagnostic interval are uncounted. Diagnostic N is not observation-period unknown N, coverage or loss, and is never added to known sample N, mean or P85. Complete unknown identities/evidence/reasons are in speed_timing_diagnostics CSV/XLSX.')
+        else:paragraph('Unknown-timing diagnostic universe is unavailable; no count or observation denominator is inferred.')
+    else:
+        paragraph('Time basis: '+SPEED_TIME_BASIS+'. Selection uses database created_at ingestion time, with an inclusive start and exclusive end. Source PTS supports elapsed-time arithmetic only; no trusted UTC observation-time mapping is available.')
+        paragraph('Ingestion selection: '+str(selection['start'] or 'not selected')+' <= created_at < '+str(selection['end'] or 'not selected'))
+    pdf_table([{'metric':label,'value':value} for label,value in [
+        ('PostgreSQL evidence status',pg['state']),('Retained speed measurements',pg['sample_count']),
+        ('Separate speed populations',pg['population_count']),('Speed type','section_average'),
+        ('Sample unit','completed_vehicle_traversal'),('Percentile convention',pg['percentile_convention']),
+        ('Test only',True),('Field accepted',False)]],['metric','value'],['Measure','Result'],[250,200])
+    story[speed_status_start:]=[KeepTogether(story[speed_status_start:])]
+    paragraph('Populations remain separate by camera, session, calculation SHA256 and direction. No pooled mean or p85 is calculated. Full SHA256 measurement IDs and complete evidence are in raw_speed_measurements CSV/XLSX; complete groups are in speed_summary. speed_status retains empty/unavailable status and the selection window.')
+    speed_preview=tables['speed_summary']
+    if speed_preview:
+        paragraph('PostgreSQL population preview: first '+str(len(speed_preview))+' of '+str(pg['population_count'])+' populations; all populations are in CSV/XLSX.')
+        # Keep complete group identifiers readable without narrowing them to ambiguous prefixes.
+        for row in speed_preview:
+            population_start=len(story)
+            paragraph('Experimental - test only; not field accepted. Selected by mapped source traversal completion (UTC).' if observation else 'Experimental - test only; not field accepted. Selected by database ingestion time (UTC).')
+            paragraph('Camera '+row['camera_id']+' / session '+row['session_id'])
+            paragraph('Calculation SHA256: '+row['calculation_sha256'])
+            pdf_table([row],['direction','sample_count','mean_kmh','p85_kmh'],
+                ['Direction','Traversals','Mean (km/h)','p85 (km/h)'],[120,90,120,120])
+            story[population_start:]=[KeepTogether(story[population_start:])]
+    elif pg['state']=='empty':paragraph('No mapped speed measurements were captured in the selected observation window. This is empty known evidence, not zero speed or proof of complete coverage; separate unknown timing diagnostics remain disclosed.' if observation else 'No stored speed measurements were captured in the selected ingestion window. This is an empty speed population, not an observed zero speed.')
+    else:paragraph('PostgreSQL speed evidence is unavailable or was not captured in this historical snapshot; legacy document samples do not substitute for it.')
+    for reason in pg['blockers']:paragraph('PostgreSQL speed blocker: '+reason)
+    paragraph('Legacy document speed and calibration','Heading2')
+    paragraph('The following statistics describe only the separately supplied legacy document speed samples (speed_inputs / speed_results).')
     speed=evaluation.get('speed',{});recording=evaluation.get('recording',{})
     pdf_table([{'metric':label,'value':value} for label,value in [
         ('Evidence status',speed.get('state','not checked')),('Valid speed samples',speed.get('n')),
@@ -245,7 +350,7 @@ def _pdf(path,study,evaluation,tables,accounting):
     for blocker in evaluation['blockers']:paragraph(blocker)
     reconciliation_start=len(story)
     paragraph('Raw / processed data and reconciliation','Heading2')
-    paragraph('study.xlsx and CSV files contain raw source event UUIDs, processed tables and draft manifests. Turning diagram: turning-diagram.svg. Separate passage and turning grains must not be added together.')
+    paragraph('study.xlsx and CSV files contain raw source event UUIDs, speed measurement SHA256 IDs, processed tables and draft manifests. Turning diagram: turning-diagram.svg. Passage, turning and speed populations have separate grains and must not be added together.')
     pdf_table([{'measure':label,'count':value} for label,value in [
         ('Source passage records',accounting['passages']),('15-minute table total',accounting['volume_totals_by_interval']['15']),
         ('Hourly table total',accounting['volume_totals_by_interval']['60']),('Daily table total',accounting['volume_totals_by_interval']['1440']),
@@ -262,6 +367,9 @@ def build_package(document,evaluation,destination,*,project_root=None,sheet_row_
     every generated part in the same order as their manifest tables[].parts.
     """
     study=validate_study(document)
+    if study['schema_version']==3:
+        from .prototype_reports import build_prototype_package
+        return build_prototype_package(study,evaluation,destination,project_root=project_root,sheet_row_limit=sheet_row_limit)
     if evaluation.get('input_sha256')!=digest(study) or evaluation.get('study_id')!=study['study_id']:
         raise ValueError('Evaluation does not bind to this exact study revision')
     if len(canonical(evaluation))>64*1024*1024:raise ValueError('Evaluation exceeds 64 MiB bound')
@@ -272,14 +380,20 @@ def build_package(document,evaluation,destination,*,project_root=None,sheet_row_
     if type(sheet_row_limit) is not int or not 1<=sheet_row_limit<=EXCEL_DATA_ROWS:
         raise ValueError('Excel shard requires 1..1048575 data rows')
     temporary=Path(tempfile.mkdtemp(prefix='.study-package-',dir=parent))
-    reader=None;summary=None;workbook=None
+    reader=None;summary=None;workbook=None;comparison=None;comparison_bindings=None
     try:
         snapshot=evaluation.get('snapshot') or {}
         if snapshot.get('storage')=='jsonl_spool':
             reader=SpoolReader(project_root,study,snapshot)
             disk_preflight(parent,sum(row['bytes'] for row in reader.entries.values())*4)
             summary=Summaries(temporary/'.aggregation.sqlite',study['timezone'])
-            for row in reader.rows('events'):summary.event(row)
+            if study['schema_version']==2 and snapshot.get('provenance',{}).get('authoritative') is True:
+                from .day_comparison import ComparisonAccumulator
+                entry=reader.entries['events']
+                comparison=ComparisonAccumulator(temporary/'.comparison.sqlite',study,snapshot,entry['sha256'],entry['rows'])
+            for row in reader.rows('events'):
+                summary.event(row)
+                if comparison is not None:comparison.add_event(row)
             for row in reader.rows('turning_events'):summary.turn(row)
             summaries=summary.tables()
             # Base metadata/reference tables retain their established independent grains.
@@ -305,21 +419,72 @@ def build_package(document,evaluation,destination,*,project_root=None,sheet_row_
         else:
             tables,accounting=tables_for(study,evaluation)
             disk_preflight(parent)
+        if study['schema_version']==2:
+            from itertools import islice
+            from .day_comparison import TABLE_NAMES as COMPARISON_TABLES, COLUMNS as COMPARISON_COLUMNS, unavailable_status
+            if comparison is not None:
+                comparison.finalize();comparison_bindings=comparison.bindings
+                for name in COMPARISON_TABLES:tables[name]=list(islice(comparison.rows(name),100))
+            else:
+                comparison_bindings,status=unavailable_status(study,snapshot)
+                tables.update(comparison_daily=[],comparison_summary=[],comparison_status=[status])
+            accounting['day_comparison']={**comparison_bindings,**tables['comparison_status'][0]}
+            if comparison is not None and accounting['day_comparison']['selected_passage_events']!=accounting['passages']:
+                raise SnapshotIntegrityError('Comparison does not reconcile with the selected passage population')
+        pg=_speed_status(snapshot,evaluation.get('speed',{}).get('postgresql'),reader)
+        tables['speed_status']=[{**pg,'selection_camera_ids':study['source_selection']['camera_ids']}]
+        observation=snapshot.get('schema_version')==4
+        speed_tables=(*SPEED_TABLES,'speed_timing_diagnostics') if observation else SPEED_TABLES
+        if observation:tables['speed_timing_diagnostics']=[]
+        accounting['postgresql_speed']={key:pg[key] for key in ('state','sample_count','population_count','time_basis','test_only','field_accepted')}
+        if observation:accounting['postgresql_speed'].update(timing_report_metadata(snapshot,pg['diagnostic_unknown_count']))
+        speed_sample_total=0;speed_population_total=0;speed_diagnostic_total=0
         from openpyxl import Workbook
         workbook=Workbook(write_only=True)
         table_manifest=[];generated_parts=0
         for name,rows in tables.items():
-            source={'raw_passages':'events','raw_turning_events':'turning_events','raw_assessments':'assessments'}.get(name)
-            streamed=reader is not None and source is not None
+            source={'raw_passages':'events','raw_turning_events':'turning_events','raw_assessments':'assessments',
+                    'raw_speed_measurements':'speed_measurements','speed_summary':'speed_summary',
+                    'speed_timing_diagnostics':'speed_timing_diagnostics'}.get(name)
+            streamed=reader is not None and source in reader.entries
             entry=reader.entries[source] if streamed else None
             count=entry['rows'] if streamed else len(rows)
             columns=entry['columns'] if streamed else _columns(rows)
             iterator=reader.rows(source) if streamed else iter(rows)
+            if name=='raw_speed_measurements':columns=list(OBSERVATION_SPEED_RAW_COLUMNS if observation else SPEED_RAW_COLUMNS)
+            if name=='speed_timing_diagnostics':
+                columns=list(SPEED_TIMING_DIAGNOSTIC_COLUMNS)
+                if streamed:iterator=speed_timing_diagnostic_rows(reader)
+            if name=='speed_summary':
+                columns=list(SPEED_SUMMARY_COLUMNS)
+                if streamed:iterator=speed_summary_rows(reader)
             if reader is not None and name=='volumes':
                 entry=reader.entries['events'];count=summary.volume_count();columns=VOLUME_COLUMNS;iterator=summary.volume_rows()
             if reader is not None and name=='volume_sources':
                 entry=reader.entries['events'];count=summary.source_count();columns=SOURCE_MAP_COLUMNS;iterator=summary.source_rows()
+            if study['schema_version']==2 and name in COMPARISON_TABLES:
+                columns=COMPARISON_COLUMNS[name]
+                if comparison is not None:
+                    entry=reader.entries['events'];source='events';streamed=True
+                    count=comparison.count(name);iterator=comparison.rows(name)
             bindings={'snapshot_id':snapshot.get('snapshot_id'),'snapshot_sha256':snapshot.get('manifest_sha256'),'input_sha256':digest(study)} if reader else {}
+            if study['schema_version']==2 and name in COMPARISON_TABLES:
+                bindings=dict(comparison_bindings)
+            if name in speed_tables:
+                bindings.update({'snapshot_id':snapshot.get('snapshot_id'),'snapshot_sha256':snapshot.get('manifest_sha256'),
+                    'input_sha256':digest(study),'selection_start_inclusive':study['source_selection']['start'],
+                    'selection_end_exclusive':study['source_selection']['end']})
+                if observation:
+                    scope=pg['diagnostic_scope'] or {}
+                    bindings.update({'speed_snapshot_schema_version':4,'snapshot_speed_time_basis':pg['time_basis'],
+                        'speed_selected_instant':pg['selected_instant'],'speed_timing_precision':pg['timing_precision'],
+                        'observation_selection_start_inclusive':study['source_selection']['start'],
+                        'observation_selection_end_exclusive':study['source_selection']['end'],
+                        'diagnostic_selection_start_inclusive':scope.get('start'),
+                        'diagnostic_selection_end_exclusive':scope.get('end'),
+                        'diagnostic_selection_time_basis':scope.get('time_basis'),
+                        'diagnostic_session_scope':scope.get('session_scope'),
+                        'diagnostics_not_observation_denominator':True,'diagnostic_scope_sha256':digest(scope) if scope else None})
             output_columns=list(bindings)+columns
             parts=[];part=0;total=0;handle=None;sheet=None;part_count=0
             def open_part():
@@ -344,6 +509,10 @@ def build_package(document,evaluation,destination,*,project_root=None,sheet_row_
                     if part_count==sheet_row_limit:
                         handle.flush();os.fsync(handle.fileno());handle.close();csv_writer=open_part()
                     if total%512==0:disk_preflight(parent)
+                    if name=='speed_summary':
+                        speed_sample_total+=row['sample_count'];speed_population_total+=1
+                        if len(tables['speed_summary'])<100:tables['speed_summary'].append(row)
+                    if name=='speed_timing_diagnostics':speed_diagnostic_total+=1
                     values=[spreadsheet_safe(row.get(key)) for key in columns]
                     values=[spreadsheet_safe(value) for value in bindings.values()]+values
                     csv_writer.writerow(values);sheet.append(values);part_count+=1;total+=1
@@ -356,16 +525,24 @@ def build_package(document,evaluation,destination,*,project_root=None,sheet_row_
                 'source_population_rows':entry['rows'] if entry is not None else count,
                 'source_sha256':entry['sha256'] if entry is not None else digest(rows),'columns':output_columns,'parts':parts})
             if len(canonical(table_manifest))>4*1024*1024:raise ValueError('Package table metadata exceeds 4 MiB bound')
+        if pg['sample_count'] is not None and (speed_sample_total!=pg['sample_count'] or speed_population_total!=pg['population_count']):
+            raise SnapshotIntegrityError('Complete PostgreSQL speed population reconciliation failed')
+        if observation and pg['diagnostic_unknown_count'] is not None and speed_diagnostic_total!=pg['diagnostic_unknown_count']:
+            raise SnapshotIntegrityError('Complete timing diagnostic population reconciliation failed')
         if reader:
             metadata=workbook.create_sheet('snapshot_binding');metadata.append(['snapshot_id','snapshot_sha256','input_sha256'])
             metadata.append([snapshot['snapshot_id'],snapshot['manifest_sha256'],digest(study)])
         workbook.save(temporary/'study.xlsx')
         if summary is not None:
             summary.close();summary=None;(temporary/'.aggregation.sqlite').unlink()
+        if comparison is not None:
+            comparison.close();comparison=None;(temporary/'.comparison.sqlite').unlink()
         _diagram(temporary/'turning-diagram.svg',tables['turning_summary'])
         _pdf(temporary/'report.pdf',study,evaluation,tables,accounting)
         for name,value in [('study.json',study),('evaluation.json',evaluation),('reconciliation.json',accounting)]:
             (temporary/name).write_bytes(canonical(value))
+        if study['schema_version']==2:
+            (temporary/'comparison-policy.json').write_bytes(canonical(study['day_comparison']))
         files=[]
         for path in sorted(temporary.iterdir()):
             with path.open('r+b') as handle:os.fsync(handle.fileno())
@@ -378,8 +555,10 @@ def build_package(document,evaluation,destination,*,project_root=None,sheet_row_
         six_outputs={'volume_tables':table_output('volumes'),'turning_diagram':'turning-diagram.svg',
             'class_summary':table_output('class_summary'),'speed_results':table_output('speed_results'),
             'final_pdf':'report.pdf','editable_data':'study.xlsx'}
+        speed_outputs={name:table_output(name) for name in speed_tables}
+        comparison_outputs={name:table_output(name) for name in COMPARISON_TABLES} if study['schema_version']==2 else {}
         generated_names={file['name'] for file in files}
-        for target in six_outputs.values():
+        for target in [*six_outputs.values(),*speed_outputs.values(),*comparison_outputs.values()]:
             if any(name not in generated_names for name in ([target] if isinstance(target,str) else target)):
                 raise ValueError('Logical output does not resolve to a generated artifact')
         manifest={'schema_version':1,'study_id':study['study_id'],'revision':study['revision'],
@@ -387,10 +566,18 @@ def build_package(document,evaluation,destination,*,project_root=None,sheet_row_
             'snapshot_id':snapshot.get('snapshot_id'),'snapshot_sha256':snapshot.get('manifest_sha256',digest(evaluation.get('snapshot'))),'evaluation_sha256':digest(evaluation),
             'data_kind':study['data_kind'],'source':'read_only_postgres_snapshot' if (evaluation.get('snapshot') or {}).get('provenance',{}).get('authoritative') is True else 'no_authoritative_snapshot',
             'created_at':datetime.now(timezone.utc).isoformat(),'files':files,'reconciliation':accounting,'tables':table_manifest,
-            'six_outputs':six_outputs,
+            'six_outputs':six_outputs,'speed_outputs':speed_outputs,
             'limitations':['DRAFT: acceptance gates remain open. Diagram arrows show configured route labels, not calibrated road geometry.',
                            'Only observed buckets are listed; omitted periods have unknown coverage. No certified AM/PM/site peak.',
                            'All manual reference predictions are evaluation inputs and never replace authoritative passage totals.']}
+        if observation:
+            manifest['speed_timing']={'schema_version':1,'snapshot_schema_version':4,'time_basis':pg['time_basis'],
+                'known_sample_count':pg['sample_count'],'known_population_count':pg['population_count'],
+                **timing_report_metadata(snapshot,pg['diagnostic_unknown_count'])}
+        if study['schema_version']==2:
+            manifest['comparison_outputs']=comparison_outputs
+            manifest['day_comparison']={**comparison_bindings,'schema_version':1,'policy_file':'comparison-policy.json',
+                'state':tables['comparison_status'][0]['state'],'coverage':tables['comparison_status'][0]['coverage']}
         durable_json(temporary/'manifest.json',manifest)
         if destination.exists():raise FileExistsError('Package destination already exists')
         check_cancelled()
@@ -398,6 +585,7 @@ def build_package(document,evaluation,destination,*,project_root=None,sheet_row_
         return manifest
     except BaseException:
         if summary is not None:summary.close()
+        if comparison is not None:comparison.close()
         if workbook is not None:
             # Close write-only XML streams and discard only this invocation's scratch files.
             for sheet in workbook.worksheets:

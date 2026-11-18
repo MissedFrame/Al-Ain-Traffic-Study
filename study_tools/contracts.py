@@ -85,8 +85,16 @@ def new_study(name, site, timezone='Asia/Dubai', study_id=None):
 
 def validate_study(document):
     if len(canonical(document))>MAX_BYTES:raise ValueError('Study exceeds 4 MiB bound')
-    fields(document,FIELDS,'Study')
-    if type(document['schema_version']) is not int or document['schema_version']!=1:raise ValueError('Unsupported study version')
+    version=document.get('schema_version') if type(document) is dict else None
+    if type(version) is not int or version not in (1,2,3):raise ValueError('Unsupported study version')
+    fields(document,FIELDS|({'day_comparison'} if version in (2,3) else set())|
+           ({'prototype_profile','narrative'} if version==3 else set()),'Study')
+    if version in (2,3):
+        from .day_comparison import validate_policy
+        validate_policy(document['day_comparison'])
+    if version==3:
+        from .prototype_reports import validate_prototype_fields
+        validate_prototype_fields(document)
     try:
         if str(UUID(document['study_id']))!=document['study_id']:raise ValueError('Noncanonical UUID')
     except (ValueError,TypeError,AttributeError) as exc:raise ValueError('study_id must be canonical UUID') from exc

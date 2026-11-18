@@ -238,7 +238,13 @@ class SpeedMeasurement(Base):
     payload_sha256: Mapped[str] = mapped_column(String(64),nullable=False)
     evidence: Mapped[dict] = mapped_column(JSONB,nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),server_default=func.now(),nullable=False)
+    observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True),nullable=True)
+    observation_timing: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True),nullable=True)
+    observation_timing_sha256: Mapped[str | None] = mapped_column(String(64),nullable=True)
     __table_args__ = (
+        CheckConstraint("(observed_at IS NULL AND observation_timing IS NULL AND observation_timing_sha256 IS NULL) OR (observed_at IS NOT NULL AND observation_timing IS NOT NULL AND observation_timing_sha256 IS NOT NULL AND COALESCE(jsonb_typeof(observation_timing) = 'object' AND observation_timing->'schema_version' = '1'::jsonb AND observation_timing ?& ARRAY['schema_version','measurement_id','payload_sha256','camera_id','session_id','source_epoch','observation_anchor','anchor_sha256','selected_instant','selected_source_seconds_rational','observed_at','precision'] AND jsonb_typeof(observation_timing->'observation_anchor') = 'object' AND (observation_timing->'observation_anchor') ?& ARRAY['schema_version','epoch','anchor_pts','time_base_num','time_base_den','anchor_utc','origin_kind','mapping_method'] AND observation_timing_sha256 ~ '^[0-9a-f]{64}$' AND observation_timing->>'anchor_sha256' ~ '^[0-9a-f]{64}$', FALSE))",name='ck_speed_observation_timing'),
+        Index('ix_speed_camera_observed','camera_id','observed_at','id',postgresql_where=observed_at.is_not(None)),
+        Index('ix_speed_camera_unknown_created','camera_id','created_at','id',postgresql_where=observed_at.is_(None)),
         Index('ix_speed_camera_session_calculation','camera_id','session_id','calculation_sha256'),
         CheckConstraint("direction IN ('a_to_b','b_to_a')",name='ck_speed_direction'),
         CheckConstraint("observed_label IN ('car','motorcycle','bus','truck')",name='ck_speed_vehicle'),
@@ -646,3 +652,57 @@ SPEED_TRIGGER_SQL = [
 ]
 for _statement in SPEED_TRIGGER_SQL:
     event.listen(Base.metadata, 'after_create', DDL(_statement).execute_if(dialect='postgresql'))
+
+
+class OperatorReview(Base):
+    """Immutable attributed prototype assignment; never model/field approval."""
+    __tablename__ = 'operator_reviews'
+    operation_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    track_id: Mapped[UUID] = mapped_column(ForeignKey('vehicle_tracks.id', ondelete='RESTRICT'), nullable=False)
+    review_revision: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    schema_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    canonical_request_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_identity: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    target_identity_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    study_class: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    actor: Mapped[str] = mapped_column(String(120), nullable=False)
+    entry_origin: Mapped[str] = mapped_column(String(32), nullable=False)
+    reason: Mapped[str] = mapped_column(String(1024), nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    observed_label: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    test_only: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    field_accepted: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    __table_args__ = (
+        UniqueConstraint('track_id', 'review_revision', name='uq_operator_review_track_revision'),
+        CheckConstraint('review_revision > 0 AND schema_version = 1', name='ck_operator_review_version'),
+        CheckConstraint("(status = 'assigned' AND study_class IS NOT NULL AND study_class IN ('LV','MV','HV','MC')) OR (status = 'unresolved' AND study_class IS NULL)", name='ck_operator_review_class'),
+        CheckConstraint("length(btrim(actor)) BETWEEN 1 AND 120 AND actor !~ '[[:cntrl:]]' AND length(btrim(reason)) BETWEEN 1 AND 1024", name='ck_operator_review_text'),
+        CheckConstraint("entry_origin IN ('operator_entry','automated_walkthrough','synthetic_fixture') AND (entry_origin <> 'automated_walkthrough' OR actor = 'Automated prototype walkthrough')", name='ck_operator_review_origin'),
+        CheckConstraint('test_only IS TRUE AND field_accepted IS FALSE', name='ck_operator_review_flags'),
+        CheckConstraint("canonical_request_sha256 ~ '^[0-9a-f]{64}$' AND target_identity_sha256 ~ '^[0-9a-f]{64}$'", name='ck_operator_review_hashes'),
+        CheckConstraint("COALESCE(jsonb_typeof(target_identity) = 'object' AND target_identity ?& ARRAY['track_id','camera_id','session_id','source_track_id','detector_model_id'], FALSE)", name='ck_operator_review_identity'),
+    )
+
+
+OPERATOR_REVIEW_TRIGGER_SQL = [
+    """CREATE OR REPLACE FUNCTION operator_review_reject_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'operator review history is immutable'; END; $$""",
+    "CREATE TRIGGER immutable_operator_reviews BEFORE UPDATE OR DELETE ON operator_reviews FOR EACH ROW EXECUTE FUNCTION operator_review_reject_mutation()",
+    """CREATE OR REPLACE FUNCTION operator_review_check_target() RETURNS trigger LANGUAGE plpgsql AS $$
+    DECLARE target vehicle_tracks%ROWTYPE;
+    BEGIN
+      SELECT * INTO target FROM vehicle_tracks WHERE id=NEW.track_id FOR SHARE;
+      IF NOT FOUND OR NEW.target_identity IS DISTINCT FROM jsonb_build_object(
+        'track_id',target.id::text,'camera_id',target.camera_id::text,
+        'session_id',target.session_id::text,'source_track_id',target.source_track_id,
+        'detector_model_id',target.model_version_id::text)
+        OR NEW.observed_label IS DISTINCT FROM target.observed_label THEN
+        RAISE EXCEPTION 'operator review target identity mismatch';
+      END IF;
+      RETURN NEW;
+    END; $$""",
+    "CREATE TRIGGER coherent_operator_review_target BEFORE INSERT ON operator_reviews FOR EACH ROW EXECUTE FUNCTION operator_review_check_target()",
+]
+for _statement in OPERATOR_REVIEW_TRIGGER_SQL:
+    event.listen(OperatorReview.__table__, 'after_create', DDL(_statement.replace('%', '%%')).execute_if(dialect='postgresql'))

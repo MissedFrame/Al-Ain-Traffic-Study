@@ -77,6 +77,27 @@ class PresentationClock:
         self._first=None
         self._previous=None
         self._previous_timestamp=None
+        self._anchor_pts=None
+        self._anchor_base=None
+        self._anchor_epoch=None
+        self._anchor_kind=None
+        self._anchor_eligible=True
+
+    def observation_anchor(self, epoch, origin_kind='test'):
+        """Expose the first decoded PTS mapping, never a decode/receipt clock."""
+        if self._anchor_pts is None:
+            raise ValueError('Observation anchor requires an observed native PTS')
+        if not self._anchor_eligible:
+            raise ValueError('Observation anchor unavailable after offline time base change')
+        if not isinstance(epoch,str) or not 1<=len(epoch)<=256 or origin_kind not in {'test','recorded'}:
+            raise ValueError('Invalid observation anchor declaration')
+        if self._anchor_epoch is not None and (epoch!=self._anchor_epoch or origin_kind!=self._anchor_kind):
+            raise ValueError('Observation mapping changed within the offline clock')
+        self._anchor_epoch=epoch;self._anchor_kind=origin_kind
+        return {'schema_version':1,'epoch':epoch,'anchor_pts':self._anchor_pts,
+            'time_base_num':self._anchor_base.numerator,'time_base_den':self._anchor_base.denominator,
+            'anchor_utc':self.origin.isoformat(timespec='microseconds').replace('+00:00','Z'),
+            'origin_kind':origin_kind,'mapping_method':'declared_offline_first_pts'}
 
     def observe(self,pts,time_base):
         if isinstance(pts,bool) or not isinstance(pts,Integral):
@@ -85,6 +106,11 @@ class PresentationClock:
         if isinstance(time_base,bool) or not isinstance(time_base,Rational) or time_base<=0:
             raise ValueError('Offline frame requires a positive rational time base')
         base=Fraction(time_base)
+        if max(base.numerator,base.denominator)>=2**63:
+            raise ValueError('Offline time base exceeds supported rational range')
+        base_changed=self._anchor_base is not None and base!=self._anchor_base
+        if base_changed and self._anchor_epoch is not None:
+            raise ValueError('Offline observation time base changed')
         instant=int(pts)*base
         if self._previous is not None and instant<=self._previous:
             raise ValueError('Offline presentation timestamps must be strictly increasing')
@@ -98,4 +124,10 @@ class PresentationClock:
         if self._previous_timestamp is not None and stamp<=self._previous_timestamp:
             raise ValueError('Offline presentation timestamps collide at datetime precision')
         self._first=first;self._previous=instant;self._previous_timestamp=stamp
+        if base_changed:
+            # Bare legacy clock observations remain valid presentation instants,
+            # but their mixed-base history cannot later claim an epoch mapping.
+            self._anchor_eligible=False
+        if self._anchor_pts is None:
+            self._anchor_pts=int(pts);self._anchor_base=base
         return SourceInstant(stamp,seconds,int(pts),str(base))

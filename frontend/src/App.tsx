@@ -200,7 +200,7 @@ function App() {
           <HealthCard name="API" status={healthLabel(system?.api, apiUnavailable)} detail={apiUnavailable ? apiError ?? 'Could not contact the local API.' : system?.api.detail ?? 'No detail reported'} unavailable={apiUnavailable} />
           <HealthCard name="Database" status={healthLabel(system?.database, apiUnavailable)} detail={apiUnavailable ? 'Status may be stale' : system?.database.detail ?? 'No detail reported'} unavailable={apiUnavailable} />
           <HealthCard name="Media relay" status={healthLabel(system?.relay, apiUnavailable)} detail={apiUnavailable ? 'Status may be stale' : system?.relay.detail ?? 'No detail reported'} unavailable={apiUnavailable} />
-          <HealthCard name="Camera publisher" status={publisherStatus} detail={apiUnavailable ? 'Status may be stale' : publisherDetail} unavailable={apiUnavailable} />
+          <HealthCard name="Camera publisher" status={apiUnavailable ? 'Unknown' : publisherStatus} detail={apiUnavailable ? 'API unavailable; publisher status is unknown' : publisherDetail} unavailable={apiUnavailable} />
           <HealthCard name="Detection / tracking" status={apiUnavailable ? 'Unknown' : analysisStatus} detail={apiUnavailable ? 'Status may be stale' : analysisDetail} unavailable={apiUnavailable} />
           <HealthCard
             name="Browser playback"

@@ -85,7 +85,7 @@ class LatestFrameReader:
 
     def __init__(self, source: str, *, offline: bool, av_module: Any | None = None,
                  offline_origin: datetime | str | None = None, offline_realtime: bool = False,
-                 source_epoch: str | None = None):
+                 source_epoch: str | None = None, offline_origin_kind: str = 'test'):
         self.source = source
         self.offline = offline
         self.av = av_module
@@ -96,6 +96,9 @@ class LatestFrameReader:
         self.source_clock=PresentationClock(offline_origin) if offline else None
         self.media_clock=MediaPresentationClock(source_epoch or ('offline' if offline else None))
         self.offline_realtime=offline_realtime
+        if offline_origin_kind not in {'test','recorded'}:
+            raise WorkerError('Invalid offline origin kind')
+        self.offline_origin_kind=offline_origin_kind
         self.frames: queue.Queue[CapturedFrame | DecodedFrame | object] = queue.Queue(maxsize=1)
         self.errors: queue.Queue[BaseException] = queue.Queue(maxsize=1)
         self.stop_event = threading.Event()
@@ -179,7 +182,9 @@ class LatestFrameReader:
                             if remaining>0 and self.stop_event.wait(remaining):break
                         decoded_at=time.perf_counter()
                         self._publish(CapturedFrame(frame_id,stamp.timestamp,decoded.to_ndarray(format='bgr24'),decoded_at,
-                            {**source_time,'relative_seconds':stamp.relative_seconds}))
+                            {**source_time,'relative_seconds':stamp.relative_seconds,
+                             'observation_anchor':self.source_clock.observation_anchor(
+                                 source_time['epoch'],self.offline_origin_kind)}))
                     else:
                         decoded_at=time.perf_counter()
                         timestamp=datetime.now(timezone.utc)
@@ -684,7 +689,7 @@ def run_worker(
         publisher = FramePublisher(encode_analyzed_frame, output)
 
     reader = LatestFrameReader(source, offline=offline, av_module=av_module,
-        offline_origin=offline_origin,offline_realtime=offline_realtime,
+        offline_origin=offline_origin,offline_realtime=offline_realtime,offline_origin_kind=offline_origin_kind,
         source_epoch=f'{session_id}:source' if offline else None)
     # One generator across all class-specific trackers prevents duplicate IDs.
     ids = count(1)

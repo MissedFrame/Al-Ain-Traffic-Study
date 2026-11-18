@@ -86,6 +86,12 @@ Authority acceptance criteria and independent speed ground truth remain required
 before survey use. This endpoint does not replace the survey release gate or
 automatically insert experimental speeds into approved report exports.
 
+The separate [study reporting integration](LIVE_SPEED_REPORTS.md) includes saved
+measurements in draft PDF, Excel and CSV packages through a complete frozen
+PostgreSQL snapshot. It preserves experimental status and labels the database
+ingestion-time selection; physical speed validation and field acceptance remain
+open.
+
 ## Replay and tests
 
 `output/implementation/speed-tracker-2026-11-12/run_video_demo.py RUN_FOLDER`

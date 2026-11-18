@@ -5,6 +5,13 @@ bundle the development PC, credentials, database or downloaded software. Source
 publication is not evidence of field acceptance or a one-command installer for
 a new computer. The camera remains opt-in after API startup.
 
+For the current Review Studio behavior and architecture, see
+[System overview](SYSTEM_OVERVIEW.md). The source includes its frontend and
+dependency-injected backend factory. The tested prototype's private lifecycle
+assembly, input catalogue, guard profiles and existing database are local
+development assets, not part of this checkout. The normal launchers below start
+the original application; they do not reconstruct that prototype assembly.
+
 ## Retrieve the project and pinned upstream source
 
 ```powershell

@@ -68,12 +68,13 @@ class PassageMigrationTests(unittest.TestCase):
 
             with engine.begin() as connection:
                 before = fingerprints(connection)
+                # The passage roundtrip must not cross later forward-only history.
                 self.migrate(connection, 'c6d8e012b741')
                 self.assertEqual(fingerprints(connection), before)
                 for table in ('counting_lines', 'passage_sessions', 'passage_track_states',
                               'passage_events', 'passage_coverage_buckets'):
                     self.assertEqual(connection.scalar(text(f'SELECT count(*) FROM {table}')), 0)
-                self.migrate(connection, 'head')
+                self.migrate(connection, 'c6d8e012b741')
                 self.assertEqual(fingerprints(connection), before)
             config = {'algorithm':'line_crossing_v1', 'anchor':'bottom_center', 'start':[0.1, 0.5], 'end':[0.9, 0.5],
                       'deadband':0.01, 'stable_observations':2, 'max_gap_seconds':0.5, 'timezone_name':'Asia/Dubai',
@@ -102,7 +103,7 @@ class PassageMigrationTests(unittest.TestCase):
                 self.assertEqual(fingerprints(connection), before)
                 self.migrate(connection, 'b5c9d021a630', downgrade=True)
                 self.assertEqual(fingerprints(connection), before)
-                self.migrate(connection, 'head')
+                self.migrate(connection, 'c6d8e012b741')
                 self.assertEqual(fingerprints(connection), before)
                 self.assertEqual(connection.scalar(text('SELECT count(*) FROM passage_events')), 0)
 

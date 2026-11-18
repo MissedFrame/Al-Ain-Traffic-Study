@@ -18,7 +18,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from postgres_test_helper import isolated_postgres_schema
 from test_turning_api import PAYLOAD, app_for, seed
 from traffic_api.models import (AnalysisSession, Base, Camera, TurningConfiguration, TurningCoverageBucket,
-    TurningEvent, TurningSession, TurningTrackState, VehicleTrack)
+    TurningEvent, TurningSession, TurningTrackState, VehicleTrack, SpeedMeasurement)
 from traffic_api.turning_intervals import day_bounds
 
 
@@ -117,23 +117,54 @@ class TurningSchemaTests(unittest.TestCase):
                 # Only functions inside this verified disposable test schema.
                 functions=connection.execute(text("SELECT proname FROM pg_proc JOIN pg_namespace n ON n.oid=pronamespace WHERE n.nspname=current_schema() AND pronargs=0")).scalars().all()
                 for function in functions:
-                    self.assertTrue(function.startswith(('assessment_','passage_','turning_')))
+                    self.assertTrue(function.startswith(('assessment_','passage_','turning_'))
+                                    or function=='speed_reject_mutation')
                     connection.execute(text(f'DROP FUNCTION "{function}"()'))
                 self.migrate(connection,'c6d8e012b741')
                 old_tables=inspect(connection).get_table_names()
                 before=self.fingerprints(connection,old_tables)
-                self.migrate(connection,'head')
+                # Test the turning revision, independent of later forward-only speed.
+                self.migrate(connection,'e7f9012c8532')
                 self.assertEqual(self.fingerprints(connection,old_tables),before)
             self.exercise_invariants(factory)
             with engine.begin() as connection:
                 before=self.fingerprints(connection,old_tables)
                 self.migrate(connection,'c6d8e012b741',True)
                 self.assertEqual(self.fingerprints(connection,old_tables),before)
-                self.migrate(connection,'head')
+                self.migrate(connection,'e7f9012c8532')
                 self.assertEqual(self.fingerprints(connection,old_tables),before)
                 self.assertEqual(connection.scalar(text('SELECT count(*) FROM turning_events')),0)
                 indexes=inspect(connection).get_indexes('turning_coverage_buckets')
                 self.assertTrue(any(index['column_names']==['configuration_id','bucket_start'] for index in indexes))
+
+    def test_speed_revision_rejects_downgrade_without_losing_durable_history(self):
+        with isolated_postgres_schema() as (schema,engine,factory):
+            with engine.begin() as connection:
+                self.assertTrue(schema.startswith('test_traffic_'))
+                self.assertEqual(connection.scalar(text('SELECT current_schema()')),schema)
+                Base.metadata.drop_all(connection)
+                functions=connection.execute(text("SELECT proname FROM pg_proc JOIN pg_namespace n ON n.oid=pronamespace WHERE n.nspname=current_schema() AND pronargs=0")).scalars().all()
+                for function in functions:
+                    self.assertTrue(function.startswith(('assessment_','passage_','turning_'))
+                                    or function=='speed_reject_mutation')
+                    connection.execute(text(f'DROP FUNCTION "{function}"()'))
+                self.migrate(connection,'f810ab3d9624')
+            ids=seed(factory)
+            with factory() as db:
+                # This DB migration fixture tests durability, not producer validity.
+                db.add(SpeedMeasurement(id='a'*64,camera_id=ids['camera_id'],session_id=ids['sid'],
+                    source_track_id=1,source_epoch='migration-fixture',calibration_id='fixture',
+                    calculation_sha256='b'*64,direction='a_to_b',observed_label='car',
+                    speed_kmh=18,elapsed_seconds=2,payload_sha256='c'*64,
+                    evidence={'test_only':True,'field_accepted':False}))
+                db.commit()
+            with engine.begin() as connection:
+                tables=inspect(connection).get_table_names();before=self.fingerprints(connection,tables)
+                with self.assertRaisesRegex(RuntimeError,'Speed history is durable'):
+                    self.migrate(connection,'e7f9012c8532',True)
+                self.assertEqual(connection.scalar(text('SELECT version_num FROM alembic_version')),'f810ab3d9624')
+                self.assertEqual(connection.scalar(text('SELECT count(*) FROM speed_measurements')),1)
+                self.assertEqual(self.fingerprints(connection,tables),before)
 
     def test_unique_enabled_camera_serializes_direct_concurrent_writes_across_names(self):
         with isolated_postgres_schema() as (_,engine,factory):
