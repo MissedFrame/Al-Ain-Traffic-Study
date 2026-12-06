@@ -1,0 +1,46 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Start Al Ain Dashboard",
+      "dependsOn": ["Start Al Ain Media Relay", "Run Al Ain Dashboard and API"],
+      "dependsOrder": "parallel",
+      "problemMatcher": []
+    },
+    {
+      "label": "Start Al Ain Media Relay",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned",
+        "-File", "${workspaceFolder}/scripts/start-mediamtx.ps1"
+      ],
+      "options": { "cwd": "${workspaceFolder}" },
+      "isBackground": true,
+      "presentation": { "reveal": "always", "panel": "dedicated", "focus": false },
+      "problemMatcher": {
+        "owner": "alain-media-relay",
+        "pattern": { "regexp": "^([^:]+):(\\d+): (.*)$", "file": 1, "line": 2, "message": 3 },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "^Starting MediaMTX relay",
+          "endsPattern": "^MediaMTX relay is available on localhost\\."
+        }
+      }
+    },
+    {
+      "label": "Run Al Ain Dashboard and API",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": [
+        "-I", "-S", "${workspaceFolder}/scripts/run-python.py",
+        "--venv", "${workspaceFolder}/backend/.venv", "--",
+        "${workspaceFolder}/scripts/start-remote-dashboard.py"
+      ],
+      "options": { "cwd": "${workspaceFolder}" },
+      "hide": true,
+      "presentation": { "reveal": "always", "panel": "dedicated", "focus": true },
+      "problemMatcher": []
+    }
+  ]
+}

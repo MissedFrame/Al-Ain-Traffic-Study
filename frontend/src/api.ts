@@ -136,6 +136,7 @@ export type LatestFrameCursor = {
 
 export type SystemStatus = {
   persistence?: RegistryPersistenceStatus
+  remote_capture_active?: boolean
   checked_at: string
   api: HealthStatus
   database: HealthStatus

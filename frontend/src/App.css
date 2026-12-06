@@ -64,7 +64,6 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .video-overlay { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; color: #d2dcdf; background: #10191f; font-size: 1rem; pointer-events: none; }
 .feed-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .feed-note { color: #65747d; font-size: .85rem; margin: 14px 0 0; }
-.page-footer { color: #75848a; text-align: center; font-size: .8rem; margin: 22px 0 0; }
 
 .analysis-state { display: inline-flex; align-items: center; gap: 9px; color: #65747d; font-size: .88rem; font-weight: 700; text-transform: capitalize; }
 .analysis-state--running { color: #087f72; }

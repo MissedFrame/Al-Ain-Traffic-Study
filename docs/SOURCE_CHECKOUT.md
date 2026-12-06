@@ -7,10 +7,12 @@ a new computer. The camera remains opt-in after API startup.
 
 For the current Review Studio behavior and architecture, see
 [System overview](SYSTEM_OVERVIEW.md). The source includes its frontend and
-dependency-injected backend factory. The tested prototype's private lifecycle
-assembly, input catalogue, guard profiles and existing database are local
-development assets, not part of this checkout. The normal launchers below start
-the original application; they do not reconstruct that prototype assembly.
+dependency-injected backend factory and the Studio profile assembler. The
+assembler expects a verified local predecessor runtime and locally provisioned
+assets. The prepared private lifecycle, input catalogue, guard profiles and
+existing database stay on the configured host. The
+[Version 1.0.1 release notes](releases/Version-1.0.1.md) describe that workflow
+and the required local inputs.
 
 ## Retrieve the project and pinned upstream source
 

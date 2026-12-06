@@ -183,6 +183,72 @@ class PrototypeWorkflowReportTests(unittest.TestCase):
             self.assertEqual(snapshot['counts']['operator_reviews'],9)
         self.assertEqual(answers,[dict(LV=5,MV=2,HV=1,MC=1,UNKNOWN=3),dict(LV=3,MV=4,HV=1,MC=1,UNKNOWN=3)])
 
+    def test_import_with_unconfigured_movement_keeps_track_reviews_in_every_export(self):
+        from reportlab.platypus import Paragraph
+        study, run, populations = prototype_fixture()
+        run.update(input_id='import-'+UUID(int=29990).hex, persisted_passages=0, persisted_turns=0)
+        populations.update(events=[], turning_events=[], assessments=[])
+        snapshot = write_snapshot(self.root, study, run, populations)
+        evaluation = self.evaluate(study, snapshot)
+        self.assertEqual(evaluation['summary'], {
+            'passages': None, 'turning_occurrences': None,
+            'class_counts': dict.fromkeys(('LV','MV','HV','MC','UNKNOWN')),
+            'coverage_state': 'unconfigured', 'selected_tracks': 12, 'reviewed_tracks': 10,
+        })
+        self.assertEqual(evaluation['review_selection_sha256'], literal_cut(populations['review_selections']))
+        self.assertIn('Turning movements unavailable', evaluation['turning_diagram_svg'])
+        self.assertNotIn('data-route=', evaluation['turning_diagram_svg'])
+        previews = {table['name']:table for table in evaluation['tables']}
+        for name in ('volumes','turning_summary','turning_class_summary','comparison_status'):
+            self.assertEqual(previews[name]['rows'][0][previews[name]['columns'].index('status')], 'unavailable')
+        package = self.root/'imported-package'
+        with patch('reportlab.platypus.Paragraph', wraps=Paragraph) as paragraphs:
+            manifest = build_package(study, evaluation, package, project_root=self.root, sheet_row_limit=2)
+        self.verify_package(package, manifest)
+        texts = [str(call.args[0]) for call in paragraphs.call_args_list if call.args]
+        self.assertTrue(any('counts are unavailable' in text for text in texts))
+        self.assertTrue(any('Selected tracks 12' in text for text in texts))
+        self.assertFalse(any('Selected passage occurrences:' in text for text in texts))
+        self.assertEqual(manifest['run']['input_id'], run['input_id'])
+        self.assertEqual(manifest['reconciliation'], evaluation['summary'])
+        class_summary = next(table for table in manifest['tables'] if table['name'] == 'class_summary')
+        self.assertEqual(class_summary['source_table'], 'review_selections')
+        self.assertEqual(class_summary['source_population_rows'], 12)
+        self.assertEqual(class_summary['source_sha256'], literal_cut(populations['review_selections']))
+        self.assertEqual(class_summary['source_rows'], 5)
+        tail = class_summary['parts'][-1]
+        self.assertEqual(tail, {'name':'class_summary-0003.csv','sheet':'class_summary_0003',
+            'rows':1,'xlsx_data_rows':1})
+        with (package/tail['name']).open(encoding='utf-8-sig', newline='') as stream:
+            tail_rows = list(csv.DictReader(stream))
+        self.assertEqual([row['study_class'] for row in tail_rows], ['UNKNOWN'])
+        rows = {row['study_class']:row for row in read_csv(package, manifest, 'class_summary')}
+        self.assertEqual((rows['LV']['selected_tracks'],rows['LV']['reviewed_tracks']), ('5','5'))
+        self.assertEqual((rows['UNKNOWN']['selected_tracks'],rows['UNKNOWN']['reviewed_tracks']), ('3','1'))
+        self.assertTrue(all(row['observed_passages']=='' for row in rows.values()))
+        for name in ('volumes','turning_summary'):
+            self.assertEqual(read_csv(package, manifest, name)[0]['status'], 'unavailable')
+        self.assertEqual(len(read_csv(package, manifest, 'operator_reviews')), 10)
+        self.assertEqual(read_csv(package, manifest, 'raw_passages'), [])
+
+    def test_import_rejects_claimed_or_retained_movement(self):
+        study, run, populations = prototype_fixture()
+        run['input_id'] = 'import-'+UUID(int=29991).hex
+        with self.assertRaisesRegex(ValueError, 'without geometry'):
+            write_snapshot(self.root, study, run, populations)
+        run.update(persisted_passages=0, persisted_turns=0)
+        snapshot = write_snapshot(self.root, study, run, populations)
+        with self.assertRaisesRegex(SnapshotIntegrityError, 'retained movement evidence'):
+            self.evaluate(study, snapshot)
+
+    def test_legacy_import_prefixed_alias_keeps_configured_movement_counts(self):
+        study, run, populations = prototype_fixture()
+        run['input_id'] = 'import-recorder-archive'
+        snapshot = write_snapshot(self.root, study, run, populations)
+        summary = self.evaluate(study, snapshot)['summary']
+        self.assertEqual((summary['passages'], summary['turning_occurrences']), (12, 3))
+        self.assertNotIn('coverage_state', summary)
+
     def test_preview_null_cut_is_allowed_but_package_requires_saved_exact_cut(self):
         study,run,rows,snapshot=self.capture(saved=False)
         evaluation=self.evaluate(study,snapshot)
@@ -255,6 +321,11 @@ class PrototypeWorkflowReportTests(unittest.TestCase):
         self.assertTrue(any('Literal &lt;b&gt;not markup&lt;/b&gt; &amp;' in text for text in texts))
         self.assertTrue(any('Not supplied'==text for text in texts))
         self.verify_package(old_package,old_manifest)
+        class_summary = next(table for table in old_manifest['tables'] if table['name'] == 'class_summary')
+        events = SpoolReader(self.root,old_study,old_snapshot).entries['events']
+        self.assertEqual(class_summary['source_table'], 'events')
+        self.assertEqual(class_summary['source_population_rows'], 12)
+        self.assertEqual(class_summary['source_sha256'], events['sha256'])
         self.assertEqual({row['study_class']:int(row['observed_passages'])
             for row in read_csv(old_package,old_manifest,'class_summary')},
             dict(LV=5,MV=2,HV=1,MC=1,UNKNOWN=3))

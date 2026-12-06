@@ -1363,9 +1363,10 @@ class LiveRunController:
                         model.session_id.in_(scope.session_ids))) or 0
                 items.append({'target': history['target'], 'current_review': history['current_review'],
                     'head_revision': history['head_revision'], **counts})
+            next_cursor = str(rows[limit - 1].id) if len(rows) > limit else None
             db.rollback()
         return {'run_id': segment_run_id, 'session_id': manifest['session_id'], 'items': items,
-            'next_cursor': str(rows[limit - 1].id) if len(rows) > limit else None}
+            'next_cursor': next_cursor}
 
     def closed_evidence(self, segment_run_id, track_id, evidence_id):
         _require(_hash(evidence_id), 'live_evidence_unavailable', 404)

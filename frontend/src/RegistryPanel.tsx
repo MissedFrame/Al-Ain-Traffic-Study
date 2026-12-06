@@ -13,9 +13,11 @@ import type { RegistryCamera, RegistrySite, RegistryStatus, RegistryTrack } from
 import './RegistryPanel.css'
 
 type Props = {
+  surveyOnly?: boolean
   apiAvailable: boolean
   pipelineStopped: boolean
   onStartEligibilityChange: (eligible: boolean) => void
+  onCamerasChange?: (cameras: RegistryCamera[]) => void
 }
 
 const refreshIntervalMs = 2_500
@@ -65,7 +67,7 @@ function activeCameraIsUsable(status: RegistryStatus | null) {
   )
 }
 
-export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilityChange }: Props) {
+export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilityChange, onCamerasChange, surveyOnly = false }: Props) {
   const [sites, setSites] = useState<RegistrySite[]>([])
   const [cameras, setCameras] = useState<RegistryCamera[]>([])
   const [registryStatus, setRegistryStatus] = useState<RegistryStatus | null>(null)
@@ -93,6 +95,8 @@ export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilit
   useEffect(() => {
     onStartEligibilityChange(canStart)
   }, [canStart, onStartEligibilityChange])
+
+  useEffect(() => { onCamerasChange?.(cameras) }, [cameras, onCamerasChange])
 
   useEffect(() => {
     const firstSite = sites[0]
@@ -148,7 +152,7 @@ export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilit
           setCatalogError(errorText(error, 'Could not load registered sites and cameras.'))
         }
 
-        if (nextStatus.active_camera_id) {
+        if (!surveyOnly && nextStatus.active_camera_id) {
           try {
             const result = await getRegistryTracks(nextStatus.active_camera_id, 25, null, currentController.signal)
             if (!isCurrent()) return
@@ -195,7 +199,7 @@ export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilit
       controller?.abort()
       refreshRef.current = null
     }
-  }, [apiAvailable])
+  }, [apiAvailable, surveyOnly])
 
   const savedByLabel = useMemo(() => observedLabels.map((label) => [
     label,
@@ -283,7 +287,7 @@ export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilit
     <section className="panel registry-panel" aria-labelledby="registry-heading">
       <div className="panel-heading">
         <div>
-          <p className="eyebrow">Setup and persistence</p>
+          {!surveyOnly && <p className="eyebrow">Setup and persistence</p>}
           <h2 id="registry-heading">Sites and cameras</h2>
         </div>
         <div className="registry-heading-actions">
@@ -357,7 +361,7 @@ export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilit
             Media path
             <input value={cameraMediaPath} onChange={(event) => setCameraMediaPath(event.target.value)} required maxLength={160} disabled={!apiAvailable || !catalogLoaded || registryError !== null || mutation !== null || sites.length === 0} />
           </label>
-          <p className="registry-form-note">The current USB stream uses <code>{expectedMediaPath}</code>. Other paths can be registered but cannot be activated in this setup.</p>
+          <p className="registry-form-note">Use <code>{expectedMediaPath}</code> for the host USB camera.</p>
           <button type="submit" disabled={!apiAvailable || !catalogLoaded || registryError !== null || mutation !== null || sites.length === 0}>{mutation === 'camera' ? 'Saving camera…' : 'Save camera'}</button>
         </form>
       </div>
@@ -399,7 +403,8 @@ export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilit
         )}
       </div>
 
-      <div className="registry-section">
+      {surveyOnly && (persistence?.error || (persistence?.dropped_count ?? 0) > 0) && <p className="notice notice--error" role="alert">{persistence?.error ? `Track saving: ${persistence.error}. ` : ''}{(persistence?.dropped_count ?? 0) > 0 ? `${persistence?.dropped_count} track events were not saved.` : ''}</p>}
+      {!surveyOnly && <><div className="registry-section">
         <div className="registry-section-heading">
           <div><h3>Persistence summary</h3><p>Saved observed track records by generic model label; these are not traffic volumes.</p></div>
           <span>{persistence?.saved_tracks ?? '—'} saved records</span>
@@ -456,7 +461,7 @@ export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilit
             )}
       </div>
 
-      <p className="registry-footer-note">Recent records come from saved tracks. Track IDs can change after occlusion or reconnection; these records are not movement counts or validated LV/MV/HV classifications.</p>
+      <p className="registry-footer-note">Recent records come from saved tracks. Track IDs can change after occlusion or reconnection; these records are not movement counts or validated LV/MV/HV classifications.</p></>}
     </section>
   )
 }

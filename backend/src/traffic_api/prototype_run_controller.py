@@ -1,7 +1,7 @@
 """Explicit private file runs; never imports the normal application or cameras."""
 from __future__ import annotations
 
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
@@ -9,6 +9,7 @@ import base64
 import binascii
 import hashlib
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -26,7 +27,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from study_tools.contracts import canonical
 from traffic_api.models import AnalysisSession, ModelVersion, OperatorReview, PassageEvent, TurningEvent, VehicleTrack
-from traffic_api.operator_reviews import ReviewScope, get_review_history
+from traffic_api.operator_reviews import ReviewScope, get_review_queue_heads
 from traffic_api.passage_engine import validate_context as validate_counting_context
 from traffic_api.persistence import TrackWriter
 from traffic_api.turning_engine import validate_context as validate_turning_context
@@ -46,6 +47,13 @@ TRACKING_LINE_BYTES = 2 * 1024 * 1024
 TRACKING_FRAME_CAP = 512
 TRACKING_OBJECT_CAP = 300
 TRACKING_INDEX_BYTES = 4 * 1024 * 1024
+_DIAGNOSTIC_WORKER_TIMEOUT_SECONDS = 15 * 60
+_IMPORTED_WORKER_IDLE_TIMEOUT_SECONDS = 30 * 60
+_IMPORTED_CPU_PROFILES = frozenset({(6, 640, 1), (4, 640, 3), (6, 1280, 1)})
+_CUDA_RECORDING_EXECUTION = {'runtime_backend': 'onnxruntime', 'requested_device': 'cuda',
+    'execution_provider': 'CUDAExecutionProvider', 'device': 'cuda:0', 'use_tf32': 0}
+_RECORDING_COMPLETION = 'recording-completion.json'
+log = logging.getLogger(__name__)
 
 
 class RecordedTimelineBinding(TypedDict):
@@ -57,6 +65,21 @@ class RecordedTimelineBinding(TypedDict):
     width: int
     height: int
     method: Literal['retained_stream_start']
+
+
+def _cuda_recording_execution(profile):
+    return (type(profile) is dict and set(profile) == _CUDA_RECORDING_EXECUTION.keys() | {'runtime_manifest_sha256'}
+            and type(profile['use_tf32']) is int
+            and isinstance(profile['runtime_manifest_sha256'], str) and _SHA.fullmatch(profile['runtime_manifest_sha256'])
+            and all(profile[key] == expected for key, expected in _CUDA_RECORDING_EXECUTION.items()))
+
+
+def _recording_execution_matches(status, manifest):
+    field = 'recording_execution_profile'
+    if field not in manifest:
+        return field not in status
+    selected, ready = manifest[field], status.get(field)
+    return _cuda_recording_execution(selected) and _cuda_recording_execution(ready) and selected == ready
 
 
 def _tracking_json(raw):
@@ -78,6 +101,34 @@ def _tracking_json(raw):
 
 def _tracking_tag(info):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _recording_change_time(stream, info):
+    if os.name != 'nt':
+        return info.st_ctime_ns
+    # NTFS ChangeTime distinguishes writes even when a caller restores mtime.
+    # CPython's Windows stat/fstat ctime is not a reliable substitute.
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    class FileBasicInfo(ctypes.Structure):
+        _fields_ = [
+            ('creation_time', ctypes.c_longlong), ('last_access_time', ctypes.c_longlong),
+            ('last_write_time', ctypes.c_longlong), ('change_time', ctypes.c_longlong),
+            ('file_attributes', wintypes.DWORD),
+        ]
+
+    try:
+        function = ctypes.WinDLL('kernel32', use_last_error=True).GetFileInformationByHandleEx
+        function.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+        function.restype = wintypes.BOOL
+        basic = FileBasicInfo()
+        if function(msvcrt.get_osfhandle(stream.fileno()), 0, ctypes.byref(basic), ctypes.sizeof(basic)):
+            return basic.change_time or None
+    except (AttributeError, OSError):
+        return None
+    return None
 
 
 def _tracking_frame(message, session_id, number, timeline):
@@ -331,15 +382,23 @@ class RunConfig:
     cpu_threads: int = 6
     input_size: int = 640
     inference_requests: int = 1
+    recording_execution_profile: dict | None = None
 
 
 def run_config_sha256(*, camera_id, counting_context, turning_context,
-                      cpu_threads=6, input_size=640, inference_requests=1):
+                      cpu_threads=6, input_size=640, inference_requests=1, recording_analysis_profile=None,
+                      recording_execution_profile=None):
     """Public canonical configuration identity for the trusted app assembly."""
-    return _hash({'schema_version': 1, 'camera_id': str(_uuid(str(camera_id))),
+    value = {'schema_version': 1, 'camera_id': str(_uuid(str(camera_id))),
         'counting_context': validate_counting_context(counting_context),
         'turning_context': validate_turning_context(turning_context),
-        'cpu_threads': cpu_threads, 'input_size': input_size, 'inference_requests': inference_requests})
+        'cpu_threads': cpu_threads, 'input_size': input_size, 'inference_requests': inference_requests}
+    if recording_analysis_profile is not None:
+        value['recording_analysis_profile'] = recording_analysis_profile
+    if recording_execution_profile is not None:
+        _require(_cuda_recording_execution(recording_execution_profile), 'invalid_imported_execution_profile')
+        value['recording_execution_profile'] = recording_execution_profile
+    return _hash(value)
 
 
 @dataclass(frozen=True)
@@ -379,6 +438,48 @@ class _Live:
     stop: threading.Event = field(default_factory=threading.Event)
     child: object = None
     thread: threading.Thread | None = None
+    executor: WorkerExecutor | None = None
+
+
+class _RecordingProgressTimeout:
+    """Use one timer to check an imported worker's accepted-frame deadline."""
+
+    def __init__(self, on_timeout: Callable[[], None]):
+        self._lock = threading.Lock()
+        self._on_timeout = on_timeout
+        self._deadline = time.monotonic() + _IMPORTED_WORKER_IDLE_TIMEOUT_SECONDS
+        self._timer = self._create_timer(_IMPORTED_WORKER_IDLE_TIMEOUT_SECONDS)
+
+    def _create_timer(self, delay):
+        timer = threading.Timer(delay, self._check)
+        timer.daemon = True
+        return timer
+
+    def start(self):
+        self._timer.start()
+
+    def progress(self):
+        with self._lock:
+            if self._timer is not None:
+                self._deadline = time.monotonic() + _IMPORTED_WORKER_IDLE_TIMEOUT_SECONDS
+
+    def cancel(self):
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+
+    def _check(self):
+        with self._lock:
+            if self._timer is None:
+                return
+            remaining = self._deadline - time.monotonic()
+            if remaining > 0:
+                self._timer = self._create_timer(remaining)
+                self._timer.start()
+            else:
+                self._timer = None
+                self._on_timeout()
 
 
 class PrototypeRunController:
@@ -387,7 +488,11 @@ class PrototypeRunController:
                  command_factory: Callable[[WorkerSpec], WorkerCommand], executor: WorkerExecutor,
                  frame_validator, retention_adapter: Callable[[InputSpec, str, Path], RetentionRecord],
                  tracking_timeline_provider: Callable[[str], RecordedTimelineBinding | None] | None = None,
-                 analysis_slot=None):
+                 analysis_slot=None, recording_imports=None, imported_camera_id=None,
+                 imported_command_factory=None, imported_retention_adapter=None, imported_executor=None,
+                 imported_command_validator=None, only_recording=None, excluded_input_ids=(),
+                 imported_cpu_profile=(6, 640, 1), imported_model=None, imported_analysis_profile=None,
+                 import_execution_profile=None):
         self.private_root = Path(private_root).resolve()
         self.private_root.mkdir(parents=True, exist_ok=True)
         self._runs, self._operations = self.private_root / 'runs', self.private_root / 'operations'
@@ -396,10 +501,27 @@ class PrototypeRunController:
         self._sessions, self._inputs = session_factory, dict(inputs)
         self._factory, self._executor = command_factory, executor
         self._validator, self._retain = frame_validator, retention_adapter
+        self._import_validator = frame_validator
+        self._import_model = None
+        self._import_analysis_profile = None
+        self._import_execution_profile = None
         self._lock, self._live, self._closing = threading.RLock(), {}, False
+        self._recording_completion = None
+        self._recordings_completing = set()
         self._tracking_timeline_provider = tracking_timeline_provider
+        self.recording_imports = recording_imports
+        self.only_recording = only_recording
+        self._excluded_input_ids = frozenset(excluded_input_ids)
+        if only_recording is not None:
+            _require(isinstance(only_recording, str) and re.fullmatch(r'import-[0-9a-f]{32}', only_recording)
+                     and recording_imports is not None and recording_imports.get(only_recording) is not None,
+                     'configured_recording_unavailable', 503)
+        self._import_factory, self._import_retain = imported_command_factory, imported_retention_adapter
+        self._import_executor, self._import_validate = imported_executor, imported_command_validator
         self._tracking_history_lock = threading.Lock()
         self._tracking_history_cache = None  # One fingerprint/serialized index, never JPEG history.
+        self._recording_verification_lock = threading.Lock()
+        self._recording_verified_tag = None  # Metadata for one successfully hashed retained file.
         self._analysis_slot = analysis_slot
         # Volatile, one controller-wide generation. Restart never reconstructs
         # processing playback from raw worker logs or archived review images.
@@ -413,7 +535,8 @@ class PrototypeRunController:
         turning = validate_turning_context(run_config.turning_context)
         _require(counting['lines'] and turning is not None, 'configured_passage_and_turn_contexts_required')
         _require(all(type(value) is int for value in (run_config.cpu_threads, run_config.input_size, run_config.inference_requests))
-                 and (run_config.cpu_threads, run_config.input_size, run_config.inference_requests) == (6, 640, 1),
+                 and (run_config.cpu_threads, run_config.input_size, run_config.inference_requests) == (6, 640, 1)
+                 and run_config.recording_execution_profile is None,
                  'unsupported_prototype_CPU_configuration')
         expected = run_config_sha256(camera_id=run_config.camera_id, counting_context=counting,
             turning_context=turning, cpu_threads=run_config.cpu_threads, input_size=run_config.input_size,
@@ -421,6 +544,49 @@ class PrototypeRunController:
         _require(run_config.config_sha256 == expected, 'run_configuration_digest_mismatch')
         self._config = RunConfig(1, str(_uuid(str(run_config.camera_id))), deepcopy(counting), deepcopy(turning),
                                  expected, run_config.cpu_threads, run_config.input_size, run_config.inference_requests)
+        _require(import_execution_profile is None or recording_imports is not None, 'invalid_imported_execution_profile')
+        if recording_imports is not None:
+            _require(bool(self._inputs) and imported_camera_id is not None and imported_executor is not None
+                     and all(callable(fn) for fn in (self._import_factory, self._import_retain, self._import_validate)),
+                     'invalid_recording_import_configuration', 503)
+            camera = str(_uuid(str(imported_camera_id)))
+            _require(camera != self._config.camera_id, 'import_requires_separate_camera', 503)
+            _require(type(imported_cpu_profile) is tuple and all(type(value) is int for value in imported_cpu_profile)
+                     and imported_cpu_profile in _IMPORTED_CPU_PROFILES, 'unsupported_imported_CPU_configuration')
+            cpu_threads, input_size, inference_requests = imported_cpu_profile
+            if input_size == 1280:
+                _require(type(imported_model) is tuple and len(imported_model) == 3 and
+                         isinstance(imported_model[2], str) and _SHA.fullmatch(imported_model[2]),
+                         'invalid_imported_model_configuration')
+                model_id, model_path, model_sha256 = imported_model
+                self._import_model = str(_uuid(str(model_id))), self._owned(model_path), model_sha256
+                expected_profile = {'tracker_profile': 'confirmed-relative-center', 'input_size': 1280,
+                    'model_sha256': model_sha256, 'tracker': {'algorithm': 'motion_v2', 'min_confidence': 0.27,
+                        'min_hits': 3, 'max_lost_seconds': 1.5, 'confirmed_relative_center_limit': 0.75}}
+                _require(imported_analysis_profile == expected_profile, 'invalid_imported_analysis_profile')
+                self._import_analysis_profile = expected_profile
+            else:
+                _require(imported_model is None and imported_analysis_profile is None, 'invalid_imported_analysis_profile')
+            if import_execution_profile is not None:
+                _require(self._import_analysis_profile is not None and _cuda_recording_execution(import_execution_profile),
+                         'invalid_imported_execution_profile')
+                self._import_execution_profile = dict(import_execution_profile)
+            empty = {'version': 1, 'lines': []}
+            self._import_config = RunConfig(1, camera, empty, None,
+                run_config_sha256(camera_id=camera, counting_context=empty, turning_context=None,
+                                  cpu_threads=cpu_threads, input_size=input_size, inference_requests=inference_requests,
+                                  recording_analysis_profile=self._import_analysis_profile,
+                                  recording_execution_profile=self._import_execution_profile),
+                cpu_threads, input_size, inference_requests, self._import_execution_profile)
+            if imported_cpu_profile != (6, 640, 1):
+                self._import_validator = copy(frame_validator)
+                self._import_validator.cpu_threads = cpu_threads
+                self._import_validator.input_size = input_size
+                self._import_validator.inference_requests = inference_requests
+            if self._import_execution_profile is not None:
+                self._import_validator.requested_engine = self._import_execution_profile['runtime_backend']
+                self._import_validator.requested_device = self._import_execution_profile['requested_device']
+                self._import_validator.allow_cpu_fallback = False
         for key, item in self._inputs.items():
             _require(isinstance(item, InputSpec) and key == item.input_id and
                 isinstance(key, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,80}', key), 'invalid_registered_input')
@@ -435,16 +601,14 @@ class PrototypeRunController:
             for path in (item.path, item.model_path):
                 self._owned(path)
         # A process restart does not restart inference or declare an old queue drained.
-        for directory in self._runs.iterdir():
-            if directory.is_dir() and (directory / 'status.json').is_file():
-                value = _read(directory / 'status.json')
-                if self._analysis_slot is not None and (value['state'] not in TERMINAL or
-                        value.get('drain_state') != 'drained' or value.get('analysis_slot_state') == 'held' or
-                        value.get('error_code') == 'owned_worker_stop_failed'):
-                    self._analysis_slot.restore('file', str(_uuid(directory.name)))
-                if value['state'] not in TERMINAL:
-                    value.update(state='interrupted', drain_state='unknown', error_code='run_process_interrupted')
-                    _atomic(directory / 'status.json', value)
+        for directory, value in self._published_runs():
+            if self._analysis_slot is not None and (value['state'] not in TERMINAL or
+                    value.get('drain_state') != 'drained' or value.get('analysis_slot_state') == 'held' or
+                    value.get('error_code') == 'owned_worker_stop_failed'):
+                self._analysis_slot.restore('file', str(_uuid(directory.name)))
+            if value['state'] not in TERMINAL:
+                value.update(state='interrupted', drain_state='unknown', error_code='run_process_interrupted')
+                _atomic(directory / 'status.json', value)
 
     def _owned(self, path):
         result = Path(path).resolve()
@@ -454,8 +618,164 @@ class PrototypeRunController:
     def _directory(self, run_id):
         return self._runs / str(_uuid(run_id))
 
+    @staticmethod
+    def _only_preparation_files(directory):
+        for entry in directory.iterdir():
+            if not entry.is_file() or not (entry.name in {
+                    'manifest.json', 'review-evidence-index.json', 'status.json'
+            } or re.fullmatch(r'\.(?:manifest|review-evidence-index|status)\.json\.[0-9a-f]{32}\.tmp', entry.name)):
+                return False
+        return True
+
+    def _preparation_without_receipt(self, directory, value):
+        # The worker can start only after its operation receipt is durable.
+        # Preserve a complete but uncommitted preparation just like a partial one.
+        if (value.get('state') != 'preparing' or directory.name in self._live or
+                not self._only_preparation_files(directory)):
+            return False
+        try:
+            manifest_path = directory / 'manifest.json'
+            manifest = _read(manifest_path)
+            if manifest['version'] != 1 or str(_uuid(manifest['run_id'])) != directory.name:
+                return False
+            operation = str(_uuid(manifest['operation_id']))
+            request = {'operation_id': operation, 'input_id': manifest['input_id'],
+                       'expected_config_sha256': manifest['config_sha256']}
+            if _hash(request) != manifest['request_sha256']:
+                return False
+            receipt = self._operations / (operation + '.json')
+            if receipt.exists() and str(_uuid(_read(receipt)['run_id'])) == directory.name:
+                return False
+            index = self._empty_evidence_index(manifest)
+            index_bytes = canonical(index)
+            index_path = directory / 'review-evidence-index.json'
+            if index_path.stat().st_size != len(index_bytes) or index_path.read_bytes() != index_bytes:
+                return False
+            return value == self._preparing_status(
+                manifest, _file_hash(manifest_path), index, hashlib.sha256(index_bytes).hexdigest(),
+                slot_held='analysis_slot_state' in value,
+            )
+        except (OSError, KeyError, ValueError):
+            return False
+
+    def _published_runs(self):
+        for directory in self._runs.iterdir():
+            if not directory.is_dir():
+                continue
+            status = directory / 'status.json'
+            if status.is_file():
+                value = _read(status)
+                if not self._preparation_without_receipt(directory, value):
+                    yield directory, value
+            else:
+                # Keep abandoned preparation files. A missing status alongside
+                # worker evidence is unresolved and must still block admission.
+                _require(self._only_preparation_files(directory), 'run_storage_unavailable', 503)
+
     def _status(self, run_id):
         return _read(self._directory(run_id) / 'status.json')
+
+    def configure_recording_completion(self, callback):
+        """Install the trusted app's local finalizer before accepting runs."""
+        if not callable(callback) or self._recording_completion is not None:
+            raise ValueError('Invalid recording completion callback')
+        self._recording_completion = callback
+
+    def require_recording_results_ready(self, run_id):
+        with self._lock:
+            _require(run_id not in self._recordings_completing, 'recording_results_preparing', 409)
+
+    def _completion_receipt(self, run_id):
+        try:
+            value = _read(self._directory(run_id) / _RECORDING_COMPLETION)
+        except PrototypeRunError as error:
+            if error.status_code != 404:
+                log.warning('Could not read recording completion state for %s', run_id)
+            return None
+        if (value.get('run_id') == run_id and value.get('review') in ('preparing', 'ready', 'unavailable')
+                and value.get('classification') in ('pending', 'exploratory', 'unavailable')):
+            return {'review': value['review'], 'classification': value['classification']}
+        return None
+
+    def _save_completion(self, run_id, review, classification):
+        _atomic(self._directory(run_id) / _RECORDING_COMPLETION,
+                {'run_id': run_id, 'review': review, 'classification': classification})
+
+    def _public_status(self, value):
+        if value['state'] not in ('completed', 'stopped') or getattr(self, '_recording_completion', None) is None:
+            return value
+        run_id = value['run_id']
+        receipt = self._completion_receipt(run_id)
+        if receipt is None:
+            return value
+        if run_id in self._recordings_completing:
+            return {**value, 'state': 'draining', 'recording_completion': receipt}
+        if receipt['classification'] == 'pending':
+            receipt = {'review': 'ready' if receipt['review'] == 'ready' else 'unavailable',
+                       'classification': 'unavailable'}
+        return {**value, 'recording_completion': receipt}
+
+    def resume_recording_completion(self):
+        """Resume the one interrupted post-drain job without reopening inference."""
+        if self._recording_completion is None:
+            return
+        with self._lock:
+            for directory, status in self._published_runs():
+                if (status['state'] not in ('completed', 'stopped') or status['drain_state'] != 'drained'
+                        or status['run_id'] in self._recordings_completing):
+                    continue
+                receipt = self._completion_receipt(status['run_id'])
+                if receipt is None or receipt['classification'] != 'pending':
+                    continue
+                run_id = status['run_id']
+                if self._analysis_slot is not None:
+                    from traffic_api.live_frame_protocol import AnalysisBusy
+                    try:
+                        self._analysis_slot.acquire('file', run_id)
+                    except AnalysisBusy:
+                        return
+                live = _Live()
+                live.thread = threading.Thread(target=self._complete_recording, args=(run_id, live),
+                                               name='prototype-recording-completion-' + directory.name[:8], daemon=True)
+                self._live[run_id] = live
+                self._recordings_completing.add(run_id)
+                try:
+                    live.thread.start()
+                except RuntimeError:
+                    self._live.pop(run_id, None)
+                    self._recordings_completing.discard(run_id)
+                    if self._analysis_slot is not None:
+                        self._analysis_slot.release('file', run_id, drained=True, child_exited=True)
+                    log.exception('Could not resume recording completion for %s', run_id)
+                return
+
+    def _complete_recording(self, run_id, live):
+        def cancelled():
+            return self._closing or live.stop.is_set()
+
+        def playback_ready():
+            nonlocal review
+            review = 'ready'
+            self._save_completion(run_id, review, 'pending')
+
+        review = (self._completion_receipt(run_id) or {}).get('review', 'preparing')
+        classification = 'unavailable'
+        try:
+            classification = self._recording_completion(run_id, cancelled, playback_ready)
+        except Exception:
+            if not cancelled():
+                log.exception('Could not complete recording preparation for %s', run_id)
+        finally:
+            try:
+                if not self._closing or classification == 'exploratory':
+                    self._save_completion(run_id, 'ready' if review == 'ready' else 'unavailable', classification)
+            except OSError:
+                log.exception('Could not save recording completion state for %s', run_id)
+            finally:
+                with self._lock:
+                    if self._analysis_slot is not None:
+                        self._analysis_slot.release('file', run_id, drained=True, child_exited=True)
+                    self._recordings_completing.discard(run_id)
 
     def _update(self, run_id, **values):
         with self._lock:
@@ -467,11 +787,55 @@ class PrototypeRunController:
             return deepcopy(value)
 
     def catalog(self):
-        return {'schema_version': 1, 'config_sha256': self._config.config_sha256,
-            'inputs': [{'input_id': item.input_id, 'label': item.label, 'input_sha256': item.input_sha256,
-                'model_id': str(item.model_id), 'model_sha256': item.model_sha256, 'origin': _stamp(item.origin),
-                'origin_kind': item.origin_kind, 'frame_limit': item.frame_limit} for item in self._inputs.values()],
+        catalog = {'schema_version': 1, 'config_sha256': self._config.config_sha256,
+            'inputs': [self._input_view(item) for item in self._inputs.values()
+                       if item.input_id not in self._excluded_input_ids],
             'timezone': self._config.turning_context['config']['timezone_name']}
+        if self.only_recording is not None:
+            recording = self.recording_imports.get(self.only_recording)
+            _require(recording is not None, 'configured_recording_unavailable', 503)
+            return {**catalog, 'inputs': [self.import_view(recording)],
+                    'can_import': False, 'only_recording': self.only_recording}
+        if self.recording_imports is not None:
+            catalog.update(can_import=True)
+            catalog['inputs'].extend(self.import_view(recording) for recording in self.recording_imports.list_inputs()
+                                     if recording.input_id not in self._excluded_input_ids)
+        return catalog
+
+    @staticmethod
+    def _input_view(item):
+        return {'input_id': item.input_id, 'label': item.label, 'input_sha256': item.input_sha256,
+                'model_id': str(item.model_id), 'model_sha256': item.model_sha256, 'origin': _stamp(item.origin),
+                'origin_kind': item.origin_kind, 'frame_limit': item.frame_limit}
+
+    def _import_spec(self, recording):
+        model = self._import_model
+        if model is None:
+            baseline = next(iter(self._inputs.values()))
+            model = (baseline.model_id, baseline.model_path, baseline.model_sha256)
+        return InputSpec(recording.input_id, recording.label, self._owned(recording.path),
+                         recording.input_sha256, *model,
+                         recording.origin, recording.origin_kind, None)
+
+    def import_view(self, recording):
+        return {**self._input_view(self._import_spec(recording)),
+                'config_sha256': self._import_config.config_sha256, 'geometry_status': 'unavailable'}
+
+    def _input(self, input_id):
+        if self.only_recording is not None and input_id != self.only_recording:
+            return None
+        item = self._inputs.get(input_id)
+        if item is None and self.recording_imports is not None:
+            recording = self.recording_imports.get(input_id)
+            if recording is not None:
+                item = self._import_spec(recording)
+        return item
+
+    def _is_imported(self, item):
+        return self.recording_imports is not None and item.input_id not in self._inputs
+
+    def _file_config(self, item):
+        return self._import_config if self._is_imported(item) else self._config
 
     def _check_database(self, item):
         with self._sessions() as db:
@@ -486,8 +850,10 @@ class PrototypeRunController:
     def start(self, payload):
         _require(type(payload) is dict and set(payload) == {'operation_id', 'input_id', 'expected_config_sha256'})
         operation = str(_uuid(payload['operation_id']))
-        _require(isinstance(payload['input_id'], str) and payload['input_id'] in self._inputs, 'input_not_found', 404)
-        _require(payload['expected_config_sha256'] == self._config.config_sha256, 'run_configuration_conflict', 409)
+        _require(isinstance(payload['input_id'], str), 'input_not_found', 404)
+        item = self._input(payload['input_id'])
+        _require(item is not None, 'input_not_found', 404)
+        _require(payload['expected_config_sha256'] == self._file_config(item).config_sha256, 'run_configuration_conflict', 409)
         request_hash = _hash(payload)
         with self._lock:
             _require(not self._closing, 'prototype_shutting_down', 503)
@@ -496,12 +862,10 @@ class PrototypeRunController:
                 prior = _read(op_path)
                 _require(prior['request_sha256'] == request_hash, 'run_operation_conflict', 409)
                 return self.get_run(prior['run_id'])
-            for directory in self._runs.iterdir():
-                if not directory.is_dir():
-                    continue
-                prior = _read(directory / 'status.json')
+            _require(item.input_id not in self._excluded_input_ids, 'input_not_found', 404)
+            _require(not self._recordings_completing, 'run_busy_or_undrained', 409)
+            for _, prior in self._published_runs():
                 _require(prior['state'] in TERMINAL and prior['drain_state'] == 'drained', 'run_busy_or_undrained', 409)
-            item = self._inputs[payload['input_id']]
             run_id, session_id = str(uuid4()), str(uuid4())
             if self._analysis_slot is None:
                 return self._start_file(item, operation, request_hash, op_path, run_id, session_id)
@@ -529,36 +893,55 @@ class PrototypeRunController:
                         self._update(run_id, analysis_slot_state='released')
                 raise
 
-    def _start_file(self, item, operation, request_hash, op_path, run_id, session_id):
-        """Caller holds controller lock; all recorded setup semantics stay local."""
-        _require(_file_hash(self._owned(item.path)) == item.input_sha256 and
-            _file_hash(self._owned(item.model_path)) == item.model_sha256, 'registered_input_changed', 409)
-        self._check_database(item)
-        directory = self._directory(run_id)
-        directory.mkdir(exist_ok=False)
-        manifest = {'version': 1, 'run_id': run_id, 'session_id': session_id,
-            'created_at': _stamp(datetime.now(timezone.utc)), 'operation_id': operation,
-            'request_sha256': request_hash, 'camera_id': self._config.camera_id,
-            'input_id': item.input_id, 'input_sha256': item.input_sha256, 'model_id': str(item.model_id),
-            'model_sha256': item.model_sha256, 'origin': _stamp(item.origin), 'origin_kind': item.origin_kind,
-            'frame_limit': item.frame_limit, 'config_sha256': self._config.config_sha256,
-            'counting_context': self._config.counting_context, 'turning_context': self._config.turning_context}
-        _atomic(directory / 'manifest.json', manifest)
+    @staticmethod
+    def _empty_evidence_index(manifest):
+        return {'version': 1, 'run_id': manifest['run_id'], 'camera_id': manifest['camera_id'],
+            'session_id': manifest['session_id'], 'candidates': {}, 'images': {}, 'capped': False}
+
+    def _preparing_status(self, manifest, manifest_digest, index, index_digest, *, slot_held):
         value = {key: manifest[key] for key in ('run_id', 'session_id', 'camera_id', 'input_id',
             'input_sha256', 'model_id', 'model_sha256', 'config_sha256', 'origin', 'origin_kind')}
-        value.update(run_manifest_sha256=_file_hash(directory / 'manifest.json'), state='preparing',
+        for key in ('recording_pilot_policy', 'recording_execution_profile'):
+            if key in manifest:
+                value[key] = manifest[key]
+        value.update(run_manifest_sha256=manifest_digest, state='preparing',
             processed_frames=0, accepted_frames=0, rejected_frames=0, journal_pending=None,
             drain_state='pending', persisted_tracks=0, persisted_passages=0, persisted_turns=0,
             observed_start=None, observed_end=None, source_epoch=None, first_pts=None,
             time_base_num=None, time_base_den=None, retention=None, error_code=None,
             test_only=True, field_accepted=False)
-        if self._analysis_slot is not None:
+        if slot_held:
             value['analysis_slot_state'] = 'held'
-        index = {'version': 1, 'run_id': run_id, 'camera_id': self._config.camera_id,
-            'session_id': session_id, 'candidates': {}, 'images': {}, 'capped': False}
-        _atomic(directory / 'review-evidence-index.json', index)
         value.update(review_evidence_limits=self._evidence_limits(index),
-                     review_evidence_index_sha256=_file_hash(directory / 'review-evidence-index.json'))
+                     review_evidence_index_sha256=index_digest)
+        return value
+
+    def _start_file(self, item, operation, request_hash, op_path, run_id, session_id):
+        """Caller holds controller lock; all recorded setup semantics stay local."""
+        _require(_file_hash(self._owned(item.path)) == item.input_sha256 and
+            _file_hash(self._owned(item.model_path)) == item.model_sha256, 'registered_input_changed', 409)
+        self._check_database(item)
+        config = self._file_config(item)
+        directory = self._directory(run_id)
+        directory.mkdir(exist_ok=False)
+        manifest = {'version': 1, 'run_id': run_id, 'session_id': session_id,
+            'created_at': _stamp(datetime.now(timezone.utc)), 'operation_id': operation,
+            'request_sha256': request_hash, 'camera_id': config.camera_id,
+            'input_id': item.input_id, 'input_sha256': item.input_sha256, 'model_id': str(item.model_id),
+            'model_sha256': item.model_sha256, 'origin': _stamp(item.origin), 'origin_kind': item.origin_kind,
+            'frame_limit': item.frame_limit, 'config_sha256': config.config_sha256,
+            'counting_context': config.counting_context, 'turning_context': config.turning_context}
+        if self._is_imported(item) and self._import_analysis_profile is not None:
+            manifest['recording_pilot_policy'] = 'adaptive'
+        if config.recording_execution_profile is not None:
+            manifest['recording_execution_profile'] = config.recording_execution_profile
+        _atomic(directory / 'manifest.json', manifest)
+        index = self._empty_evidence_index(manifest)
+        _atomic(directory / 'review-evidence-index.json', index)
+        value = self._preparing_status(
+            manifest, _file_hash(directory / 'manifest.json'), index,
+            _file_hash(directory / 'review-evidence-index.json'), slot_held=self._analysis_slot is not None,
+        )
         _atomic(directory / 'status.json', value)
         _atomic(op_path, {'run_id': run_id, 'request_sha256': request_hash})
         self._processing_run_id = run_id
@@ -574,7 +957,7 @@ class PrototypeRunController:
 
     def get_run(self, run_id):
         with self._lock:
-            return deepcopy(self._status(run_id))
+            return deepcopy(self._public_status(self._status(run_id)))
 
     def _publish_processing_frame(self, run_id, item, frame):
         """Observe accepted data only; no I/O, revalidation state or PG queries."""
@@ -596,7 +979,7 @@ class PrototypeRunController:
                 all(type(frame[key]) is int and frame[key] > 0 for key in ('width', 'height')),
                 'invalid_processing_image')
             metadata = {'frame_id': frame['frame_id'], 'timestamp': _stamp(frame['timestamp']),
-                'camera_id': self._config.camera_id, 'session_id': None,
+                    'camera_id': self._file_config(item).camera_id, 'session_id': None,
                 'utc_basis': 'declared_file_origin', 'origin_kind': 'test',
                 'test_only': True, 'field_accepted': False,
                 'source_time': {key: clock[key] for key in ('epoch', 'pts', 'time_base_num', 'time_base_den')},
@@ -620,7 +1003,7 @@ class PrototypeRunController:
     def get_processing_frame(self, run_id):
         """Side-effect-free frame/status read; durable state is an independent cut."""
         with self._lock:
-            status = deepcopy(self._status(run_id))
+            status = deepcopy(self._public_status(self._status(run_id)))
             selected = self._processing_run_id == run_id
             frame = deepcopy(self._processing_frame) if selected else None
             reason = self._processing_reason if selected else 'not_retained'
@@ -643,31 +1026,32 @@ class PrototypeRunController:
             _uuid(cursor)
         with self._lock:
             rows = []
-            for directory in self._runs.iterdir():
-                if directory.is_dir():
-                    manifest = _read(directory / 'manifest.json')
-                    rows.append((manifest['created_at'], manifest['run_id']))
+            for directory, _ in self._published_runs():
+                manifest = _read(directory / 'manifest.json')
+                rows.append((manifest['created_at'], manifest['run_id']))
             rows.sort(reverse=True)
             if cursor:
                 positions = [i for i, row in enumerate(rows) if row[1] == cursor]
                 _require(bool(positions))
                 rows = rows[positions[0] + 1:]
             page = rows[:limit]
-            return {'items': [self._status(run_id) for _, run_id in page],
+            return {'items': [self._public_status(self._status(run_id)) for _, run_id in page],
                     'next_cursor': page[-1][1] if len(rows) > limit and page else None}
 
     def stop(self, run_id):
         with self._lock:
             value = self._status(run_id)
             if value['state'] in TERMINAL:
-                return deepcopy(value)
+                if self._recording_completion is not None and run_id in self._recordings_completing:
+                    self._live[run_id].stop.set()
+                return deepcopy(self._public_status(value))
             live = self._live.get(run_id)
             _require(live is not None, 'run_process_unavailable', 409)
             live.stop.set()
             self._update(run_id, state='stopping')
             child = live.child
         if child is not None and child.poll() is None:
-            self._executor.request_stop(child)
+            (live.executor or self._executor).request_stop(child)
         return self.get_run(run_id)
 
     def review_scope(self, run_id):
@@ -677,27 +1061,35 @@ class PrototypeRunController:
     def tracks(self, run_id, *, limit=25, cursor=None):
         _require(type(limit) is int and 1 <= limit <= 100)
         value = self.get_run(run_id)
-        scope = self.review_scope(run_id)
-        statement = select(VehicleTrack).where(VehicleTrack.camera_id.in_(scope.camera_ids),
-                                               VehicleTrack.session_id.in_(scope.session_ids))
+        camera_id, session_id = _uuid(value['camera_id']), _uuid(value['session_id'])
+        statement = select(VehicleTrack).where(VehicleTrack.camera_id == camera_id,
+                                               VehicleTrack.session_id == session_id)
         if cursor is not None:
             statement = statement.where(VehicleTrack.id > _uuid(cursor))
         with self._sessions() as db:
+            if db.get_bind().dialect.name == 'postgresql':
+                db.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY'))
             rows = db.scalars(statement.order_by(VehicleTrack.id).limit(limit + 1)).all()
-            items = []
-            for track in rows[:limit]:
-                history = get_review_history(db, track.id, scope, limit=1)
-                evidence, unavailable = self._target_evidence(run_id, track)
-                history['target'].update(evidence=evidence, evidence_unavailable_reason=unavailable)
-                counts = {}
+            page = rows[:limit]
+            items = get_review_queue_heads(db, page)
+            if page:
+                ids = [track.id for track in page]
                 for name, model in (('persisted_passages', PassageEvent), ('persisted_turns', TurningEvent)):
-                    counts[name] = db.scalar(select(func.count()).select_from(model).where(
-                        model.track_id == track.id, model.camera_id.in_(scope.camera_ids), model.session_id.in_(scope.session_ids)))
-                items.append({'target': history['target'], 'current_review': history['current_review'],
-                              'head_revision': history['head_revision'], **counts})
+                    counts = dict(db.execute(select(model.track_id, func.count()).where(
+                        model.track_id.in_(ids), model.camera_id == camera_id, model.session_id == session_id)
+                        .group_by(model.track_id)).all())
+                    for item, track_id in zip(items, ids):
+                        item[name] = counts.get(track_id, 0)
+            next_cursor = str(rows[limit - 1].id) if len(rows) > limit else None
             db.rollback()
+        if items:
+            index = self._read_target_evidence_index(run_id)
+            for item in items:
+                target = item['target']
+                evidence, reason = self._target_evidence_from_index(run_id, target, index)
+                target.update(evidence=evidence, evidence_unavailable_reason=reason)
         return {'run_id': run_id, 'session_id': value['session_id'], 'items': items,
-                'next_cursor': str(rows[limit - 1].id) if len(rows) > limit else None}
+                'next_cursor': next_cursor}
 
     def _studio_path(self, path: Path, *, missing='recording_unavailable') -> Path:
         """Reject link/reparse traversal in every owned relative component."""
@@ -730,7 +1122,8 @@ class PrototypeRunController:
                     'model_sha256', 'config_sha256', 'origin', 'origin_kind')
         _require(isinstance(digest, str) and _SHA.fullmatch(digest) and
                  _file_hash(manifest_path) == digest and manifest.get('run_id') == run_id and
-                 all(value.get(key) == manifest.get(key) for key in identity), 'run_manifest_conflict', 409)
+                 all(value.get(key) == manifest.get(key) for key in identity) and
+                 _recording_execution_matches(value, manifest), 'run_manifest_conflict', 409)
         _uuid(value.get('camera_id'))
         _uuid(value.get('session_id'))
         _require(value.get('state') in ('completed', 'stopped') and value.get('drain_state') == 'drained'
@@ -767,21 +1160,50 @@ class PrototypeRunController:
                 _require(stat.S_ISREG(before.st_mode), 'recording_integrity_conflict', 409)
                 stream = path.open('rb')
                 opened = os.fstat(stream.fileno())
+                change_time = _recording_change_time(stream, opened)
                 self._studio_path(path)
                 after_path = path.lstat()
                 _require(stat.S_ISREG(opened.st_mode) and opened.st_size == size and
-                         (before.st_dev, before.st_ino) == (opened.st_dev, opened.st_ino) ==
-                         (after_path.st_dev, after_path.st_ino), 'recording_integrity_conflict', 409)
-                actual = hashlib.sha256()
-                for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-                    actual.update(chunk)
-                after = os.fstat(stream.fileno())
-                _require(actual.hexdigest() == sha and after.st_size == size and
-                         after.st_mtime_ns == opened.st_mtime_ns, 'recording_integrity_conflict', 409)
-                stream.seek(0)
-                result = OwnedRecording(stream, size, sha, opened.st_mtime)
-                stream = None  # Ownership passes only after every check succeeds.
-                return result
+                         _tracking_tag(before) == _tracking_tag(after_path) and
+                         _tracking_tag(before)[:4] == _tracking_tag(opened)[:4],
+                         'recording_integrity_conflict', 409)
+
+            tag = (run_id, value['state'], value['run_manifest_sha256'], digest, sha,
+                   _tracking_tag(before), _tracking_tag(opened), change_time)
+            # A cold hash never holds the controller lock or stalls queue and report reads.
+            # Requests sharing the same verified file skip only the full byte scan.
+            with self._recording_verification_lock:
+                if change_time is None or self._recording_verified_tag != tag:
+                    self._recording_verified_tag = None
+                    actual = hashlib.sha256()
+                    remaining = size
+                    while remaining:
+                        chunk = stream.read(min(1024 * 1024, remaining))
+                        _require(bool(chunk), 'recording_integrity_conflict', 409)
+                        actual.update(chunk)
+                        remaining -= len(chunk)
+                    _require(actual.hexdigest() == sha, 'recording_integrity_conflict', 409)
+
+                with self._lock:
+                    current_directory, current = self._studio_run(run_id)
+                    _require(current_directory == directory and current['state'] == value['state'] and
+                             current['run_manifest_sha256'] == value['run_manifest_sha256'] and
+                             current.get('retention') == retained and
+                             _file_hash(self._studio_path(manifest_path)) == digest,
+                             'recording_integrity_conflict', 409)
+                    self._studio_path(path)
+                    final_handle = os.fstat(stream.fileno())
+                    # Compare like views, then verify the true change time on the held handle.
+                    _require(_tracking_tag(path.lstat()) == _tracking_tag(before) and
+                             _tracking_tag(final_handle) == _tracking_tag(opened) and
+                             _recording_change_time(stream, final_handle) == change_time,
+                             'recording_integrity_conflict', 409)
+                    if change_time is not None:
+                        self._recording_verified_tag = tag
+                    stream.seek(0)
+            result = OwnedRecording(stream, size, sha, opened.st_mtime)
+            stream = None  # Ownership passes only after every check succeeds.
+            return result
         except FileNotFoundError:
             raise PrototypeRunError(404, 'recording_unavailable') from None
         except OSError:
@@ -844,13 +1266,17 @@ class PrototypeRunController:
                  value['processed_frames'] == count and type(value.get('rejected_frames')) is int and
                  value['rejected_frames'] == 0 and value.get('error_code') is None, unavailable, 409)
         _require(count <= TRACKING_FRAME_CAP, 'tracking_history_too_large', 413)
-        item = self._inputs.get(value['input_id'])
+        item = self._input(value['input_id'])
         _require(item is not None and item.input_sha256 == value['input_sha256'] and
                  str(item.model_id) == value['model_id'] and item.model_sha256 == value['model_sha256'] and
                  _stamp(item.origin) == value['origin'] and item.origin_kind == value['origin_kind'], conflict, 409)
-        _require(self._tracking_timeline_provider is not None, unavailable, 409)
+        # A local MP4's browser presentation timeline may differ from its native stream timestamps.
+        _require(not self._is_imported(item), unavailable, 409)
         try:
-            timeline = self._tracking_timeline_provider(value['input_sha256'])
+            if self._tracking_timeline_provider is not None:
+                timeline = self._tracking_timeline_provider(value['input_sha256'])
+            else:
+                timeline = None
         except Exception:
             raise PrototypeRunError(503, 'run_storage_unavailable') from None
         _require(timeline is not None, unavailable, 409)
@@ -1055,18 +1481,36 @@ class PrototypeRunController:
                      'run_manifest_conflict', 409)
             identity = ('run_id', 'session_id', 'camera_id', 'input_id', 'input_sha256', 'model_id',
                         'model_sha256', 'config_sha256', 'origin', 'origin_kind')
-            _require(manifest.get('run_id') == run_id and all(value.get(key) == manifest.get(key) for key in identity),
+            _require(manifest.get('run_id') == run_id and all(value.get(key) == manifest.get(key) for key in identity)
+                     and _recording_execution_matches(value, manifest),
                      'run_manifest_conflict', 409)
             _require(value['state'] in ('completed', 'stopped') and value['drain_state'] == 'drained'
                      and value['journal_pending'] == 0, 'run_not_terminal_drained', 409)
             self._evidence_index(run_id)
-            keys = ('run_id', 'run_manifest_sha256', 'camera_id', 'session_id', 'input_id', 'input_sha256',
+            return self._report_run_fields(directory / 'status.json', value)
+
+    @staticmethod
+    def _report_run_fields(path, value):
+        keys = ('run_id', 'run_manifest_sha256', 'camera_id', 'session_id', 'input_id', 'input_sha256',
                 'model_id', 'model_sha256', 'config_sha256', 'origin', 'origin_kind', 'source_epoch',
                 'first_pts', 'time_base_num', 'time_base_den', 'observed_start', 'observed_end',
                 'processed_frames', 'accepted_frames', 'rejected_frames', 'persisted_passages',
                 'persisted_turns', 'state', 'drain_state', 'retention', 'test_only', 'field_accepted')
-            return deepcopy({'version': 1, 'final_status_sha256': _file_hash(directory / 'status.json'),
-                             **{key: value[key] for key in keys}})
+        result = {'version': 1, 'final_status_sha256': _file_hash(path), **{key: value[key] for key in keys}}
+        if 'recording_execution_profile' in value:
+            result['recording_execution_profile'] = value['recording_execution_profile']
+        return deepcopy(result)
+
+    def resolve_recording_report(self, run_id: str) -> dict:
+        with self._lock:
+            directory, status = self._studio_run(run_id)
+            retention = status.get('retention')
+            _require(self.recording_imports is not None and re.fullmatch(r'import-[0-9a-f]{32}', status['input_id'])
+                     and isinstance(retention, dict) and retention.get('sha256') == status['input_sha256'],
+                     'recording_report_source_required', 409)
+            run = self._report_run_fields(self._studio_path(directory / 'status.json'), status)
+            _require(run['accepted_frames'] > 0, 'recording_report_no_accepted_frames', 409)
+            return {**run, 'persisted_tracks': status['persisted_tracks'], 'journal_pending': status['journal_pending']}
 
     @staticmethod
     def _evidence_limits(index):
@@ -1210,31 +1654,48 @@ class PrototypeRunController:
             if canonical(index) != original:
                 self._publish_evidence(run_id, index)
 
-    def _target_evidence(self, run_id, track):
+    def _read_target_evidence_index(self, run_id):
         try:
             with self._lock:
-                index = self._evidence_index(run_id)
-                _require(str(track.camera_id) == index['camera_id'] and str(track.session_id) == index['session_id'],
-                         'review_evidence_not_found', 404)
-                entry = index['candidates'].get(str(track.source_track_id))
-                if entry is None:
-                    return None, 'candidate_limit_reached' if len(index['candidates']) >= EVIDENCE_CANDIDATE_CAP else 'no_confirmed_frame'
-                if entry.get('evidence') is None:
-                    reason = entry.get('reason')
-                    return None, reason if reason in _EVIDENCE_REASONS else 'integrity_conflict'
-                evidence = deepcopy(entry['evidence'])
-                wanted = {key: value for key, value in evidence.items() if key != 'evidence_id'}
-                _require(evidence.get('evidence_id') == _hash(wanted) and evidence.get('run_id') == run_id and
-                    evidence.get('camera_id') == str(track.camera_id) and evidence.get('session_id') == str(track.session_id)
-                    and evidence.get('source_track_id') == track.source_track_id and
-                    evidence.get('image_bytes') == index['images'].get(evidence.get('image_sha256')),
-                    'review_evidence_integrity_conflict', 409)
-                evidence['image_url'] = (f"/api/prototype/runs/{run_id}/tracks/{track.id}/evidence/{evidence['evidence_id']}.jpg")
-                return evidence, None
+                return self._evidence_index(run_id)
+        except PrototypeRunError as error:
+            if error.status_code == 409:
+                return None
+            raise
+
+    @staticmethod
+    def _target_evidence_from_index(run_id, target, index):
+        if index is None:
+            return None, 'integrity_conflict'
+        camera_id, session_id, source_id = (target[key] for key in ('camera_id', 'session_id', 'source_track_id'))
+        try:
+            _require(camera_id == index['camera_id'] and session_id == index['session_id'],
+                     'review_evidence_not_found', 404)
+            entry = index['candidates'].get(str(source_id))
+            if entry is None:
+                reason = 'candidate_limit_reached' if len(index['candidates']) >= EVIDENCE_CANDIDATE_CAP else 'no_confirmed_frame'
+                return None, reason
+            if entry.get('evidence') is None:
+                reason = entry.get('reason')
+                return None, reason if reason in _EVIDENCE_REASONS else 'integrity_conflict'
+            evidence = deepcopy(entry['evidence'])
+            wanted = {key: value for key, value in evidence.items() if key != 'evidence_id'}
+            _require(evidence.get('evidence_id') == _hash(wanted) and evidence.get('run_id') == run_id and
+                evidence.get('camera_id') == camera_id and evidence.get('session_id') == session_id
+                and evidence.get('source_track_id') == source_id and
+                evidence.get('image_bytes') == index['images'].get(evidence.get('image_sha256')),
+                'review_evidence_integrity_conflict', 409)
+            evidence['image_url'] = (f"/api/prototype/runs/{run_id}/tracks/{target['track_id']}/evidence/{evidence['evidence_id']}.jpg")
+            return evidence, None
         except PrototypeRunError as error:
             if error.status_code == 409:
                 return None, 'integrity_conflict'
             raise
+
+    def _target_evidence(self, run_id, track):
+        target = {'track_id': str(track.id), 'camera_id': str(track.camera_id),
+                  'session_id': str(track.session_id), 'source_track_id': track.source_track_id}
+        return self._target_evidence_from_index(run_id, target, self._read_target_evidence_index(run_id))
 
     def evidence_image(self, run_id, track_id, evidence_id):
         _require(isinstance(evidence_id, str) and _SHA.fullmatch(evidence_id), 'review_evidence_not_found', 404)
@@ -1318,8 +1779,15 @@ class PrototypeRunController:
         error, ready, previous, last_accepted, return_code = None, False, -1, -1, None
         clock_state = None
         progress = {'processed_frames': 0, 'accepted_frames': 0, 'rejected_frames': 0}
+        imported = self._is_imported(item)
+        adaptive_trace = hashlib.sha256() if imported and self._import_analysis_profile is not None else None
+        config = self._file_config(item)
+        validator = self._import_validator if imported else self._validator
+        executor = self._import_executor if imported else self._executor
+        retain = self._import_retain if imported else self._retain
+        factory = self._import_factory if imported else self._factory
         try:
-            retained = self._retain(item, run_id, directory)
+            retained = retain(item, run_id, directory)
             _require(type(retained) is dict and set(retained) == {'mode', 'sha256', 'bytes', 'duration_seconds',
                 'duration_basis', 'manifest_sha256'} and retained['mode'] == 'retained_input_copy'
                 and retained['sha256'] == item.input_sha256 and type(retained['bytes']) is int
@@ -1335,15 +1803,20 @@ class PrototypeRunController:
             if live.stop.is_set():
                 self._update(run_id, state='stopped', drain_state='drained', journal_pending=0)
                 return
-            command = self._factory(WorkerSpec(run_id, sid, item, self._config))
-            self._validate_command(command, WorkerSpec(run_id, sid, item, self._config))
+            spec = WorkerSpec(run_id, sid, item, config)
+            command = factory(spec)
+            if imported:
+                self._import_validate(command, spec)
+            else:
+                self._validate_command(command, spec)
             writer = TrackWriter('trusted-injected-session-factory', directory / 'journal.sqlite', session_factory=self._sessions)
-            writer.prepare_capture(_uuid(self._config.camera_id), _uuid(str(item.model_id)),
-                counting_context=self._config.counting_context, turning_context=self._config.turning_context)
+            writer.prepare_capture(_uuid(config.camera_id), _uuid(str(item.model_id)),
+                counting_context=config.counting_context, turning_context=config.turning_context)
             writer.open()
-            child = self._executor.spawn(command)
+            child = executor.spawn(command)
             with self._lock:
                 live.child = child
+                live.executor = executor
             _require(child.stdout is not None and child.stderr is not None, 'captured_worker_streams_required', 503)
             def copy_stderr():
                 with (directory / 'worker.stderr.log').open('w', encoding='utf-8') as handle:
@@ -1358,28 +1831,40 @@ class PrototypeRunController:
             def watchdog():
                 if child.poll() is None:
                     expired.set()
-                    self._executor.kill(child)
-            timer = threading.Timer(900, watchdog)
+                    executor.kill(child)
+            timer = (_RecordingProgressTimeout(watchdog) if imported
+                     else threading.Timer(_DIAGNOSTIC_WORKER_TIMEOUT_SECONDS, watchdog))
             timer.start()
             self._update(run_id, state='running')
             if live.stop.is_set():
-                self._executor.request_stop(child)
-            with (directory / 'worker.ndjson').open('w', encoding='utf-8') as raw:
+                executor.request_stop(child)
+            with (directory / 'worker.ndjson').open('w', encoding='utf-8',
+                                                    newline='\n' if adaptive_trace is not None else None) as raw:
                 while True:
                     line = child.stdout.readline(2 * 1024 * 1024 + 1)
                     if not line:
                         break
                     _require(len(line) <= 2 * 1024 * 1024 and line.endswith('\n'), 'invalid_worker_message', 503)
                     raw.write(line)
+                    if adaptive_trace is not None:
+                        adaptive_trace.update(line.encode('utf-8'))
                     message = json.loads(line)
                     if message.get('type') == 'ready':
-                        _require(not ready and self._validator._validate_runtime(message, sid) is not None,
+                        _require(not ready and validator._validate_runtime(message, sid) is not None,
                                  'worker_runtime_rejected', 503)
+                        if imported and self._import_analysis_profile is not None:
+                            _require(message.get('recording_analysis_profile') == self._import_analysis_profile,
+                                     'worker_recording_analysis_profile_rejected', 503)
+                        if imported and self._import_execution_profile is not None:
+                            actual = {key: message.get(key) for key in self._import_execution_profile}
+                            _require(message.get('fallback_reason', True) is None and _cuda_recording_execution(actual)
+                                     and actual == self._import_execution_profile,
+                                     'worker_recording_execution_profile_rejected', 503)
                         ready = True
                         _atomic(directory / 'worker-ready.json', message)
                     elif message.get('type') == 'frame':
                         progress['processed_frames'] += 1
-                        frame = self._validator._validate_frame(message, sid)
+                        frame = validator._validate_frame(message, sid)
                         if frame is None or not ready or frame['frame_id'] <= previous:
                             progress['rejected_frames'] += 1
                             raise PrototypeRunError(503, 'worker_frame_rejected')
@@ -1396,12 +1881,14 @@ class PrototypeRunController:
                         except PrototypeRunError:
                             progress['rejected_frames'] += 1
                             raise
-                        accepted = writer.submit_frame(_uuid(self._config.camera_id), sid, previous,
+                        accepted = writer.submit_frame(_uuid(config.camera_id), sid, previous,
                             frame['timestamp'], frame['objects'], tracking=frame.get('tracking'),
                             source_time=frame.get('source_time'), **({'speed': frame['speed']} if 'speed' in frame else {}))
                         progress['accepted_frames' if accepted else 'rejected_frames'] += 1
                         if accepted:
                             last_accepted = previous
+                            if imported and not live.stop.is_set():
+                                timer.progress()
                             self._publish_processing_frame(run_id, item, frame)
                             self._retain_review_frame(run_id, item, frame, message)
                         updates = {**progress, 'observed_end': _stamp(frame['timestamp']),
@@ -1415,7 +1902,10 @@ class PrototypeRunController:
                         _require(accepted, 'prototype_ingress_rejected', 503)
                     elif message.get('type') == 'error':
                         raise PrototypeRunError(503, 'prototype_worker_failed')
-            return_code = self._executor.wait(child, 20)
+                if adaptive_trace is not None:
+                    raw.flush()
+                    os.fsync(raw.fileno())
+            return_code = executor.wait(child, 20)
             _require(return_code is not None and not expired.is_set(), 'prototype_worker_timeout', 503)
             _require(live.stop.is_set() or return_code == 0 and ready and progress['processed_frames'] > 0,
                      'prototype_worker_failed', 503)
@@ -1426,8 +1916,8 @@ class PrototypeRunController:
                 timer.cancel()
             if child is not None and child.poll() is None:
                 try:
-                    self._executor.kill(child)
-                    self._executor.wait(child, 10)
+                    executor.kill(child)
+                    executor.wait(child, 10)
                 except Exception:
                     error = error or 'owned_worker_stop_failed'
             if stderr_thread is not None:
@@ -1484,12 +1974,33 @@ class PrototypeRunController:
                         self._publish_evidence(run_id, self._evidence_index(run_id))
                 except Exception as exc:
                     error = error or (exc.code if isinstance(exc, PrototypeRunError) else 'review_evidence_storage_unavailable')
-            if self._analysis_slot is not None and value['drain_state'] == 'drained' and (
-                    child is None or child.poll() is not None):
-                self._analysis_slot.release('file', run_id, drained=True, child_exited=True)
-                self._update(run_id, analysis_slot_state='released')
-            if value['state'] not in TERMINAL:
-                self._update(run_id, state='failed' if error else 'stopped' if live.stop.is_set() else 'completed', error_code=error)
+            with self._lock:
+                state = 'failed' if error else 'stopped' if live.stop.is_set() else 'completed'
+                child_exited = child is None or child.poll() is not None
+                finish_recording = (self._recording_completion is not None and self._is_imported(item)
+                                    and state == 'completed' and value['drain_state'] == 'drained'
+                                    and value['accepted_frames'] > 0 and child_exited)
+                if finish_recording:
+                    try:
+                        self._save_completion(run_id, 'preparing', 'pending')
+                    except OSError:
+                        finish_recording = False
+                        log.exception('Could not start recording completion for %s', run_id)
+                final_fields = {}
+                if adaptive_trace is not None and state == 'completed' and value['drain_state'] == 'drained':
+                    final_fields['worker_trace_sha256'] = adaptive_trace.hexdigest()
+                if self._analysis_slot is not None and value['drain_state'] == 'drained' and child_exited:
+                    if not finish_recording:
+                        self._analysis_slot.release('file', run_id, drained=True, child_exited=True)
+                    final_fields['analysis_slot_state'] = 'released'
+                if value['state'] not in TERMINAL:
+                    final_fields.update(state=state, error_code=error)
+                if final_fields:
+                    self._update(run_id, **final_fields)
+                if finish_recording:
+                    self._recordings_completing.add(run_id)
+            if finish_recording:
+                self._complete_recording(run_id, live)
 
     def close(self, timeout=30):
         with self._lock:

@@ -25,7 +25,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from traffic_api.analysis import AnalysisSupervisor
 from traffic_api.models import AnalysisSession, ModelVersion
 from traffic_api.prototype_run_controller import (
-    PrototypeRunController, PrototypeRunError, InputSpec, RunConfig, WorkerCommand, run_config_sha256,
+    PrototypeRunController, PrototypeRunError, InputSpec, RunConfig, WorkerCommand,
+    _RecordingProgressTimeout, run_config_sha256,
 )
 from traffic_api.prototype_run_api import create_prototype_run_router
 from test_prototype_workflow_api import _contexts
@@ -146,6 +147,68 @@ def producer(scenario='accepted'):
                 state.release_retention.set()
                 state.release_worker.set()
                 if not controller.close(timeout=5)['completed']:raise AssertionError('Test controller failed to close')
+
+
+class RecordingProgressTimeoutTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 0
+        self.timers = []
+        self.timeouts = []
+        module = 'traffic_api.prototype_run_controller'
+        self.enterContext(patch(f'{module}.time', SimpleNamespace(monotonic=lambda: self.now)))
+        self.enterContext(patch(f'{module}.threading.Timer', self.make_timer))
+
+    def make_timer(self, delay, callback):
+        timer = SimpleNamespace(due=self.now + delay, callback=callback, cancelled=False,
+                                started=False)
+        timer.start = lambda: setattr(timer, 'started', True)
+        timer.cancel = lambda: setattr(timer, 'cancelled', True)
+        self.timers.append(timer)
+        return timer
+
+    def create_timeout(self):
+        watchdog = _RecordingProgressTimeout(lambda: self.timeouts.append(self.now))
+        watchdog.start()
+        return watchdog
+
+    def fire_latest(self, now):
+        self.now = now
+        timer = self.timers[-1]
+        self.assertTrue(timer.started)
+        self.assertGreaterEqual(now, timer.due)
+        timer.callback()
+
+    def test_accepted_progress_extends_past_both_old_and_new_wall_boundaries(self):
+        watchdog = self.create_timeout()
+        self.assertEqual(self.timers[-1].due, 1800)
+        self.now = 1799
+        watchdog.progress()
+        self.fire_latest(1800)
+        self.assertEqual(self.timers[-1].due, 3599)
+        self.now = 3500
+        watchdog.progress()
+        self.fire_latest(3599)
+        self.assertEqual(self.timers[-1].due, 5300)
+        self.assertEqual(self.timeouts, [])
+        watchdog.cancel()
+        self.assertTrue(self.timers[-1].cancelled)
+        self.fire_latest(5300)  # A callback already scheduled at EOF is harmless.
+        self.assertEqual(self.timeouts, [])
+
+    def test_startup_and_mid_run_stalls_each_expire_once(self):
+        self.create_timeout()
+        self.fire_latest(1800)
+        self.fire_latest(1801)
+        self.assertEqual(self.timeouts, [1800])
+        watchdog = self.create_timeout()
+        self.now = 1900
+        watchdog.progress()
+        self.fire_latest(3601)
+        self.assertEqual(self.timeouts, [1800])
+        self.fire_latest(3700)
+        watchdog.progress()  # Accepted output cannot revive an expired timer.
+        self.fire_latest(3800)
+        self.assertEqual(self.timeouts, [1800, 3700])
 
 
 class ProcessingFrameControllerTests(unittest.TestCase):

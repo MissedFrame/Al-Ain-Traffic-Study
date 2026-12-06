@@ -19,6 +19,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from traffic_api.analysis import AnalysisSupervisor
+from traffic_api.live_frame_protocol import AnalysisSlot
 from traffic_api.models import AnalysisSession, ModelVersion
 from traffic_api.passage_engine import config_sha256 as passage_hash
 from traffic_api.turning_engine import config_sha256 as turning_hash
@@ -488,7 +489,8 @@ class PrototypeWorkflowPostgresTests(unittest.TestCase):
 
 
 @contextmanager
-def controller_boundary_fixture(scenario='complete'):
+def controller_boundary_fixture(scenario='complete', *, analysis_slot=None, imported_profile=None,
+                                import_execution_profile=None):
     """Real controller/validator with no subprocess or PostgreSQL connection.
 
     Identity, worker pipes and ingress/drain responses are boundary doubles.
@@ -500,6 +502,14 @@ def controller_boundary_fixture(scenario='complete'):
         source=root/'input.bin';source.write_bytes(b'SYNTHETIC finite fixture')
         model=root/'model.bin';model.write_bytes(b'SYNTHETIC never loaded')
         sha=lambda path:hashlib.sha256(path.read_bytes()).hexdigest()
+        adaptive_model = adaptive_profile = None
+        if imported_profile is not None and imported_profile[1] == 1280:
+            medium = root/'medium-model.bin'
+            medium.write_bytes(b'SYNTHETIC separate imported model')
+            adaptive_model = (str(uuid4()), medium, sha(medium))
+            adaptive_profile = {'tracker_profile': 'confirmed-relative-center', 'input_size': 1280,
+                'model_sha256': adaptive_model[2], 'tracker': {'algorithm': 'motion_v2', 'min_confidence': 0.27,
+                    'min_hits': 3, 'max_lost_seconds': 1.5, 'confirmed_relative_center_limit': 0.75}}
         origin=datetime(2026,11,9,8,tzinfo=timezone.utc)
         item=InputSpec('fixture','Synthetic lifecycle fixture',source,sha(source),str(uuid4()),model,sha(model),origin,'test',2)
         alternate=InputSpec('alternate','Alternate declared fixture',source,sha(source),item.model_id,model,sha(model),origin,'test',2)
@@ -519,7 +529,9 @@ def controller_boundary_fixture(scenario='complete'):
             def execute(self,statement):
                 return SimpleNamespace(one=lambda:(str(root/'private-pg/data'),'55437','prototype_demo','prototype_owner'))
             def get(self,entity,identity):
-                if entity is ModelVersion:return SimpleNamespace(weights_sha256=item.model_sha256)
+                if entity is ModelVersion:
+                    sha256 = adaptive_model[2] if adaptive_model and str(identity) == adaptive_model[0] else item.model_sha256
+                    return SimpleNamespace(weights_sha256=sha256)
                 if entity is AnalysisSession:return SimpleNamespace(last_frame_id=0 if scenario=='watermark' else 2,ended_at=origin)
                 raise AssertionError('Unexpected identity entity')
             def scalar(self,statement):return 0
@@ -556,6 +568,22 @@ def controller_boundary_fixture(scenario='complete'):
                     time_base_den=90000,anchor_utc='2026-11-09T08:00:00.000000Z',origin_kind='test',mapping_method='declared_offline_first_pts')
                 rows=[dict(type='ready',session_id=sid,runtime_backend='openvino',execution_provider='OpenVINOCPU',
                     device='cpu',requested_device='cpu',fallback_reason=None)]
+                if imported_profile is not None:
+                    threads, _, requests = imported_profile
+                    rows[0]['runtime_properties'] = dict(requested_threads=threads, effective_threads=threads,
+                        core_type='PCORE_ONLY', num_streams=requests, precision='FP32', inference_requests=requests)
+                if adaptive_profile is not None:
+                    rows[0]['recording_analysis_profile'] = deepcopy(adaptive_profile)
+                    if scenario == 'wrong_analysis_profile':
+                        rows[0]['recording_analysis_profile']['tracker_profile'] = 'default'
+                if import_execution_profile is not None:
+                    rows[0].update(import_execution_profile)
+                    if scenario == 'wrong_runtime_manifest':
+                        rows[0]['runtime_manifest_sha256'] = 'e' * 64
+                    if scenario == 'wrong_tf32_type':
+                        rows[0]['use_tf32'] = False
+                    if scenario == 'cuda_fallback':
+                        rows[0].update(execution_provider='CPUExecutionProvider', device='cpu', fallback_reason='fallback')
                 for number,pts,stamp in ((1,900000,'2026-11-09T08:00:00.000000Z'),(2,990000,'2026-11-09T08:00:01.000000Z')):
                     clock=dict(epoch=anchor['epoch'],pts=pts,time_base_num=1,time_base_den=90000,observation_anchor=deepcopy(anchor))
                     if number==2 and scenario=='base_change':
@@ -590,17 +618,29 @@ def controller_boundary_fixture(scenario='complete'):
         with patch('traffic_api.prototype_run_controller.TrackWriter',WriterBoundary), \
                 patch('traffic_api.prototype_run_controller.sqlite3.connect',side_effect=closed_connection):
             kwargs=dict(private_root=root,session_factory=IdentitySession,inputs={'fixture':item,'alternate':alternate},
-                run_config=config,command_factory=command,executor=Executor(),frame_validator=validator,retention_adapter=retain)
+                run_config=config,command_factory=command,executor=Executor(),frame_validator=validator,
+                retention_adapter=retain,analysis_slot=analysis_slot,import_execution_profile=import_execution_profile)
+            imported = SimpleNamespace(input_id='import-' + '1' * 32, path=source, label='Imported fixture',
+                input_sha256=sha(source), origin=origin, origin_kind='test')
+            if imported_profile is not None:
+                kwargs.update(recording_imports={imported.input_id: imported}, imported_camera_id=str(uuid4()),
+                    imported_command_factory=command, imported_command_validator=lambda *_: None,
+                    imported_executor=Executor(), imported_retention_adapter=retain, imported_cpu_profile=imported_profile,
+                    imported_model=adaptive_model, imported_analysis_profile=adaptive_profile)
             controller=PrototypeRunController(**kwargs)
             try:
                 yield SimpleNamespace(controller=controller,kwargs=kwargs,root=root,config=config,submitted=submitted,
-                    blocked=blocked,released=released,signals=signals,spawns=spawns)
+                    blocked=blocked,released=released,signals=signals,spawns=spawns,imported=imported)
             finally:
                 released.set()
                 if not controller.close(timeout=10)['completed']:raise AssertionError('Fixture controller did not stop')
 
 
 class PrototypeControllerBoundaryTests(unittest.TestCase):
+    cuda_execution_profile = {'runtime_backend': 'onnxruntime', 'requested_device': 'cuda',
+        'execution_provider': 'CUDAExecutionProvider', 'device': 'cuda:0', 'use_tf32': 0,
+        'runtime_manifest_sha256': 'a' * 64}
+
     def join_run(self,fixture,run_id):
         thread=fixture.controller._live[run_id].thread
         thread.join(10);self.assertFalse(thread.is_alive(),'Synthetic controller run did not finish')
@@ -609,6 +649,323 @@ class PrototypeControllerBoundaryTests(unittest.TestCase):
     def admit(self,fixture):
         payload=dict(operation_id=str(uuid4()),input_id='fixture',expected_config_sha256=fixture.config.config_sha256)
         return payload,fixture.controller.start(payload)
+
+    def test_adaptive_import_binds_model_ready_profile_policy_and_worker_trace(self):
+        with controller_boundary_fixture(imported_profile=(6, 1280, 1)) as fixture:
+            controller = fixture.controller
+            view = controller.import_view(fixture.imported)
+            model_id, _, model_sha256 = fixture.kwargs['imported_model']
+            self.assertEqual((view['model_id'], view['model_sha256']), (model_id, model_sha256))
+            baseline = run_config_sha256(camera_id=controller._import_config.camera_id,
+                counting_context={'version': 1, 'lines': []}, turning_context=None, input_size=1280)
+            self.assertNotEqual(view['config_sha256'], baseline)
+            run_id = controller.start(dict(operation_id=str(uuid4()), input_id=view['input_id'],
+                expected_config_sha256=view['config_sha256']))['run_id']
+            final = self.join_run(fixture, run_id)
+            directory = fixture.root / 'runs' / run_id
+            manifest = json.loads((directory / 'manifest.json').read_bytes())
+            self.assertEqual((final['state'], final['accepted_frames']), ('completed', 2))
+            self.assertEqual(final['recording_pilot_policy'], manifest['recording_pilot_policy'])
+            self.assertEqual(final['recording_pilot_policy'], 'adaptive')
+            self.assertEqual(final['worker_trace_sha256'], hashlib.sha256((directory / 'worker.ndjson').read_bytes()).hexdigest())
+            self.assertEqual(controller._validator.input_size, 640)
+            self.assertNotIn('recording_execution_profile', final)
+            self.assertNotIn('recording_execution_profile', manifest)
+
+    def test_adaptive_import_rejects_a_different_runtime_tracker_profile(self):
+        with controller_boundary_fixture('wrong_analysis_profile', imported_profile=(6, 1280, 1)) as fixture:
+            controller = fixture.controller
+            view = controller.import_view(fixture.imported)
+            run_id = controller.start(dict(operation_id=str(uuid4()), input_id=view['input_id'],
+                expected_config_sha256=view['config_sha256']))['run_id']
+            final = self.join_run(fixture, run_id)
+            self.assertEqual((final['state'], final['error_code'], final['accepted_frames']),
+                             ('failed', 'worker_recording_analysis_profile_rejected', 0))
+            self.assertNotIn('worker_trace_sha256', final)
+
+    def test_cuda_execution_profile_requires_repaired_imports(self):
+        for imported_profile in (None, (4, 640, 3)):
+            with self.subTest(imported_profile=imported_profile), self.assertRaises(PrototypeRunError) as failure:
+                with controller_boundary_fixture(imported_profile=imported_profile,
+                                                 import_execution_profile=self.cuda_execution_profile):
+                    self.fail('Unofficial CUDA profile was admitted')
+            self.assertEqual(failure.exception.code, 'invalid_imported_execution_profile')
+
+    def test_cuda_import_seals_exact_profile_and_archived_reads_remain_independent(self):
+        with controller_boundary_fixture(imported_profile=(6, 1280, 1),
+                                         import_execution_profile=self.cuda_execution_profile) as fixture:
+            controller = fixture.controller
+            view = controller.import_view(fixture.imported)
+            cpu_config = run_config_sha256(camera_id=controller._import_config.camera_id,
+                counting_context={'version': 1, 'lines': []}, turning_context=None, input_size=1280,
+                recording_analysis_profile=fixture.kwargs['imported_analysis_profile'])
+            self.assertNotEqual(cpu_config, view['config_sha256'])
+            run_id = controller.start(dict(operation_id=str(uuid4()), input_id=view['input_id'],
+                expected_config_sha256=view['config_sha256']))['run_id']
+            final = self.join_run(fixture, run_id)
+            directory = fixture.root / 'runs' / run_id
+            manifest_path, status_path = directory / 'manifest.json', directory / 'status.json'
+            manifest_bytes, status_bytes = manifest_path.read_bytes(), status_path.read_bytes()
+            self.assertEqual((final['state'], final['accepted_frames']), ('completed', 2))
+            self.assertEqual(controller._validator.requested_engine, 'openvino')
+            self.assertEqual(controller._validator.requested_device, 'cpu')
+            for value in (final, json.loads(manifest_bytes), controller.resolve_recording_report(run_id)):
+                self.assertEqual(value['recording_execution_profile'], self.cuda_execution_profile)
+
+            with patch.object(controller, '_tracking_timeline_provider') as legacy_clock:
+                with self.assertRaises(PrototypeRunError) as legacy:
+                    controller.get_tracking_history(run_id)
+                self.assertEqual((legacy.exception.status_code, legacy.exception.code),
+                                 (409, 'tracking_history_unavailable'))
+                legacy_clock.assert_not_called()
+
+            restarted = PrototypeRunController(**{**fixture.kwargs, 'import_execution_profile': None})
+            self.addCleanup(restarted.close)
+            self.assertEqual(restarted.import_view(fixture.imported)['config_sha256'], cpu_config)
+            self.assertEqual(restarted.resolve_recording_report(run_id)['recording_execution_profile'],
+                             self.cuda_execution_profile)
+            self.assertEqual((manifest_path.read_bytes(), status_path.read_bytes()), (manifest_bytes, status_bytes))
+            status = json.loads(status_bytes)
+            status['recording_execution_profile']['runtime_manifest_sha256'] = 'e' * 64
+            status_path.write_text(json.dumps(status), encoding='utf-8')
+            with self.assertRaises(PrototypeRunError) as mismatch:
+                restarted.resolve_recording_report(run_id)
+            self.assertEqual(mismatch.exception.code, 'run_manifest_conflict')
+
+    def test_cuda_import_rejects_ready_manifest_mismatch_tf32_and_provider_fallback(self):
+        cases = (('wrong_runtime_manifest', 'worker_recording_execution_profile_rejected'),
+                 ('wrong_tf32_type', 'worker_recording_execution_profile_rejected'),
+                 ('cuda_fallback', 'worker_runtime_rejected'))
+        for scenario, code in cases:
+            with self.subTest(scenario=scenario), controller_boundary_fixture(scenario, imported_profile=(6, 1280, 1),
+                    import_execution_profile=self.cuda_execution_profile) as fixture:
+                controller = fixture.controller
+                view = controller.import_view(fixture.imported)
+                run_id = controller.start(dict(operation_id=str(uuid4()), input_id=view['input_id'],
+                    expected_config_sha256=view['config_sha256']))['run_id']
+                final = self.join_run(fixture, run_id)
+                self.assertEqual((final['state'], final['error_code'], final['accepted_frames']), ('failed', code, 0))
+                self.assertNotIn('worker_trace_sha256', final)
+
+    def test_import_completion_holds_public_state_until_review_and_pilot_finish(self):
+        from threading import Event
+
+        slot = AnalysisSlot()
+        entered, release = Event(), Event()
+        with controller_boundary_fixture(analysis_slot=slot, imported_profile=(4, 640, 3)) as fixture:
+            controller = fixture.controller
+            def complete(run_id, cancelled, playback_ready):
+                playback_ready()
+                entered.set()
+                if not release.wait(5) or cancelled():
+                    return 'unavailable'
+                return 'exploratory'
+
+            controller.configure_recording_completion(complete)
+            view = controller.import_view(fixture.imported)
+            payload = dict(operation_id=str(uuid4()), input_id=view['input_id'],
+                           expected_config_sha256=view['config_sha256'])
+            run = controller.start(payload)
+            run_id = run['run_id']
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assertEqual(slot.snapshot(), (('file', run_id, False),))
+                public = controller.get_run(run_id)
+                self.assertEqual((public['state'], public['drain_state'], public['accepted_frames']),
+                                 ('draining', 'drained', 2))
+                self.assertEqual(public['recording_completion'], {'review': 'ready', 'classification': 'pending'})
+                self.assertEqual(controller.list_runs()['items'], [public])
+                self.assertEqual(controller.start(payload), public)
+                with self.assertRaises(PrototypeRunError) as blocked:
+                    controller.start({**payload, 'operation_id': str(uuid4())})
+                self.assertEqual(blocked.exception.code, 'run_busy_or_undrained')
+                sealed = controller.resolve_recording_report(run_id)
+                self.assertEqual(sealed['state'], 'completed')
+                with self.assertRaises(PrototypeRunError) as pending:
+                    controller.require_recording_results_ready(run_id)
+                self.assertEqual((pending.exception.status_code, pending.exception.code),
+                                 (409, 'recording_results_preparing'))
+                self.assertEqual(controller._validator.cpu_threads, 6)
+                self.assertEqual(controller._validator.inference_requests, 1)
+            finally:
+                release.set()
+            self.assertEqual(self.join_run(fixture, run_id)['recording_completion'],
+                             {'review': 'ready', 'classification': 'exploratory'})
+            self.assertEqual(slot.snapshot(), ())
+            self.assertEqual(controller.resolve_recording_report(run_id), sealed)
+            controller.require_recording_results_ready(run_id)
+
+    def test_interrupted_import_completion_resumes_without_restarting_analysis(self):
+        from threading import Event
+        from time import monotonic, sleep
+
+        with controller_boundary_fixture(analysis_slot=AnalysisSlot(), imported_profile=(6, 640, 1)) as fixture:
+            entered = Event()
+            controller = fixture.controller
+
+            def interrupted(_run_id, cancelled, playback_ready):
+                playback_ready()
+                entered.set()
+                deadline = monotonic() + 5
+                while not cancelled() and monotonic() < deadline:
+                    sleep(.01)
+                return 'unavailable'
+
+            controller.configure_recording_completion(interrupted)
+            view = controller.import_view(fixture.imported)
+            run_id = controller.start(dict(operation_id=str(uuid4()), input_id=view['input_id'],
+                expected_config_sha256=view['config_sha256']))['run_id']
+            self.assertTrue(entered.wait(5))
+            self.assertTrue(controller.close(timeout=5)['completed'])
+            sealed = controller.resolve_recording_report(run_id)
+
+            slot = AnalysisSlot()
+            resumed = PrototypeRunController(**{**fixture.kwargs, 'analysis_slot': slot})
+            self.addCleanup(resumed.close)
+            completed = []
+
+            def finish(selected_id, cancelled, playback_ready):
+                self.assertFalse(cancelled())
+                self.assertEqual(resumed.resolve_recording_report(selected_id), sealed)
+                playback_ready()
+                completed.append(selected_id)
+                return 'exploratory'
+
+            resumed.configure_recording_completion(finish)
+            resumed.resume_recording_completion()
+            self.assertFalse(resumed._live[run_id].thread is None)
+            resumed._live[run_id].thread.join(5)
+            self.assertFalse(resumed._live[run_id].thread.is_alive())
+            self.assertEqual(completed, [run_id])
+            self.assertEqual(resumed.get_run(run_id)['recording_completion'],
+                             {'review': 'ready', 'classification': 'exploratory'})
+            self.assertEqual(resumed.resolve_recording_report(run_id), sealed)
+            self.assertEqual(len(fixture.spawns), 1)
+            self.assertEqual(slot.snapshot(), ())
+
+    def test_import_sidecar_write_failure_releases_the_drained_recording(self):
+        from unittest.mock import Mock
+
+        slot = AnalysisSlot()
+        with controller_boundary_fixture(analysis_slot=slot, imported_profile=(6, 640, 1)) as fixture:
+            controller = fixture.controller
+            finalizer = Mock()
+            controller.configure_recording_completion(finalizer)
+            view = controller.import_view(fixture.imported)
+            with patch.object(controller, '_save_completion', side_effect=OSError('completion storage failed')):
+                with self.assertLogs('traffic_api.prototype_run_controller', level='ERROR'):
+                    run_id = controller.start(dict(operation_id=str(uuid4()), input_id=view['input_id'],
+                        expected_config_sha256=view['config_sha256']))['run_id']
+                    status = self.join_run(fixture, run_id)
+            self.assertEqual((status['state'], status['journal_pending']), ('completed', 0))
+            self.assertEqual(slot.snapshot(), ())
+            finalizer.assert_not_called()
+
+    def test_unpublished_run_does_not_block_retry_or_fresh_start_after_restart(self):
+        from traffic_api import prototype_run_controller as controller_module
+
+        atomic = controller_module._atomic
+        for failed_file, restart in (('manifest.json', False), ('status.json', True)):
+            with self.subTest(failed_file=failed_file, restart=restart):
+                slot = AnalysisSlot()
+                with controller_boundary_fixture(analysis_slot=slot) as fixture:
+                    payload = dict(operation_id=str(uuid4()), input_id='fixture',
+                                   expected_config_sha256=fixture.config.config_sha256)
+
+                    def fail_publication(path, value):
+                        if path.name == failed_file:
+                            path.with_name(f'.{path.name}.{uuid4().hex}.tmp').write_bytes(b'partial preparation')
+                            raise OSError('injected run publication failure')
+                        return atomic(path, value)
+
+                    with patch.object(controller_module, '_atomic', side_effect=fail_publication):
+                        with self.assertRaisesRegex(OSError, 'injected run publication failure'):
+                            fixture.controller.start(payload)
+                    abandoned, = (fixture.root / 'runs').iterdir()
+                    preserved = {path.name: path.read_bytes() for path in abandoned.iterdir()}
+                    self.assertFalse((abandoned / 'status.json').exists())
+                    self.assertEqual(slot.snapshot(), ())
+                    self.assertEqual(fixture.spawns, [])
+                    self.assertEqual(fixture.controller.list_runs()['items'], [])
+
+                    if restart:
+                        self.assertTrue(fixture.controller.close()['completed'])
+                        fixture.controller = PrototypeRunController(**{**fixture.kwargs, 'analysis_slot': AnalysisSlot()})
+                        payload = {**payload, 'operation_id': str(uuid4())}
+                    try:
+                        run = fixture.controller.start(payload)
+                        self.assertEqual(self.join_run(fixture, run['run_id'])['state'], 'completed')
+                        self.assertEqual(fixture.controller.start(payload)['run_id'], run['run_id'])
+                        self.assertEqual(len(fixture.spawns), 1)
+                        self.assertEqual([item['run_id'] for item in fixture.controller.list_runs()['items']],
+                                         [run['run_id']])
+                        self.assertEqual({path.name: path.read_bytes() for path in abandoned.iterdir()}, preserved)
+                    finally:
+                        self.assertTrue(fixture.controller.close()['completed'])
+
+    def test_missing_status_with_worker_evidence_does_not_allow_a_fresh_run(self):
+        with controller_boundary_fixture() as fixture:
+            directory = fixture.root / 'runs' / str(uuid4())
+            directory.mkdir()
+            (directory / 'worker.ndjson').write_text('preserve existing evidence', encoding='utf-8')
+            payload = dict(operation_id=str(uuid4()), input_id='fixture',
+                           expected_config_sha256=fixture.config.config_sha256)
+            with self.assertRaises(PrototypeRunError) as error:
+                fixture.controller.start(payload)
+            self.assertEqual((error.exception.status_code, error.exception.code), (503, 'run_storage_unavailable'))
+            self.assertEqual(fixture.spawns, [])
+            self.assertTrue((directory / 'worker.ndjson').is_file())
+
+    def test_restart_recovers_preparation_only_without_its_operation_receipt(self):
+        from traffic_api import prototype_run_controller as controller_module
+
+        atomic = controller_module._atomic
+        for boundary in ('before_receipt', 'after_receipt', 'mismatched_status'):
+            with self.subTest(boundary=boundary), controller_boundary_fixture() as fixture:
+                operation = str(uuid4())
+                payload = dict(operation_id=operation, input_id='fixture',
+                               expected_config_sha256=fixture.config.config_sha256)
+
+                def interrupt_at_receipt(path, value):
+                    if path.name == operation + '.json':
+                        if boundary == 'after_receipt':
+                            atomic(path, value)
+                        raise SystemExit('simulated process exit at receipt publication')
+                    return atomic(path, value)
+
+                with patch.object(controller_module, '_atomic', side_effect=interrupt_at_receipt):
+                    with self.assertRaises(SystemExit):
+                        fixture.controller.start(payload)
+                self.assertEqual(fixture.spawns, [])
+                abandoned, = (fixture.root / 'runs').iterdir()
+                status_path = abandoned / 'status.json'
+                status = json.loads(status_path.read_bytes())
+                self.assertEqual(status['state'], 'preparing')
+                if boundary == 'mismatched_status':
+                    atomic(status_path, {**status, 'session_id': str(uuid4())})
+                preserved = status_path.read_bytes()
+                self.assertTrue(fixture.controller.close()['completed'])
+
+                slot = AnalysisSlot()
+                fixture.controller = PrototypeRunController(**{**fixture.kwargs, 'analysis_slot': slot})
+                if boundary == 'before_receipt':
+                    self.assertEqual(slot.snapshot(), ())
+                    self.assertEqual(fixture.controller.list_runs()['items'], [])
+                    run = fixture.controller.start(payload)
+                    self.assertNotEqual(run['run_id'], abandoned.name)
+                    self.assertEqual(self.join_run(fixture, run['run_id'])['state'], 'completed')
+                    self.assertEqual(fixture.controller.start(payload)['run_id'], run['run_id'])
+                    self.assertEqual([item['run_id'] for item in fixture.controller.list_runs()['items']],
+                                     [run['run_id']])
+                    self.assertEqual(len(fixture.spawns), 1)
+                    self.assertEqual(status_path.read_bytes(), preserved)
+                else:
+                    self.assertEqual(slot.snapshot(), (('file', abandoned.name, True),))
+                    self.assertEqual(fixture.controller.get_run(abandoned.name)['state'], 'interrupted')
+                    with self.assertRaises(PrototypeRunError) as error:
+                        fixture.controller.start({**payload, 'operation_id': str(uuid4())})
+                    self.assertEqual(error.exception.code, 'run_busy_or_undrained')
+                    self.assertEqual(fixture.spawns, [])
 
     def test_same_epoch_base_or_first_anchor_change_is_rejected_before_second_ingress(self):
         for scenario in ('base_change','anchor_change'):
@@ -672,3 +1029,44 @@ class PrototypeControllerBoundaryTests(unittest.TestCase):
                 self.assertEqual(caught.exception.code,'run_busy_or_undrained')
                 self.assertEqual(len(fixture.spawns),1)
             finally:self.assertTrue(restarted.close(timeout=10)['completed'])
+
+
+class ImportedRecordingSnapshotTrackTests(unittest.TestCase):
+    def test_population_is_exact_run_and_overlapping_tracks_only(self):
+        from sqlalchemy import Column, MetaData, Table, create_engine
+        from traffic_api.models import VehicleTrack
+        from traffic_api.study_snapshot import _imported_track_ids
+
+        columns = (
+            'id', 'camera_id', 'session_id', 'model_version_id', 'source_track_id',
+            'started_at', 'ended_at', 'last_seen_at',
+        )
+        source = VehicleTrack.__table__
+        schema = MetaData()
+        table = Table(source.name, schema, *(Column(name, source.c[name].type) for name in columns))
+        start = datetime(2000, 1, 1, tzinfo=timezone.utc)
+        end = start + timedelta(seconds=10)
+        camera_id, session_id, model_id = uuid4(), uuid4(), uuid4()
+        baseline = dict(camera_id=camera_id, session_id=session_id, model_version_id=model_id,
+                        source_track_id=1, started_at=start, ended_at=None, last_seen_at=None)
+
+        def track(**overrides):
+            return {**baseline, 'id': uuid4(), **overrides}
+
+        touches_start = track(started_at=start-timedelta(seconds=2), last_seen_at=start)
+        overlaps = track(started_at=end-timedelta(seconds=1), last_seen_at=end)
+        observed_in_window = track(started_at=start+timedelta(seconds=1))
+        excludes = [
+            track(started_at=end),
+            track(started_at=start-timedelta(seconds=2), last_seen_at=start-timedelta(microseconds=1)),
+            track(started_at=start-timedelta(seconds=2), ended_at=start+timedelta(seconds=1)),
+            track(camera_id=uuid4()), track(session_id=uuid4()), track(model_version_id=uuid4()),
+            track(source_track_id=None), track(source_track_id=0),
+        ]
+        engine = create_engine('sqlite://')
+        self.addCleanup(engine.dispose)
+        with engine.begin() as db:
+            schema.create_all(db)
+            db.execute(table.insert(), [touches_start, overlaps, observed_in_window, *excludes])
+            selected = set(db.scalars(_imported_track_ids(camera_id, session_id, model_id, start, end)))
+        self.assertEqual(selected, {touches_start['id'], overlaps['id'], observed_in_window['id']})

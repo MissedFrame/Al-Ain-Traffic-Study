@@ -10,7 +10,7 @@ Review Studio groups the work into Review, Recordings, Results and Reports. Revi
 
 Recorded playback shows tracking boxes only when the browser's presented video timestamp matches an admitted native frame timestamp. Seeking clears the boxes until a matching frame is presented. Tentative tracks remain labelled as tentative. Unsupported callbacks, ambiguous matches or missing history leave the overlay unavailable rather than substituting another frame's boxes.
 
-The local prototype address is `http://127.0.0.1:18086/prototype`. This describes the configured development assembly, not a service guaranteed to be running on every checkout.
+In the VS Code dashboard task, the full owner dashboard opens at `http://127.0.0.1:8000/`. **Recordings** includes [visitor camera invitations](REMOTE_CAMERA.md), and **Live operations** provides host camera controls, site and camera registration, passage and turning results, and the capture study workbench. The private Studio service on port `18086` serves the saved sources used by Review, Results, and Reports. Capture reports use the original capture database. Forward only port `5180` for invited visitors.
 
 ## How information moves through the system
 
@@ -78,7 +78,7 @@ The shared analysis slot coordinates file and live processing. Start and recover
 
 ## Running and publishing the source
 
-The original application and its relay/API/dashboard launchers remain available as described in the README. The prototype is a separate dependency-injected assembly created by `create_prototype_app` in `prototype_app.py`. It requires configured controllers, session storage, private input/model paths and a compiled frontend. The tested development lifecycle and private guard profiles live outside this repository. A fresh clone does not reproduce that private assembly with a single startup command.
+Launch the full dashboard with **Start Al Ain Dashboard** in VS Code and use `http://127.0.0.1:8000/`. The owner dashboard reads recording, review and reporting data through the local Studio API, assembled by `create_prototype_app` in `prototype_app.py`. Its lifecycle and guard profiles live outside this repository. A fresh clone requires separate Studio service provisioning. An installed workspace can put the absolute path to its approved `decoder-launch.json` under `profile` and the matching lowercase SHA-256 under `sha256` in the machine-local `data/runtime/studio-dashboard.json`. The VS Code task then waits for that Studio profile before opening the dashboard.
 
 Follow `SOURCE_CHECKOUT.md` for environment and submodule prerequisites. Do not initialize or migrate an existing database merely to view this documentation. Toolchains, dependencies, weights, footage, journals, databases, secrets, generated packages and workstation-specific runtime profiles stay local. Camera activation remains explicit. Publishing the source does not deploy it or change Windows security.
 

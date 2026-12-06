@@ -58,8 +58,7 @@ class LiveFrameKernel:
         self._timestamp = None
         self._cached = None
         self._threads = []
-        self._closers = []
-        self._close_errors = []
+        self._closers: dict[str, tuple[threading.Thread, threading.Event]] = {}
         self._close_result = None
 
     def _fail(self, code):
@@ -201,6 +200,8 @@ class LiveFrameKernel:
         try:
             current = validate_identity(identity)
             with self._ownership:
+                if self._cancel.is_set():
+                    raise LiveProtocolError(self._failure or 'live_kernel_closed')
                 if self._started:
                     raise LiveProtocolError('live_kernel_not_ready')
                 self._started = True
@@ -324,6 +325,32 @@ class LiveFrameKernel:
         finally:
             self._operation.release()
 
+    @staticmethod
+    def _close_pipe(pipe, closed):
+        try:
+            pipe.close()
+        except Exception:
+            # A buffered Windows pipe can raise on flush yet close its handle.
+            pass
+        try:
+            if pipe.closed is True:
+                closed.set()
+        except Exception:
+            pass
+
+    def _start_pipe_closers(self, child):
+        for key in ('stdin', 'stdout', 'stderr'):
+            pipe = getattr(child, key, None)
+            if pipe is None:
+                continue
+            previous = self._closers.get(key)
+            if previous is not None and (previous[0].is_alive() or previous[1].is_set()):
+                continue
+            closed = threading.Event()
+            thread = threading.Thread(target=self._close_pipe, args=(pipe, closed), daemon=True)
+            self._closers[key] = (thread, closed)
+            thread.start()
+
     def close(self, reason):
         """Cancel immediately. Never acquire the startup/exchange operation lock."""
         self._cancel.set()
@@ -339,37 +366,31 @@ class LiveFrameKernel:
             while started and not self._spawn_done.is_set() and time.monotonic() < deadline:
                 self._spawn_done.wait(min(.02, max(0, deadline - time.monotonic())))
             with self._ownership:
+                spawn_settled = not started or self._spawn_done.is_set()
                 child, threads = self._child, list(self._threads)
             error, returncode = None, None
+            reaped = child is None
             if child is not None:
                 try:
                     if child.poll() is None:
                         self._executor.request_stop(child)
                     returncode = self._executor.wait(child, min(.25, max(0, deadline - time.monotonic())))
                     if returncode is None:
-                        self._executor.kill(child)
+                        if child.poll() is None:
+                            self._executor.kill(child)
                         returncode = self._executor.wait(child, min(.5, max(0, deadline - time.monotonic())))
-                    if child.poll() is not None and not self._closers:
-                        def close_pipe(pipe):
-                            try:
-                                pipe.close()
-                            except Exception:
-                                self._close_errors.append(True)
-                        for key in ('stdin', 'stdout', 'stderr'):
-                            pipe = getattr(child, key, None)
-                            if pipe is not None:
-                                thread = threading.Thread(target=close_pipe, args=(pipe,), daemon=True)
-                                self._closers.append(thread)
-                                thread.start()
+                    reaped = returncode is not None and child.poll() is not None
+                    if reaped:
+                        self._start_pipe_closers(child)
                 except Exception:
                     error = 'live_cleanup_failed'
-            for thread in threads + self._closers:
+            threads.extend(thread for thread, _ in self._closers.values())
+            for thread in threads:
                 if thread.ident is not None and thread is not threading.current_thread():
                     thread.join(max(0, deadline - time.monotonic()))
-            stopped = child is None or child.poll() is not None
-            completed = (stopped and (not started or self._spawn_done.is_set()) and
-                         not any(thread.is_alive() for thread in threads + self._closers) and
-                         not self._close_errors and error is None)
+            completed = (reaped and spawn_settled and
+                         not any(thread.is_alive() for thread in threads) and
+                         all(closed.is_set() for _, closed in self._closers.values()) and error is None)
             result = {'completed': completed, 'returncode': returncode,
                       'error_code': None if completed else (error or 'live_cleanup_incomplete')}
             self._close_result = result

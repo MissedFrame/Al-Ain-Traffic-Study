@@ -206,6 +206,11 @@ function mountPlayer({ callbacks = true, cancelCallback = true, nativeSize = [72
       instance.slots[n] ??= { kind: 'effect', deps: undefined, cleanup: null }
       if (!depsEqual(instance.slots[n].deps, dependencies)) instance.effects.push({ n, effect, dependencies })
     },
+    useMemo(factory, dependencies) {
+      const n = owner.cursor++
+      if (!owner.slots[n] || !depsEqual(owner.slots[n].deps, dependencies)) owner.slots[n] = { kind: 'memo', deps: dependencies, value: factory() }
+      return owner.slots[n].value
+    },
   }
   const jsx = (type, properties, key) => ({ type, props: properties ?? {}, key }), Fragment = Symbol('Fragment')
   class Observer {
@@ -285,6 +290,8 @@ function mountPlayer({ callbacks = true, cancelCallback = true, nativeSize = [72
       crossing_classes: { LV: 0, MV: 0, HV: 0, MC: 0, UNKNOWN: 0 } }) },
     './ReviewStudio': { ReviewStudio: Capture }, './studyApi': evaluate(context, 'studyApi.ts'),
     './BrowserCameraPreview': liveEnabled ? actualPreview : { BrowserCameraPreview: forbidden('preview mount') },
+    './RecordingReportPanel': { RecordingReportPanel: () => null },
+    './RecordingTrajectoryPlayer': { RecordingTrajectoryPlayer: () => null, SavedRecordingMeasurements: () => null },
     './liveAnalysisApi': live, './liveCaptureOwner': actualOwner ?? { createLiveCaptureOwner: () => ({ getSnapshot: () => idleSnapshot,
       dispose() {}, stop: async () => {}, start: forbidden('idle owner start'), saveGeometry: forbidden('idle owner geometry'), reconcilePending: forbidden('idle owner retry') }) },
     './LiveGeometryEditor': { ...editor, LiveGeometryEditor: (value) => { geometryProps = value; return jsx(editor.LiveGeometryEditor, value) } } })

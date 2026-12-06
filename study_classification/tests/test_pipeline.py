@@ -1,5 +1,6 @@
 """Synthetic integration hooks; no real model, camera, or network access."""
 import copy
+from pathlib import Path
 import threading
 from types import SimpleNamespace
 import unittest
@@ -8,6 +9,7 @@ import weakref
 
 import numpy as np
 
+from study_classification.bundle import OFFLINE_TRACKER_CONFIG, tracker_config_sha256
 from study_classification.crops import CropConfig
 from study_classification.pipeline import StudyPipeline
 from study_classification.tests.test_aggregation import provenance, token
@@ -78,6 +80,22 @@ class PipelineTests(unittest.TestCase):
                 camera_id=token().camera_id, session_id=token().session_id)
         self.assertFalse(pipeline.snapshot()['ready'])
         loader.assert_not_called()
+
+    def test_motion_v2_passes_exact_bundle_bindings_only_offline(self):
+        for offline in (False, True):
+            with self.subTest(offline=offline), patch('study_classification.pipeline.load_bundle',
+                    side_effect=ValueError('synthetic bundle rejected')) as loader, patch(
+                    'study_classification.pipeline.file_sha256', return_value='f' * 64):
+                pipeline = StudyPipeline(enabled=True, manifest='synthetic.json', detector_path='synthetic.onnx',
+                    camera_id=token().camera_id, session_id=token().session_id,
+                    offline=offline, tracker_algorithm='motion_v2')
+            self.assertFalse(pipeline.snapshot()['ready'])
+            if offline:
+                loader.assert_called_once_with(Path('synthetic.json'), expected_detector_sha256='f' * 64,
+                    expected_tracker_sha256=tracker_config_sha256(OFFLINE_TRACKER_CONFIG),
+                    allow_offline_motion_v2=True, allow_shadow=False)
+            else:
+                loader.assert_not_called()
 
     def test_source_crop_is_owned_before_annotation_and_generic_metadata_unchanged(self):
         pipeline, adapter = self.make()

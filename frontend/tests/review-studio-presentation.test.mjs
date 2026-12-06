@@ -86,8 +86,8 @@ function fixture() {
     metrics: { tracks: 19, crossings: 5, turns: 6, left: 3, through: 2, right: 1,
       crossing_classes: { LV: 2, MV: 0, HV: 0, MC: 0, UNKNOWN: 3 }, provenance: 'Scoped saved summary, not loaded page' },
     media: jsx('div', { children: 'VERIFIED_MEDIA_SLOT' }),
-    review: { target: items[0].target, reviewed: false, head_revision: 0,
-      draft: { study_class: null, actor: '', entry_origin: 'operator_entry', reason: '' },
+    review: { target: items[0].target, reviewed: false, saved_class: null, head_revision: 0,
+      draft: { study_class: null, decision_made: false, actor: '', entry_origin: 'operator_entry', reason: '' },
       locked: false, pending: false, message: null,
       onDraftChange: record('draft'), onPrevious: record('previous'), onNext: record('next'),
       onSaveNext: record('save'), onReconcile: record('reconcile') },
@@ -139,8 +139,8 @@ test('global progress and crossing-class totals use supplied summary while queue
   const region = nodes(tree, (node) => node.props['aria-label'] === 'Vehicle queue rows')[0]
   const rows = nodes(region, (node) => node.type === 'tbody')[0].props.children
   assert.equal(rows.length, 2)
-  assert.match(text(rows[0]), /UNKNOWNUnreviewed/)
-  assert.match(text(rows[1]), /UNKNOWNReviewed/)
+  assert.match(text(rows[0]), /No decisionUnreviewed/)
+  assert.match(text(rows[1]), /Unresolved \(UNKNOWN\)Reviewed/)
   const summary = nodes(tree, (node) => node.props.className === 'review-studio__class-summary')[0]
   const values = nodes(summary, (node) => node.type === 'tr').map((row) => text(row))
   assert.deepEqual(values, ['UNKNOWN (unclassified)3', 'LV2', 'MV0', 'HV0', 'MC0'])
@@ -152,10 +152,12 @@ test('five native radio choices emit only draft patches and UNKNOWN stays an exp
   const h = fixture(); let tree = h.render()
   const radios = nodes(tree, (node) => node.type === 'input' && node.props.type === 'radio')
   assert.deepEqual(radios.map((node) => node.props.value), ['LV', 'MV', 'HV', 'MC', 'UNKNOWN'])
-  assert.equal(radios.find((node) => node.props.value === 'UNKNOWN').props.checked, true)
+  assert.ok(radios.every((node) => node.props.checked === false), 'A fresh draft has no selected choice')
   radios[0].props.onChange(); radios[4].props.onChange()
   assert.deepEqual(h.calls.map((call) => ({ name: call.name, args: JSON.parse(JSON.stringify(call.args)) })),
     [{ name: 'draft', args: [{ study_class: 'LV' }] }, { name: 'draft', args: [{ study_class: null }] }])
+  h.props.review.draft.decision_made = true; tree = h.render()
+  assert.equal(nodes(tree, (node) => node.type === 'input' && node.props.value === 'UNKNOWN')[0].props.checked, true)
   h.props.review.draft.study_class = 'LV'; tree = h.render()
   assert.equal(nodes(tree, (node) => node.type === 'input' && node.props.value === 'LV')[0].props.checked, true)
   assert.ok(!h.calls.some((call) => call.name === 'save'))
@@ -163,6 +165,8 @@ test('five native radio choices emit only draft patches and UNKNOWN stays an exp
 
 test('Save and next exposes required actor and reason then dispatches only a complete declared draft', () => {
   const h = fixture(); let tree = h.render()
+  assert.equal(button(tree, 'Save & next').props.disabled, true, 'No untouched draft can be submitted')
+  h.props.review.draft.decision_made = true; tree = h.render()
   assert.equal(button(tree, 'Save & next').props.disabled, false, 'Validation must remain discoverable')
   button(tree, 'Save & next').props.onClick(); tree = h.render()
   assert.ok(!h.calls.some((call) => call.name === 'save'))
@@ -200,7 +204,7 @@ test('pending and locked states disable mutation and navigation while explicit r
   assert.equal(button(tree, 'Save & next').props.disabled, true)
   h.props.review.locked = false; h.props.review.target = null; tree = h.render()
   assert.equal(button(tree, 'Save & next').props.disabled, true)
-  assert.match(text(tree), /Select an actual queue track/)
+  assert.match(text(tree), /Select a vehicle to review/)
 })
 
 test('queue pagination callbacks carry actual target IDs and unavailable summaries stay unknown rather than page totals', () => {
@@ -217,9 +221,68 @@ test('queue pagination callbacks carry actual target IDs and unavailable summari
   assert.equal(nodes(tree, (node) => node.type === 'progress').length, 0)
   const summary = nodes(tree, (node) => node.props.className === 'review-studio__class-summary')[0]
   assert.deepEqual(nodes(summary, (node) => node.type === 'td').map(text), Array(5).fill('Unknown'))
-  h.props.queue.items = []; h.props.queue.next_cursor = null; h.props.queue.complete = true; tree = h.render()
+  Object.assign(h.props.queue, { items: [], next_cursor: null, complete: true, error: null, loaded: true })
+  tree = h.render()
   assert.match(text(tree), /No queue tracks loaded/); assert.match(text(tree), /End of queue/)
   assert.equal(nodes(tree, (node) => node.type === 'button' && /^Select track /.test(node.props['aria-label'] ?? '')).length, 0)
+})
+
+test('the first failed queue page offers retry while preserving a verified track total without reporting zero rows', () => {
+  const h = fixture()
+  h.props.operations = { active: false, open: () => {}, content: null }
+  Object.assign(h.props.queue, {
+    items: [], loaded: false, next_cursor: null, error: 'The track page could not be read.', total_tracks: 1837,
+    onRetry: () => h.calls.push({ name: 'retryQueue' }),
+  })
+  h.props.review.target = null
+  let tree = h.render()
+  assert.match(text(tree), /Vehicle queue \(1,837 tracks\)/)
+  assert.match(text(tree), /Vehicle queue unavailable/)
+  assert.doesNotMatch(text(tree), /Showing 0|No queue tracks loaded|End of queue/)
+  const retry = button(tree, 'Retry loading tracks')
+  assert.equal(retry.props.disabled, false)
+  const alert = nodes(tree, (node) => node.props.role === 'alert')[0]
+  assert.equal(retry.props['aria-describedby'], alert.props.id)
+  retry.props.onClick()
+  assert.equal(h.calls.at(-1).name, 'retryQueue')
+  h.props.queue.loading = true
+  tree = h.render()
+  assert.equal(button(tree, 'Retry loading tracks').props.disabled, true)
+  assert.match(text(tree), /Loading actual queue tracks/)
+})
+
+test('a failed later queue page keeps its loaded rows and offers a single recovery action', () => {
+  const h = fixture()
+  Object.assign(h.props.queue, {
+    loaded: true, error: 'The next page could not be read.',
+    onRetry: () => h.calls.push({ name: 'retryQueue' }),
+  })
+  const tree = h.render()
+  assert.match(text(tree), /Track list incomplete/)
+  assert.match(text(tree), /Showing 2 of 19/)
+  assert.doesNotMatch(text(tree), /Load more tracks|End of queue/)
+  assert.equal(button(tree, 'Select track 2').props.disabled, false)
+  button(tree, 'Retry loading tracks').props.onClick()
+  assert.equal(h.calls.at(-1).name, 'retryQueue')
+})
+
+test('a track history failure has its own retry and preserves queue access', () => {
+  const h = fixture()
+  Object.assign(h.props.review, {
+    target: null, historyError: 'Could not load the selected track history.',
+    onRetryHistory: () => h.calls.push({ name: 'retryHistory' }),
+  })
+  let tree = h.render()
+  assert.match(text(tree), /Could not load the selected track history/)
+  assert.equal(button(tree, 'Save & next').props.disabled, true)
+  assert.equal(button(tree, 'Select track 2').props.disabled, false)
+  button(tree, 'Retry track history').props.onClick()
+  assert.equal(h.calls.at(-1).name, 'retryHistory')
+  h.props.review.historyLoading = true
+  tree = h.render()
+  assert.equal(button(tree, 'Retry track history').props.disabled, true)
+  assert.match(text(tree), /Loading track history/)
+  assert.equal(button(tree, 'Select track 2').props.disabled, false)
 })
 
 test('approved workspace slots remain real and namespaced media styles preserve aspect with responsive and focus intent', () => {
@@ -227,7 +290,9 @@ test('approved workspace slots remain real and namespaced media styles preserve 
   for (const slot of ['SOURCE_SELECTION_SLOT', 'VERIFIED_MEDIA_SLOT', 'DETAILS_SLOT', 'GLOBAL_STATUS_SLOT']) assert.match(text(tree), new RegExp(slot))
   for (const slot of ['RECORDINGS_VIEW', 'RESULTS_VIEW', 'REPORTS_VIEW']) assert.doesNotMatch(text(tree), new RegExp(slot))
   assert.equal(nodes(tree, (node) => node.type === 'main').length, 1)
-  assert.equal(nodes(tree, (node) => node.type === 'fieldset' && nodes(node, (child) => child.type === 'legend' && text(child) === 'Assign study class').length > 0).length, 1)
+  assert.equal(nodes(tree, (node) => node.type === 'fieldset' && nodes(node, (child) => child.type === 'legend' && text(child) === 'New study decision').length > 0).length, 1)
+  assert.match(text(tree), /Slide 7 class examples/)
+  assert.match(text(tree), /Vans, minibuses and small delivery vehicles/)
   assert.match(css, /\.review-studio__media\s+:is\(video,\s*img\)\s*\{[^}]*object-fit:\s*contain/s)
   assert.doesNotMatch(css, /object-fit:\s*cover/)
   assert.match(css, /\.review-studio[^{}]*:focus-visible/)
@@ -257,4 +322,44 @@ test('four sidebar views mount only the selected body with global status and nav
   }
   assert.ok(h.calls.every((call) => call.name === 'navigate'))
   assert.deepEqual(violations, [])
+})
+
+test('the full-dashboard operations view preserves the selected Studio body while hiding it', () => {
+  const h = fixture()
+  h.props.activeView = 'recordings'
+  h.props.operations = { active: false, open: () => { h.props.operations.active = true },
+    content: jsx('div', { children: 'OPERATIONS_CONTROLS' }) }
+
+  let tree = h.render()
+  assert.equal(button(tree, 'Recordings').props['aria-current'], 'page')
+  assert.equal(nodes(tree, (node) => node.props.hidden === true && text(node) === 'OPERATIONS_CONTROLS').length, 1)
+  button(tree, 'Live operations').props.onClick()
+
+  tree = h.render()
+  assert.equal(button(tree, 'Live operations').props['aria-current'], 'page')
+  assert.equal(button(tree, 'Recordings').props['aria-current'], undefined)
+  assert.equal(nodes(tree, (node) => node.props.hidden === true && text(node).includes('RECORDINGS_VIEW')).length, 1)
+  assert.equal(nodes(tree, (node) => node.type === 'main').length, 1)
+})
+
+test('full-dashboard review keeps attribution explicit without exposing technical fields', () => {
+  const h = fixture()
+  h.props.operations = { active: false, open: () => {}, content: null }
+  Object.assign(h.props.review.draft, {
+    decision_made: true, entry_origin: 'automated_walkthrough', actor: 'Previous automation', reason: 'Visible vehicle type',
+  })
+
+  let tree = h.render()
+  assert.match(text(tree), /Vehicle classification/)
+  assert.doesNotMatch(text(tree), /Entry origin|Scoped saved summary|Line crossings|Previous automation/)
+  button(tree, 'Save & next').props.onClick()
+  assert.equal(h.calls.some(({name}) => name === 'save'), false)
+
+  tree = h.render()
+  assert.match(text(tree), /Enter the reviewer’s name/)
+  const actor = nodes(tree, (node) => node.type === 'label' && text(node).startsWith('Reviewer name'))[0]
+  const input = nodes(actor, (node) => node.type === 'input')[0]
+  assert.equal(input.props.value, '')
+  input.props.onChange({ target: { value: 'Study reviewer' } })
+  assert.ok(h.calls.some(({name,args}) => name === 'draft' && args[0].actor === 'Study reviewer' && args[0].entry_origin === 'operator_entry'))
 })

@@ -6,6 +6,7 @@ import os
 import numpy as np
 
 _DLL_HANDLES: dict[str, Any] = {}
+_CUDA_TF32 = 0
 
 
 def prepare_dll_search_path(ort_module: Any) -> None:
@@ -52,7 +53,7 @@ def create_session(weights: Path, threads: int, device: str, *, allow_cpu_fallba
             if 'CUDAExecutionProvider' not in ort.get_available_providers():
                 raise RuntimeError('CUDAExecutionProvider is unavailable in this runtime')
             session = ort.InferenceSession(str(weights), sess_options=options, providers=[
-                ('CUDAExecutionProvider', {'device_id': 0, 'use_tf32': 0,
+                ('CUDAExecutionProvider', {'device_id': 0, 'use_tf32': _CUDA_TF32,
                   'gpu_mem_limit': 2 * 1024**3, 'arena_extend_strategy': 'kSameAsRequested',
                   'cudnn_conv_algo_search': 'HEURISTIC', 'do_copy_in_default_stream': 1}),
                 'CPUExecutionProvider',
@@ -72,10 +73,16 @@ def create_session(weights: Path, threads: int, device: str, *, allow_cpu_fallba
     runtime = {'runtime_backend': 'onnxruntime', 'requested_device': device,
                'execution_provider': session.get_providers()[0],
                'device': 'cuda:0' if actual == 'cuda' else 'cpu', 'fallback_reason': reason}
+    if actual == 'cuda':
+        runtime['use_tf32'] = _CUDA_TF32
     return session, runtime
 
 
-def configure_onnx(detector, weights: Path, threads: int, device: str, *, allow_cpu_fallback: bool = False):
+def configure_onnx(detector, weights: Path, threads: int, device: str, *, input_size: int = 640,
+                   allow_cpu_fallback: bool = False):
+    if type(input_size) is not int or input_size not in {640, 1280}:
+        raise ValueError('Expected a validated static 640 or 1280 input size')
+    input_shape = (1, 3, input_size, input_size)
     import torch
     from ultralytics.models.yolo.detect import DetectionPredictor
 
@@ -92,6 +99,10 @@ def configure_onnx(detector, weights: Path, threads: int, device: str, *, allow_
             session, self.runtime_info = create_session(weights, threads, device,
                                                         allow_cpu_fallback=allow_cpu_fallback)
             def install(session):
+                inputs = session.get_inputs()
+                if (len(inputs) != 1 or inputs[0].type != 'tensor(float)' or
+                        tuple(inputs[0].shape or ()) != input_shape):
+                    raise RuntimeError('ONNX input shape/type does not match the configured static FP32 image size')
                 outputs = session.get_outputs()
                 if len(outputs) != len(backend.bindings):
                     raise RuntimeError('ONNX output bindings changed; review the pinned adapter')
@@ -104,12 +115,13 @@ def configure_onnx(detector, weights: Path, threads: int, device: str, *, allow_
                 backend.session = session
                 backend.io = binding
             install(session)
+            self.args.imgsz = input_size
             torch.set_num_threads(1)
             if self.runtime_info['device'] == 'cuda:0':
                 try:
                     # Exercise actual GPU kernels and lazy cuDNN sublibraries
                     # before reporting readiness; no camera/source is opened.
-                    backend(torch.zeros((1, 3, 640, 640), dtype=torch.float32))
+                    backend(torch.zeros(input_shape, dtype=torch.float32))
                 except Exception as exc:
                     if not allow_cpu_fallback:
                         raise RuntimeError('CUDA model warm-up failed; CPU fallback is disabled') from exc
@@ -119,7 +131,7 @@ def configure_onnx(detector, weights: Path, threads: int, device: str, *, allow_
                     install(session)
 
     predictor = ConfiguredOnnxPredictor(overrides={'model': str(weights), 'device': 'cpu',
-                                                   'task': 'detect', 'imgsz': 640, 'verbose': False})
+                                                   'task': 'detect', 'imgsz': input_size, 'verbose': False})
     predictor.setup_model(model=str(weights), verbose=False)
     detector._model.predictor = predictor
     return predictor.runtime_info

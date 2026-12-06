@@ -271,6 +271,12 @@ def live_source_provenance(run):
         'retained_recording_available':False}
 
 
+def is_unconfigured_import(run):
+    """Identify the server-assigned namespace for track-only file runs."""
+    return (type(run) is dict and type(run.get('version')) is int and run['version'] == 1
+            and isinstance(run.get('input_id'), str) and re.fullmatch(r'import-[0-9a-f]{32}', run['input_id']) is not None)
+
+
 def validate_run_binding(run,profile,selection):
     if type(run) is dict and type(run.get('version')) is int and run['version']==2:
         return validate_live_run_binding(run,profile,selection)
@@ -294,6 +300,8 @@ def validate_run_binding(run,profile,selection):
     for key in ('processed_frames','accepted_frames','rejected_frames','persisted_passages','persisted_turns'):
         if type(run[key]) is not int or run[key]<0:raise ValueError('Invalid run population count')
     if type(run['input_id']) is not str or not run['input_id'] or len(run['input_id'])>160:raise ValueError('Invalid run input identity')
+    if is_unconfigured_import(run) and (run['persisted_passages'] or run['persisted_turns']):
+        raise ValueError('Imported recordings without geometry cannot contain movement counts')
     for key in ('observed_start','observed_end'):
         if run[key] is not None:aware(run[key])
     if run['first_pts'] is not None and type(run['first_pts']) is not int:raise ValueError('Invalid native PTS')
@@ -332,6 +340,14 @@ def validate_snapshot_provenance(study,provenance):
         raise ValueError('Prototype saved review cut changed')
 
 
+_REPORT_CLASSES = ('LV', 'MV', 'HV', 'MC', 'UNKNOWN')
+_MOVEMENT_UNAVAILABLE = 'Passage and turning counts are unavailable because this recording has no configured counting lines or turning gates.'
+_UNCONFIGURED_MOVEMENT_TABLES = frozenset({
+    'volumes', 'volume_sources', 'turning_summary', 'turning_class_summary',
+    'comparison_daily', 'comparison_summary', 'comparison_status',
+})
+
+
 class PrototypeTables:
     """Complete retained-population verifier and disk-backed report iterators."""
     def __init__(self,root,study,snapshot):
@@ -360,6 +376,11 @@ class PrototypeTables:
             raise SnapshotIntegrityError('Prototype requires retained snapshot5')
         self.reader=SpoolReader(self.root,self.study,self.snapshot)
         self.run=self.reader.manifest['provenance']['run']
+        self.unconfigured=is_unconfigured_import(self.run)
+        self.unavailable_tables=_UNCONFIGURED_MOVEMENT_TABLES if self.unconfigured else frozenset()
+        if self.unconfigured and any(self.reader.entries[name]['rows'] for name in
+                ('events', 'turning_events', 'passage_coverage_buckets', 'turning_coverage_buckets', 'turning_analysis')):
+            raise SnapshotIntegrityError('Imported recording without geometry has retained movement evidence')
         parent=self.reader.directory.parent
         disk_preflight(parent)
         self.temporary=tempfile.TemporaryDirectory(prefix='.prototype-analysis-',dir=parent)
@@ -373,6 +394,8 @@ class PrototypeTables:
             if target['camera_id']!=self.run['camera_id'] or target['session_id']!=self.run['session_id'] or target['detector_model_id']!=self.run['model_id']:
                 raise SnapshotIntegrityError('Retained review target escapes run identity')
             self.db.execute('INSERT INTO reviews(track,op,body) VALUES(?,?,?)',(row['track_id'],row['operation_id'],canonical(row).decode()))
+        selected_classes=dict.fromkeys(_REPORT_CLASSES,0)
+        reviewed_classes=dict.fromkeys(_REPORT_CLASSES,0)
         def selections():
             for row in self.reader.rows('review_selections'):
                 if row['camera_id']!=self.run['camera_id'] or row['session_id']!=self.run['session_id']:
@@ -387,6 +410,10 @@ class PrototypeTables:
                             or any(row[key]!=target[key] for key in ('track_id','camera_id','session_id','source_track_id'))):
                         raise SnapshotIntegrityError('Selected review identity/class/revision conflicts')
                     self.db.execute('UPDATE reviews SET matched=matched+1 WHERE track=?',(row['track_id'],))
+                if self.unconfigured:
+                    study_class=row['study_class'] or 'UNKNOWN'
+                    selected_classes[study_class]+=1
+                    reviewed_classes[study_class]+=int(row['operation_id'] is not None)
                 self.db.execute('INSERT INTO selections(track,body) VALUES(?,?)',(row['track_id'],canonical(row).decode()))
                 yield row
         self.cut=review_selection_sha256(selections())
@@ -414,7 +441,7 @@ class PrototypeTables:
                     self.summary_store.turn(row)
                     self.db.execute('INSERT INTO turnclasses VALUES(?,?,?,1) ON CONFLICT(config,route,class) DO UPDATE SET n=n+1',
                         (row['configuration_id'],row['route'],row['study_class'] or 'UNKNOWN'))
-        if self.db.execute('SELECT COUNT(*) FROM selections WHERE matched=0').fetchone()[0]:
+        if not self.unconfigured and self.db.execute('SELECT COUNT(*) FROM selections WHERE matched=0').fetchone()[0]:
             raise SnapshotIntegrityError('Review cut contains tracks outside selected occurrences')
         self.comparison.finalize()
         for name in self.reader.entries:
@@ -449,6 +476,22 @@ class PrototypeTables:
                 or any(value!=self.summary['passages'] for value in self.summary_store.volume_totals().values())
                 or sum(row['observed_turning_events'] for row in self.materialized['turning_summary'])!=self.summary['turning_occurrences']):
             raise SnapshotIntegrityError('Prototype occurrence subtotal reconciliation failed')
+        if self.unconfigured:
+            self.summary={'passages':None,'turning_occurrences':None,'class_counts':dict.fromkeys(_REPORT_CLASSES),
+                'coverage_state':'unconfigured','selected_tracks':sum(selected_classes.values()),
+                'reviewed_tracks':sum(reviewed_classes.values())}
+            self.materialized['class_summary']=[{'study_class':code,'observed_passages':None,
+                'selected_tracks':selected_classes[code],'reviewed_tracks':reviewed_classes[code],
+                'movement_status':'unavailable','classification_source':'operator_review_assisted',
+                'field_accepted':False} for code in _REPORT_CLASSES]
+            self.materialized['peak_eligibility']=[{'period':period,'status':'unavailable',
+                'observed_count':None,'reason':_MOVEMENT_UNAVAILABLE} for period in ('am','pm','site')]
+            self.materialized['coverage_results'].extend([
+                {'metric':'movement_status','value':'unavailable'},
+                {'metric':'movement_reason','value':_MOVEMENT_UNAVAILABLE},
+                {'metric':'selected_tracks','value':self.summary['selected_tracks']},
+                {'metric':'reviewed_tracks','value':self.summary['reviewed_tracks']},
+            ])
         self.raw_names={'raw_passages':'events','raw_turning_events':'turning_events','raw_assessments':'assessments',
             'operator_reviews':'operator_reviews','review_selections':'review_selections',
             'passage_coverage_buckets':'passage_coverage_buckets','turning_coverage_buckets':'turning_coverage_buckets'}
@@ -457,6 +500,7 @@ class PrototypeTables:
             'peak_eligibility',*TABLE_NAMES,'coverage_results','recording_segments','narrative')
 
     def count(self,name):
+        if name in self.unavailable_tables:return 1
         if name in self.raw_names:return self.reader.entries[self.raw_names[name]]['rows']
         if name=='volumes':return self.summary_store.volume_count()
         if name=='volume_sources':return self.summary_store.source_count()
@@ -465,6 +509,11 @@ class PrototypeTables:
         return len(self.materialized[name])
 
     def columns(self,name):
+        columns=self._columns(name)
+        if name in self.unavailable_tables:return list(dict.fromkeys([*columns,'status','reason']))
+        return columns
+
+    def _columns(self,name):
         from .spool import VOLUME_COLUMNS,SOURCE_MAP_COLUMNS
         if name in self.raw_names:return list(self.reader.entries[self.raw_names[name]]['columns'])
         if name=='volumes':return list(VOLUME_COLUMNS)
@@ -474,7 +523,9 @@ class PrototypeTables:
         return sorted({key for row in self.materialized[name] for key in row}) or ['status']
 
     def rows(self,name):
-        if name in self.raw_names:yield from self.reader.rows(self.raw_names[name])
+        if name in self.unavailable_tables:
+            yield {'status':'unavailable','reason':_MOVEMENT_UNAVAILABLE}
+        elif name in self.raw_names:yield from self.reader.rows(self.raw_names[name])
         elif name=='volumes':yield from self.summary_store.volume_rows()
         elif name=='volume_sources':yield from self.summary_store.source_rows()
         elif name=='turning_class_summary':
@@ -510,6 +561,10 @@ PROTOTYPE_LIMITATIONS = [
 
 
 def prototype_limitations(run):
+    if is_unconfigured_import(run):
+        return [*PROTOTYPE_LIMITATIONS,_MOVEMENT_UNAVAILABLE,
+            'Capture date is unknown. Report timestamps use a synthetic origin to represent elapsed video time.',
+            'Selected tracks and operator reviews describe tracked objects within this run and time window.']
     if run['version']==1:
         return list(PROTOTYPE_LIMITATIONS)
     return [*PROTOTYPE_LIMITATIONS[:3],
@@ -519,12 +574,24 @@ def prototype_limitations(run):
         PROTOTYPE_LIMITATIONS[4]]
 
 
+def _prototype_diagram(path, data):
+    from .reporting import _diagram
+    if not data.unconfigured:
+        _diagram(path,data.materialized['turning_summary'])
+        return
+    path.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="660" height="74" viewBox="0 0 660 74">'
+        '<title>Turning movement diagram unavailable</title><rect width="660" height="74" fill="white"/>'
+        '<text x="16" y="30" font-family="sans-serif" font-size="16">Turning movements unavailable</text>'
+        '<text x="16" y="54" font-family="sans-serif" font-size="14">No turning gates were configured for this recording.</text></svg>',
+        encoding='utf-8')
+
+
 def evaluate_prototype(study,project_root,snapshot):
     from pathlib import Path
     from .contracts import digest
-    from .reporting import _diagram
     with PrototypeTables(project_root,study,snapshot) as data:
-        path=Path(data.temporary.name)/'turning.svg';_diagram(path,data.materialized['turning_summary'])
+        path=Path(data.temporary.name)/'turning.svg';_prototype_diagram(path,data)
         result={'schema_version':1,'report_type':'prototype_evaluation','study_id':study['study_id'],
             'revision':study['revision'],'input_sha256':digest(study),'state':'prototype_draft','field_acceptance':False,
             'snapshot':snapshot,'review_selection_sha256':data.cut,'narrative_sha256':digest(study['narrative']),
@@ -557,7 +624,11 @@ def _prototype_pdf(path,study,evaluation,data):
         paragraph(section.capitalize(),'Heading1');paragraph(study['narrative'][section] or 'Not supplied')
     paragraph('Narrative attribution: '+study['narrative']['actor']+' / '+study['narrative']['entry_origin']+'. Declared attribution only.')
     paragraph('Reconciliation','Heading1')
-    paragraph('Selected passage occurrences: '+str(data.summary['passages'])+'; separate turning occurrences: '+str(data.summary['turning_occurrences']))
+    if data.unconfigured:
+        paragraph(_MOVEMENT_UNAVAILABLE)
+        paragraph(f"Selected tracks {data.summary['selected_tracks']} · reviewed tracks {data.summary['reviewed_tracks']}")
+    else:
+        paragraph('Selected passage occurrences: '+str(data.summary['passages'])+'; separate turning occurrences: '+str(data.summary['turning_occurrences']))
     paragraph('Tables below preview at most100 rows. Complete editable tables retain source UUIDs/configuration hashes and all rows; omitted periods are unknown, not zero.')
     choices={
         'volumes':['interval_minutes','source_index','bucket_start_local','observed_passages','coverage'],
@@ -569,10 +640,15 @@ def _prototype_pdf(path,study,evaluation,data):
         'comparison_summary':['source_index','day_kind','contributing_date_count','observed_passages','mean_observed_passages_per_contributing_date','status'],
         'comparison_status':['state','reason','coverage'],
         'coverage_results':['metric','value']}
+    if data.unconfigured:
+        choices['class_summary']=['study_class','selected_tracks','reviewed_tracks','observed_passages','movement_status']
     for preview in data.previews():
         name=preview['name']
         if name not in choices:continue
         paragraph(name.replace('_',' ').capitalize(),'Heading2')
+        if name in data.unavailable_tables:
+            paragraph(_MOVEMENT_UNAVAILABLE)
+            continue
         paragraph('Preview '+str(len(preview['rows']))+' of '+str(preview['total_rows'])+' rows; full data in CSV/Excel.')
         columns=choices[name];indices=[preview['columns'].index(key) if key in preview['columns'] else None for key in columns]
         records=[[key.replace('_',' ') for key in columns]]+[[row[index] if index is not None else None for index in indices] for row in preview['rows']]
@@ -581,7 +657,8 @@ def _prototype_pdf(path,study,evaluation,data):
         table=Table(cells,colWidths=[470/len(columns)]*len(columns),repeatRows=1,hAlign='LEFT')
         table.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),colors.HexColor('#eaf0f4')),('VALIGN',(0,0),(-1,-1),'TOP'),('GRID',(0,0),(-1,-1),.3,colors.lightgrey)]))
         story.extend([table,Spacer(1,10)])
-    paragraph('Left / through / right turning diagram','Heading1');story.append(_pdf_diagram(data.materialized['turning_summary']))
+    if not data.unconfigured:
+        paragraph('Left / through / right turning diagram','Heading1');story.append(_pdf_diagram(data.materialized['turning_summary']))
     SimpleDocTemplate(str(path),pagesize=A4,title='DRAFT '+study['name'],author='Local Prototype').build(story)
 
 
@@ -593,7 +670,6 @@ def build_prototype_package(document,evaluation,destination,*,project_root,sheet
     from dataset_tools.paths import _absolute_path_without_reparse
     from .contracts import canonical,digest,validate_study
     from .spool import disk_preflight,file_hash,durable_json,check_cancelled,SnapshotIntegrityError
-    from .reporting import _diagram
     study=validate_study(document);destination=Path(destination);parent=_absolute_path_without_reparse(destination.parent)
     if not is_prototype(study) or study['prototype_profile']['expected_review_selection_sha256'] is None:
         raise SnapshotIntegrityError('Save the preview review cut before generating a prototype package')
@@ -654,6 +730,7 @@ def build_prototype_package(document,evaluation,destination,*,project_root,sheet
                 if total!=count:raise SnapshotIntegrityError('Complete prototype CSV/XLSX count mismatch')
                 source=data.raw_names.get(name)
                 if name in ('volumes','volume_sources','class_summary',*data.comparison_names):source='events'
+                if name=='class_summary' and data.unconfigured:source='review_selections'
                 if name in ('turning_summary','turning_class_summary'):source='turning_events'
                 entry=data.reader.entries[source] if source else None
                 table_manifest.append({'name':name,'source_table':source,'source_rows':count,
@@ -661,7 +738,7 @@ def build_prototype_package(document,evaluation,destination,*,project_root,sheet
                     'columns':output_columns,'parts':parts})
                 if len(canonical(table_manifest))>4*1024*1024:raise ValueError('Prototype table manifest exceeds4MiB')
             workbook.save(temporary/'study.xlsx');workbook=None
-            _diagram(temporary/'turning-diagram.svg',data.materialized['turning_summary'])
+            _prototype_diagram(temporary/'turning-diagram.svg',data)
             _prototype_pdf(temporary/'report.pdf',study,evaluation,data)
             for name,value in [('study.json',study),('evaluation.json',evaluation),('reconciliation.json',data.summary),
                 ('comparison-policy.json',study['day_comparison']),('narrative.json',study['narrative'])]:

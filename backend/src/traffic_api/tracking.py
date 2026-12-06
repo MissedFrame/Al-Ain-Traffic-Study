@@ -3,7 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import threading
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
@@ -81,32 +81,7 @@ class TrackPersistence:
                 model_settings['runtime_requested']['inference_requests'] = 3
             config_digest = hashlib.sha256(json.dumps(model_settings, sort_keys=True).encode()).hexdigest()[:8]
             version = f'{weights.stem[:30]}-{digest[:12]}-{self.settings.analysis_input_size}-fp32-{config_digest}'
-            with self.sessions() as db:
-                camera = db.scalar(select(Camera).where(Camera.is_active.is_(True)))
-                if camera is None:
-                    raise CaptureRegistrationError('Register and activate a camera before starting saved tracking')
-                if not camera.is_enabled or camera.media_path != self.settings.camera_stream_path:
-                    raise CaptureRegistrationError('The active camera does not match this USB capture source')
-                camera_id = camera.id
-                from traffic_api.passage_store import capture_context
-                counting_context = capture_context(db, camera_id)
-                from traffic_api.turning_store import capture_context as turning_capture_context
-                turning_context = turning_capture_context(db,camera_id)
-                if counting_context['lines'] and self.settings.analysis_tracker != 'motion':
-                    raise CaptureRegistrationError('Configured passage counting requires the motion tracker')
-                if turning_context is not None and self.settings.analysis_tracker != 'motion':
-                    raise CaptureRegistrationError('Configured turning counting requires the motion tracker')
-                db.execute(insert(ModelVersion).values(
-                    id=uuid4(), version=version, weights_ref=str(weights),
-                    weights_sha256=digest, license_id='AGPL-3.0', settings=model_settings,
-                ).on_conflict_do_nothing(index_elements=['version']))
-                model_id = db.scalar(select(ModelVersion.id).where(ModelVersion.version == version))
-                db.commit()
-            self.writer.prepare_capture(camera_id, model_id, counting_context=counting_context,turning_context=turning_context)
-            with self._lock:
-                self._camera_id = camera_id
-                self._error = None
-            return camera_id
+            return self._bind_capture(None, weights, digest, version, model_settings)
         except CaptureRegistrationError:
             raise
         except (SQLAlchemyError, OSError):
@@ -115,6 +90,57 @@ class TrackPersistence:
         except Exception:
             self._error = 'Track storage could not prepare this capture'
             raise CaptureRegistrationError(self._error, 503) from None
+
+    def prepare_browser_capture(self, camera_id: UUID, *, weights_path, model_sha256, model_profile):
+        """Bind the enabled guest viewpoint and verified per-worker model profile."""
+        if self.writer.snapshot().get('capture_start_blocked'):
+            raise CaptureRegistrationError('Previous analysis session is still being journaled',
+                                           code='prior_session_close_pending')
+        weights = Path(weights_path)
+        config_digest = hashlib.sha256(json.dumps(model_profile, sort_keys=True).encode()).hexdigest()[:8]
+        version = f'{weights.stem[:30]}-{model_sha256[:12]}-640-fp32-browser-{config_digest}'
+        try:
+            self.writer.open()
+            return self._bind_capture(camera_id, weights, model_sha256, version, model_profile)
+        except CaptureRegistrationError:
+            raise
+        except (SQLAlchemyError, OSError, RuntimeError):
+            self._error = 'Database or local track storage is unavailable'
+            raise CaptureRegistrationError(self._error, 503) from None
+
+    def _bind_capture(self, camera_id, weights, digest, version, model_settings):
+        with self.sessions() as db:
+            if camera_id is None:
+                camera = db.scalar(select(Camera).where(Camera.is_active.is_(True)))
+                if camera is None:
+                    raise CaptureRegistrationError('Register and activate a camera before starting saved tracking')
+                if not camera.is_enabled or camera.media_path != self.settings.camera_stream_path:
+                    raise CaptureRegistrationError('The active camera does not match this USB capture source')
+            else:
+                camera = db.scalar(select(Camera).where(Camera.id == camera_id, Camera.is_enabled.is_(True)))
+                if camera is None or not camera.is_enabled:
+                    raise CaptureRegistrationError('The registered viewpoint is unavailable')
+            camera_id = camera.id
+            from traffic_api.passage_store import capture_context
+            from traffic_api.turning_store import capture_context as turning_capture_context
+            counting_context = capture_context(db, camera_id)
+            turning_context = turning_capture_context(db, camera_id)
+            if (counting_context['lines'] or turning_context is not None) and model_settings['tracker'] != 'motion_v2':
+                if counting_context['lines']:
+                    raise CaptureRegistrationError('Configured passage counting requires the motion tracker')
+                raise CaptureRegistrationError('Configured turning counting requires the motion tracker')
+            db.execute(insert(ModelVersion).values(
+                id=uuid4(), version=version, weights_ref=str(weights),
+                weights_sha256=digest, license_id='AGPL-3.0', settings=model_settings,
+            ).on_conflict_do_nothing(index_elements=['version']))
+            model_id = db.scalar(select(ModelVersion.id).where(ModelVersion.version == version))
+            db.commit()
+        self.writer.prepare_capture(camera_id, model_id, counting_context=counting_context,
+                                    turning_context=turning_context)
+        with self._lock:
+            self._camera_id = camera_id
+            self._error = None
+        return camera_id
 
     def submit_frame(self, frame):
         with self._lock:

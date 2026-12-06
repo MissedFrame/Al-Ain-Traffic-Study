@@ -20,6 +20,7 @@ class FakeStudy:
     instances=[]
     malformed=False
     def __init__(self,**kwargs):
+        self.options=kwargs
         self.pending=[];self.sources=[];self.closed=False
         self._health={'enabled':True,'ready':True,'state':'shadow','reason':'synthetic_test_only'}
         type(self).instances.append(self)
@@ -48,11 +49,7 @@ class LiveStudyWorkerTests(unittest.TestCase):
             for mode in ('disabled','shadow','malformed'):
                 FakeStudy.malformed=mode=='malformed'
                 payload=[]
-                # This fake sidecar advertises the new revision solely to test
-                # isolation/error handling; it never loads or approves a bundle.
-                from study_classification.pipeline import TRACKER_CONFIG
-                with patch('worker.datetime',FixedTime), patch('study_classification.pipeline.TRACKER_CONFIG',
-                        {**TRACKER_CONFIG,'algorithm':'motion_v2'}):
+                with patch('worker.datetime', FixedTime):
                     result=run_worker(str(path),offline=True, offline_origin='2026-01-01T00:00:00+00:00',weights=Path('synthetic-injected.onnx'),
                         session_id=token().session_id,max_fps=1000,max_frames=None,
                         detector=FakeDetector([Detection('car',.9,20,15,45,30)]),trackers=MotionTracker(),
@@ -61,13 +58,16 @@ class LiveStudyWorkerTests(unittest.TestCase):
                 self.assertEqual(result,0)
                 frames=[item for item in payload if item['type']=='frame']
                 outputs.append([{key:item[key] for key in ('session_id','frame_id','width','height','objects','image_jpeg_base64')} for item in frames])
-                self.assertTrue(FakeStudy.instances[-1].closed)
+                sidecar = FakeStudy.instances[-1]
+                self.assertTrue(sidecar.closed)
+                self.assertEqual(sidecar.options['tracker_algorithm'], 'motion_v2')
+                self.assertEqual(sidecar.options['enabled'], mode != 'disabled')
                 if mode=='shadow':self.assertTrue(any(item['type']=='assessment' for item in payload))
                 if mode=='malformed':self.assertFalse(any(item['type']=='assessment' for item in payload))
             self.assertEqual(outputs[0],outputs[1]);self.assertEqual(outputs[0],outputs[2])
             self.assertEqual(len(outputs[0]),6)
 
-    def test_v2_tracking_cannot_claim_legacy_study_bundle_compatibility(self):
+    def test_offline_v2_with_changed_confidence_refuses_study_classification(self):
         with tempfile.TemporaryDirectory(prefix='study-revision-synthetic-') as directory:
             path=Path(directory)/'generated.avi'
             video=cv2.VideoWriter(str(path),cv2.VideoWriter_fourcc(*'MJPG'),10,(96,64))
@@ -84,7 +84,8 @@ class LiveStudyWorkerTests(unittest.TestCase):
                     return FakeStudy(**kwargs)
             result=run_worker(str(path),offline=True, offline_origin='2026-01-01T00:00:00+00:00',weights=Path('synthetic-injected.onnx'),
                 session_id=token().session_id,max_fps=1000,max_frames=None,
-                detector=FakeDetector([Detection('car',.9,20,15,45,30)]),trackers=MotionTracker(),
+                detector=FakeDetector([Detection('car',.9,20,15,45,30)]),
+                trackers=MotionTracker(min_confidence=.25),
                 engine='openvino',emit=payload.append,study_enabled=True,
                 study_camera_id=token().camera_id,study_factory=RefuseStudyInitialization)
             self.assertEqual(result,0)

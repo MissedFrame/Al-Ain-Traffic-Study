@@ -7,6 +7,7 @@ import { SpeedSummary } from './SpeedSummary'
 import type { AnalysisSnapshot, AnnotatedFrame, LatestAnalysisResponse, LatestFrameCursor } from './api'
 
 type Props = {
+  surveyOnly?: boolean
   apiAvailable: boolean
   cameraDesired: boolean
   analysis: AnalysisSnapshot | null
@@ -89,7 +90,7 @@ const stageLabels: Record<string, string> = {
   output_queue_wait: 'Send queue wait',
 }
 
-export function AnalysisPanel({ apiAvailable, cameraDesired, analysis }: Props) {
+export function AnalysisPanel({ apiAvailable, cameraDesired, analysis, surveyOnly = false }: Props) {
   const [frame, setFrame] = useState<AnnotatedFrame | null>(null)
   const [latestStatus, setLatestStatus] = useState<AnalysisSnapshot | null>(null)
   const [pollError, setPollError] = useState<string | null>(null)
@@ -363,7 +364,7 @@ export function AnalysisPanel({ apiAvailable, cameraDesired, analysis }: Props) 
     <section className="panel analysis-panel" aria-labelledby="analysis-heading">
       <div className="panel-heading">
         <div>
-          <p className="eyebrow">Frame-by-frame detection</p>
+          {!surveyOnly && <p className="eyebrow">Frame-by-frame detection</p>}
           <h2 id="analysis-heading">Live analysis</h2>
         </div>
         <span className={`analysis-state analysis-state--${stateText}`} role="status" aria-live="polite">
@@ -397,7 +398,7 @@ export function AnalysisPanel({ apiAvailable, cameraDesired, analysis }: Props) 
         </div>
 
         <div className="analysis-details">
-          <div className="analysis-metrics" aria-label="Analysis metrics">
+          {!surveyOnly && <><div className="analysis-metrics" aria-label="Analysis metrics">
             <Metric label="Frame age" value={imageAgeText} />
             <Metric label="Frame processing latency" value={`${formatNumber(displayFrame?.inference_ms ?? (shouldPoll ? status?.inference_ms : null))} ms`} />
             <Metric label="Encoded output rate" value={`${formatNumber(displayFrame?.inference_fps ?? (shouldPoll ? status?.inference_fps : null))} fps`} />
@@ -422,7 +423,7 @@ export function AnalysisPanel({ apiAvailable, cameraDesired, analysis }: Props) 
               {stageDetails.length > 0 && <p><strong>Frame timing</strong> {stageDetails.join(' · ')}</p>}
               {sourceDetails.length > 0 && <p><strong>Camera input</strong> {sourceDetails.join(' · ')}</p>}
             </details>
-          )}
+          )}</>}
 
           <div className="detection-section">
             <div className="speed-status" aria-label="Vehicle section speed">
@@ -431,7 +432,7 @@ export function AnalysisPanel({ apiAvailable, cameraDesired, analysis }: Props) 
               {displayFrame?.speed?.status === 'experimental' && <p className="analysis-disclaimer">Average speed between the two lines, using source video time. Distance and accuracy are unverified. Missing or incomplete traversals have no speed.</p>}
               <SpeedSummary frame={displayFrame}/>
             </div>
-            <div className="detection-heading">
+            {!surveyOnly && <><div className="detection-heading">
               <h3>Objects in current frame</h3>
               <span>{displayFrame ? `${displayFrame.objects.length} detections` : 'No current frame'}</span>
             </div>
@@ -454,9 +455,10 @@ export function AnalysisPanel({ apiAvailable, cameraDesired, analysis }: Props) 
                 </div>
               ))}
             </div>
+            </>}
           </div>
 
-          <p className="analysis-disclaimer">
+          {!surveyOnly && <><p className="analysis-disclaimer">
             Baseline generic classes: person, bicycle, car, motorcycle, bus, truck. These detections are not locally validated and do not distinguish light, medium, or heavy vehicles.
           </p>
           <p className="analysis-disclaimer">Tentative detections remain visible. Saving starts after three matched observations; short occlusions can retain the same ID. Long absences and new sessions can create a new ID.</p>
@@ -464,7 +466,7 @@ export function AnalysisPanel({ apiAvailable, cameraDesired, analysis }: Props) 
             Processing latency includes detection, tracking, annotation, queue wait, and JPEG encoding. Encoded output rate is measured before API delivery; neither metric is camera FPS.
           </p>
           <p className="analysis-disclaimer">Object totals above describe this displayed frame only; they are not traffic volumes.</p>
-          {displayFrame && <p className="frame-meta">Frame {displayFrame.frame_id} · {displayFrame.width}×{displayFrame.height} · source/event time {formatFrameTime(displayFrame.timestamp)} · session {displayFrame.session_id}</p>}
+          {displayFrame && <p className="frame-meta">Frame {displayFrame.frame_id} · {displayFrame.width}×{displayFrame.height} · source/event time {formatFrameTime(displayFrame.timestamp)} · session {displayFrame.session_id}</p>}</>}
         </div>
       </div>
     </section>

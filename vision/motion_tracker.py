@@ -19,6 +19,9 @@ CLASSES = frozenset({"person", "bicycle", "car", "motorcycle", "bus", "truck"})
 ALGORITHM = "motion_v2"
 MAX_TRACKS = 512
 _INVALID_COST = 1e6
+_RECOVERY_IOU = .55
+_CLASS_CONTINUITY_IOU = .65
+_FOUR_WHEEL_FLICKER_LABELS = frozenset({'car', 'truck'})
 
 
 @dataclass
@@ -34,6 +37,7 @@ class _Track:
     first_seen_at: str
     first_seen_time: datetime
     last_seen_time: datetime
+    last_primary_seen_time: datetime
     state_time: datetime
     confirmed: bool
 
@@ -96,16 +100,30 @@ class MotionTracker:
     algorithm = ALGORITHM
 
     def __init__(self, max_lost_seconds: float = 1.5, min_hits: int = 3,
-                 min_confidence: float = 0.27):
+                 min_confidence: float = 0.27, *, recovery_min_confidence: float | None = None,
+                 confirmed_relative_center_limit: float | None = None, car_truck_continuity: bool = False):
         if not math.isfinite(max_lost_seconds) or max_lost_seconds <= 0:
             raise ValueError("max_lost_seconds must be finite and positive")
         if min_hits < 1:
             raise ValueError("min_hits must be at least one")
         if not math.isfinite(min_confidence) or not 0 <= min_confidence <= 1:
             raise ValueError("min_confidence must be finite and within [0, 1]")
+        if recovery_min_confidence is not None and (
+            not math.isfinite(recovery_min_confidence) or not 0 <= recovery_min_confidence < min_confidence
+        ):
+            raise ValueError("recovery_min_confidence must be below the primary confidence floor")
+        if confirmed_relative_center_limit is not None and (
+            not math.isfinite(confirmed_relative_center_limit) or confirmed_relative_center_limit <= 0
+        ):
+            raise ValueError("confirmed_relative_center_limit must be finite and positive")
+        if type(car_truck_continuity) is not bool:
+            raise ValueError("car_truck_continuity must be boolean")
         self.max_lost_seconds = float(max_lost_seconds)
         self.min_hits = int(min_hits)
         self.min_confidence = float(min_confidence)
+        self.recovery_min_confidence = recovery_min_confidence
+        self.confirmed_relative_center_limit = confirmed_relative_center_limit
+        self.car_truck_continuity = car_truck_continuity
         self.tentative_lost_seconds = 0.3
         self.recent_overlap_seconds = 0.12
         self.recent_overlap_iou = 0.38
@@ -123,7 +141,7 @@ class MotionTracker:
 
     @property
     def config(self) -> dict[str, Any]:
-        return {
+        configuration = {
             "algorithm": self.algorithm,
             "max_lost_seconds": self.max_lost_seconds,
             "tentative_lost_seconds": self.tentative_lost_seconds,
@@ -139,6 +157,20 @@ class MotionTracker:
             "max_tracks": self.max_tracks,
             "classes": sorted(CLASSES),
         }
+        if self.recovery_min_confidence is not None:
+            configuration["confirmed_recovery"] = {
+                "min_confidence": self.recovery_min_confidence,
+                "max_gap_seconds": self.recent_overlap_seconds,
+                "min_predicted_iou": _RECOVERY_IOU,
+                "max_high_observation_iou": _RECOVERY_IOU,
+                "requires_unique_same_class_pair": True,
+            }
+        if self.confirmed_relative_center_limit is not None:
+            configuration['confirmed_relative_center_limit'] = self.confirmed_relative_center_limit
+        if self.car_truck_continuity:
+            configuration['car_truck_continuity'] = {'min_predicted_iou': _CLASS_CONTINUITY_IOU,
+                'max_gap_seconds': self.recent_overlap_seconds, 'requires_unique_cross_label_pair': True}
+        return configuration
 
     def reset(self) -> None:
         """Clear session state; the external ID generator remains authoritative."""
@@ -164,6 +196,7 @@ class MotionTracker:
             now = self._last_timestamp
 
         parsed: list[tuple[dict[str, Any], np.ndarray, list[float], str, float]] = []
+        low_confidence = []
         for detection in detections:
             label = detection.get("label")
             if not isinstance(label, str) or label not in CLASSES:
@@ -173,7 +206,9 @@ class MotionTracker:
                 raise ValueError("confidence must be finite and within [0, 1]")
             measurement, box = _box_measurement(detection["box"])
             if confidence < self.min_confidence:
-                continue
+                if self.recovery_min_confidence is None or confidence < self.recovery_min_confidence:
+                    continue
+                low_confidence.append(len(parsed))
             parsed.append((detection, measurement, box, label, confidence))
 
         self._last_frame_id = int(frame_id)
@@ -188,8 +223,19 @@ class MotionTracker:
                 expired.append(track_id)
                 del self._tracks[track_id]
 
-        unmatched = set(range(len(parsed)))
+        unmatched = set(range(len(parsed))) - set(low_confidence)
         observed: dict[int, tuple[dict[str, Any], list[float], float, int]] = {}
+
+        def observe(track, detection_index):
+            detection, measurement, box, _, confidence = parsed[detection_index]
+            self._correct(track, measurement, now)
+            if confidence >= self.min_confidence:
+                track.last_primary_seen_time = now
+            track.confidence = confidence
+            track.box = box
+            track.hits += 1
+            track.confirmed = track.hits >= self.min_hits
+            observed[track.track_id] = (detection, box, confidence, track.hits)
 
         # Confirmed tracks get first claim on detections. Tentative tracks may
         # not steal a detection from a temporarily occluded confirmed identity.
@@ -198,14 +244,23 @@ class MotionTracker:
             detection_indices = sorted(unmatched)
             matches = self._assign(tracks, detection_indices, parsed, now)
             for track, detection_index in matches:
-                detection, measurement, box, label, confidence = parsed[detection_index]
-                self._correct(track, measurement, now)
-                track.confidence = confidence
-                track.box = box
-                track.hits += 1
-                track.confirmed = track.hits >= self.min_hits
-                observed[track.track_id] = (detection, box, confidence, track.hits)
+                observe(track, detection_index)
                 unmatched.remove(detection_index)
+            if confirmed_phase and self.car_truck_continuity:
+                recently_unmatched = [track for track in tracks if track.track_id not in observed
+                    and track.label in _FOUR_WHEEL_FLICKER_LABELS
+                    and (now - track.last_seen_time).total_seconds() <= self.recent_overlap_seconds]
+                remaining = [index for index in sorted(unmatched) if parsed[index][3] in _FOUR_WHEEL_FLICKER_LABELS]
+                for track, detection_index in self._continue_cross_label(recently_unmatched, remaining, parsed):
+                    observe(track, detection_index)
+                    unmatched.remove(detection_index)
+
+        if low_confidence:
+            recently_unmatched = [track for track in self._tracks.values()
+                                  if track.confirmed and track.track_id not in observed
+                                  and (now - track.last_primary_seen_time).total_seconds() <= self.recent_overlap_seconds]
+            for track, detection_index in self._recover(recently_unmatched, low_confidence, parsed, observed, now):
+                observe(track, detection_index)
 
         # Unmatched valid detections start tentative tracks. At capacity, evict
         # the stalest tentative/lost track first; if all slots are live confirmed
@@ -244,6 +299,7 @@ class MotionTracker:
                 first_seen_at=seen_at,
                 first_seen_time=now,
                 last_seen_time=now,
+                last_primary_seen_time=now,
                 state_time=now,
                 confirmed=self.min_hits <= 1,
             )
@@ -253,7 +309,7 @@ class MotionTracker:
 
         objects: list[dict[str, Any]] = []
         for track_id in sorted(observed):
-            _, box, confidence, hits = observed[track_id]
+            detection, box, confidence, hits = observed[track_id]
             track = self._tracks[track_id]
             objects.append({
                 "track_id": track_id,
@@ -265,6 +321,8 @@ class MotionTracker:
                 "first_frame_id": track.first_frame_id,
                 "first_seen_at": track.first_seen_at,
             })
+            if self.car_truck_continuity:
+                objects[-1]['detector_label'] = detection['label']
         return {
             "objects": objects,
             "ended_ids": sorted(set(expired)),
@@ -336,6 +394,40 @@ class MotionTracker:
             if costs[row, column] < 0.9
         ]
 
+    @staticmethod
+    def _unique_pairs(eligible, tracks, detection_indices):
+        unique = eligible & (eligible.sum(axis=1)[:, None] == 1) & (eligible.sum(axis=0)[None, :] == 1)
+        return [(tracks[row], detection_indices[column]) for row, column in np.argwhere(unique)]
+
+    def _continue_cross_label(self, tracks, detection_indices, parsed):
+        if not tracks or not detection_indices:
+            return []
+        predicted = np.asarray([track.state[:4] for track in tracks], dtype=np.float64)
+        measured = np.asarray([parsed[index][1] for index in detection_indices], dtype=np.float64)
+        track_labels = np.asarray([track.label for track in tracks])
+        detected_labels = np.asarray([parsed[index][3] for index in detection_indices])
+        eligible = (_pairwise_iou(predicted[:, None, :], measured[None, :, :]) >= _CLASS_CONTINUITY_IOU)
+        eligible &= track_labels[:, None] != detected_labels[None, :]
+        return self._unique_pairs(eligible, tracks, detection_indices)
+
+    def _recover(self, tracks, detection_indices, parsed, observed, now):
+        """Admit only a unique strong low-score observation for a confirmed track."""
+        if not tracks:
+            return []
+        costs = self._pairwise_cost_matrix(tracks, detection_indices, parsed, now)
+        predicted = np.asarray([track.state[:4] for track in tracks], dtype=np.float64)
+        measured = np.asarray([parsed[index][1] for index in detection_indices], dtype=np.float64)
+        iou = _pairwise_iou(predicted[:, None, :], measured[None, :, :])
+        eligible = (costs < .9) & (iou >= _RECOVERY_IOU)
+        if observed:
+            primary = np.asarray([_box_measurement(row[1])[0] for row in observed.values()])
+            primary_labels = np.asarray([row[0]['label'] for row in observed.values()])
+            labels = np.asarray([parsed[index][3] for index in detection_indices])
+            duplicates = ((_pairwise_iou(measured[:, None, :], primary[None, :, :]) >= _RECOVERY_IOU)
+                          & (labels[:, None] == primary_labels[None, :])).any(axis=1)
+            eligible &= ~duplicates[None, :]
+        return self._unique_pairs(eligible, tracks, detection_indices)
+
     def _pairwise_cost_matrix(
         self,
         tracks: list[_Track],
@@ -387,9 +479,14 @@ class MotionTracker:
         motion_gate = (mahalanobis <= 16.0) | recent_overlap
         eligible = same_class & motion_gate & (size_ratio <= 9.0)
 
-        stale = np.asarray([
+        confirmed = np.asarray([
             track.confirmed for track in tracks
-        ], dtype=bool)[:, None] & (ages[:, None] > self.stale_track_gate_after_seconds)
+        ], dtype=bool)[:, None]
+        if self.confirmed_relative_center_limit is not None:
+            scale = np.maximum(predicted[:, None, 2:4], measurements[None, :, 2:4])
+            close = np.all(np.abs(delta) <= self.confirmed_relative_center_limit * scale, axis=2)
+            eligible &= ~confirmed | close
+        stale = confirmed & (ages[:, None] > self.stale_track_gate_after_seconds)
         x_limit = np.minimum(
             0.15,
             np.maximum(0.025, 1.25 * np.maximum(predicted[:, 2:3], measurements[None, :, 2])

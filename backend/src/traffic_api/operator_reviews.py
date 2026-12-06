@@ -12,7 +12,7 @@ import hashlib
 import re
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -103,11 +103,16 @@ def _target(session: Session, track_id: UUID, scope: ReviewScope, *, write: bool
     track = session.scalar(statement)
     if track is None:
         raise ReviewError(404, 'track_not_found')
+    identity = _target_identity(track)
+    return track, identity, _digest(identity)
+
+
+def _target_identity(track):
     identity = {'track_id': str(track.id), 'camera_id': str(track.camera_id),
         'session_id': str(track.session_id) if track.session_id is not None else None,
         'source_track_id': track.source_track_id,
         'detector_model_id': str(track.model_version_id) if track.model_version_id is not None else None}
-    return track, identity, _digest(identity)
+    return identity
 
 
 def _head(session, track_id):
@@ -129,6 +134,31 @@ def _review(row):
         'observed_label': row.observed_label, 'test_only': row.test_only, 'field_accepted': row.field_accepted}
 
 
+def _review_head_view(track, identity, identity_hash, head):
+    return {'target': {**identity, 'target_identity_sha256': identity_hash, 'observed_label': track.observed_label},
+        'current_review': _review(head) if head is not None else None,
+        'head_revision': head.review_revision if head is not None else 0}
+
+
+def get_review_queue_heads(session: Session, tracks: list[VehicleTrack]) -> list[dict]:
+    """Read only the latest heads for an already-admitted, bounded track page."""
+    if not tracks:
+        return []
+    if len(tracks) > 100:
+        raise _invalid()
+    revisions = (select(OperatorReview.track_id, func.max(OperatorReview.review_revision).label('revision'))
+                 .where(OperatorReview.track_id.in_([track.id for track in tracks]))
+                 .group_by(OperatorReview.track_id).subquery())
+    heads = {head.track_id: head for head in session.scalars(
+        select(OperatorReview).join(revisions, (revisions.c.track_id == OperatorReview.track_id) &
+                                   (revisions.c.revision == OperatorReview.review_revision)))}
+    result = []
+    for track in tracks:
+        identity = _target_identity(track)
+        result.append(_review_head_view(track, identity, _digest(identity), heads.get(track.id)))
+    return result
+
+
 def get_review_history(session: Session, track_id: UUID, scope: ReviewScope, *,
                        limit: int = 25, before_revision: int | None = None) -> dict:
     if type(limit) is not int or not 1 <= limit <= 100 or (before_revision is not None and
@@ -141,9 +171,7 @@ def get_review_history(session: Session, track_id: UUID, scope: ReviewScope, *,
         statement = statement.where(OperatorReview.review_revision < before_revision)
     rows = session.scalars(statement.order_by(OperatorReview.review_revision.desc()).limit(limit + 1)).all()
     page = rows[:limit]
-    return {'target': {**identity, 'target_identity_sha256': identity_hash, 'observed_label': track.observed_label},
-        'current_review': _review(head) if head is not None else None,
-        'head_revision': head.review_revision if head is not None else 0,
+    return {**_review_head_view(track, identity, identity_hash, head),
         'items': [_review(row) for row in page],
         'next_before_revision': page[-1].review_revision if len(rows) > limit and page else None}
 

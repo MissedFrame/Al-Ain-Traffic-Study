@@ -71,8 +71,22 @@ export function operatorReviewRequest(value: unknown): OperatorReviewRequest {
 type PrototypeRequestOptions = {
   method?: 'GET' | 'POST' | 'PUT'
   body?: unknown
+  recording?: File
   signal?: AbortSignal
   timeoutMs?: number
+}
+
+/** The loopback owner gateway marks its Studio document. The private build has no marker. */
+export function isStudioGateway(): boolean {
+  return typeof document !== 'undefined'
+    && document.querySelector('meta[name="al-ain-studio-gateway"]')?.getAttribute('content') === '1'
+}
+
+function studioPath(path: string): string {
+  if ((path === '/api/studies' || path.startsWith('/api/studies/')) && isStudioGateway()) {
+    return '/api/studio' + path.slice('/api'.length)
+  }
+  return path
 }
 
 /** Same-origin transport; every consumer must supply its own settled response decoder. */
@@ -83,12 +97,26 @@ export async function requestPrototypeJson<T>(
 ): Promise<T> {
   const method = options.method ?? 'GET'
   const mutation = method !== 'GET'
+  const recording = options.recording
   const url = new URL(path, window.location.origin)
   const allowed = url.pathname.startsWith('/api/prototype/') || url.pathname === '/api/studies' || url.pathname.startsWith('/api/studies/')
   if (!path.startsWith('/api/') || url.origin !== window.location.origin
-    || !allowed || url.hash || (method === 'GET' && options.body !== undefined)) {
+    || !allowed || url.hash || (method === 'GET' && options.body !== undefined)
+    || (recording !== undefined && (path !== '/api/prototype/inputs' || method !== 'POST'
+      || options.body !== undefined || !isStudioGateway()))) {
     throw new PrototypeApiError('Unsupported prototype request. No write was sent.', null, 'invalid_request_path', 'not_sent')
   }
+  const headers: Record<string, string> = { Accept: 'application/json' }
+  if (recording !== undefined) {
+    let encodedName: string
+    try { encodedName = encodeURIComponent(recording.name) }
+    catch { throw new PrototypeApiError('This recording name could not be encoded.', null, 'invalid_recording_name', 'not_sent') }
+    headers['Content-Type'] = 'video/mp4'
+    headers['X-Recording-Name'] = encodedName
+  } else if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json'
+  }
+  url.pathname = studioPath(url.pathname)
   const controller = new AbortController()
   const abort = () => controller.abort(options.signal?.reason)
   if (options.signal?.aborted) abort()
@@ -96,9 +124,9 @@ export async function requestPrototypeJson<T>(
   const timeout = window.setTimeout(() => controller.abort(new DOMException('Request timed out', 'TimeoutError')), options.timeoutMs ?? 15_000)
   try {
     const response = await fetch(url, {
-      method, body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      method, body: recording ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),
       signal: controller.signal, credentials: 'same-origin', cache: 'no-store',
-      headers: { Accept: 'application/json', ...(options.body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      headers, ...(recording === undefined ? {} : { redirect: 'error' as const }),
     })
     const data: unknown = await response.json().catch(() => null)
     if (!response.ok) {
@@ -137,20 +165,33 @@ export type OperatorReview = { schema_version: 1; operation_id: string; track_id
 export type ReviewHistory = { target: ReviewTarget; current_review: OperatorReview | null; head_revision: number; items: OperatorReview[]; next_before_revision: number | null }
 export type Retention = { mode: 'retained_input_copy'; sha256: string; bytes: number; duration_seconds: number | null; duration_basis: 'measured_metadata' | 'declared' | 'unknown'; manifest_sha256: string }
 export type RunState = 'preparing' | 'running' | 'stopping' | 'draining' | 'completed' | 'stopped' | 'failed' | 'interrupted'
+type RecordingCompletion = { review: 'preparing' | 'ready' | 'unavailable'; classification: 'pending' | 'exploratory' | 'unavailable' }
+type RecordingExecutionProfile = { runtime_backend: 'onnxruntime'; requested_device: 'cuda'; execution_provider: 'CUDAExecutionProvider'; device: 'cuda:0'; use_tf32: 0; runtime_manifest_sha256: string }
 export type FileRun = {
   run_id: string; session_id: string; camera_id: string; input_id: string; input_sha256: string; model_id: string; model_sha256: string; config_sha256: string; run_manifest_sha256: string; state: RunState
   processed_frames: number; accepted_frames: number; rejected_frames: number; journal_pending: number | null; drain_state: 'pending' | 'drained' | 'failed' | 'unknown'
   persisted_tracks: number; persisted_passages: number; persisted_turns: number; observed_start: string | null; observed_end: string | null; source_epoch: string | null; first_pts: number | null; time_base_num: number | null; time_base_den: number | null
   origin: string; origin_kind: 'test' | 'recorded'; retention: Retention | null; error_code: string | null; test_only: true; field_accepted: false
+  recording_completion?: RecordingCompletion
+  recording_execution_profile?: RecordingExecutionProfile
 }
-export type Catalog = { schema_version: 1; config_sha256: string; timezone: string; inputs: { input_id: string; label: string; input_sha256: string; model_id: string; model_sha256: string; origin: string; origin_kind: 'test' | 'recorded'; frame_limit: number | null }[] }
+export type CatalogInput = { input_id: string; label: string; input_sha256: string; model_id: string; model_sha256: string; origin: string; origin_kind: 'test' | 'recorded'; frame_limit: number | null; config_sha256?: string }
+export function isImportedRecording(inputId: unknown): boolean {
+  return typeof inputId === 'string' && /^import-[0-9a-f]{32}$/.test(inputId)
+}
+export type Catalog = { schema_version: 1; config_sha256: string; timezone: string; can_import?: boolean; only_recording?: string; inputs: CatalogInput[] }
 export type CohortItem = { target: CohortTarget; current_review: OperatorReview | null; head_revision: number; persisted_passages: number; persisted_turns: number }
 export type Cohort = { run_id: string; session_id: string; items: CohortItem[]; next_cursor: string | null }
 export type Narrative = { version: 1; methodology: string; findings: string; recommendations: string; actor: string; entry_origin: EntryOrigin }
 export type DayPolicy = { schema_version: 1; weekday_iso_days: number[]; weekend_iso_days: number[]; excluded_local_dates: string[] }
 export type PrototypeStudy = Record<string, unknown> & { schema_version: 3; study_id: string; revision: number; name: string; site: string; timezone: string; data_kind: 'real' | 'synthetic'; source_selection: { camera_ids: string[]; start: string; end: string }; day_comparison: DayPolicy; narrative: Narrative; prototype_profile: { version: 1; profile: 'review_assisted_prototype'; run_id: string; run_manifest_sha256: string; expected_review_selection_sha256: string | null } }
 export type TablePreview = { name: string; columns: string[]; rows: (string | number | boolean | null)[][]; total_rows: number; preview_limit: 100 }
-export type Evaluation = { schema_version: 1; report_type: 'prototype_evaluation'; study_id: string; revision: number; input_sha256: string; state: 'prototype_draft'; field_acceptance: false; snapshot: Record<string, unknown>; review_selection_sha256: string; narrative_sha256: string; profile: PrototypeStudy['prototype_profile']; run: FileRun; summary: { passages: number; turning_occurrences: number; class_counts: Record<PrototypeClass | 'UNKNOWN', number> }; tables: TablePreview[]; turning_diagram_svg: string; limitations: string[]; blockers: string[] }
+type EvaluationSummary =
+  | { coverage_state?: undefined; passages: number; turning_occurrences: number; class_counts: Record<PrototypeClass | 'UNKNOWN', number> }
+  | { coverage_state: 'unconfigured'; passages: null; turning_occurrences: null; class_counts: Record<PrototypeClass | 'UNKNOWN', null>; selected_tracks: number; reviewed_tracks: number }
+type EvaluationSource = Pick<FileRun, 'run_id' | 'session_id' | 'camera_id' | 'run_manifest_sha256' | 'input_id' | 'input_sha256'>
+type EvaluatedFileRun = EvaluationSource & { version: 1 }
+export type Evaluation = { schema_version: 1; report_type: 'prototype_evaluation'; study_id: string; revision: number; input_sha256: string; state: 'prototype_draft'; field_acceptance: false; snapshot: Record<string, unknown>; review_selection_sha256: string; narrative_sha256: string; profile: PrototypeStudy['prototype_profile']; run: EvaluatedFileRun; summary: EvaluationSummary; tables: TablePreview[]; turning_diagram_svg: string; limitations: string[]; blockers: string[] }
 export type PrototypeManifest = Record<string, unknown> & { schema_version: 2; report_type: 'review_assisted_prototype'; study_id: string; revision: number; input_sha256: string; package_id: string; files: { name: string }[]; prototype_outputs: Record<string, unknown> }
 export type PackageJob = { job_id: string; package_id: string; study_id: string; revision: number; input_sha256: string; state: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted'; manifest: PrototypeManifest | null; error: string | null }
 export type RunRequest = { operation_id: string; input_id: string; expected_config_sha256: string }
@@ -243,6 +284,23 @@ function run(value: unknown): FileRun {
   for (const key of ['processed_frames','accepted_frames','rejected_frames','persisted_tracks','persisted_passages','persisted_turns'] as const) result[key] = count(v[key])
   ensure(v.first_pts === null || (typeof v.first_pts === 'number' && Number.isSafeInteger(v.first_pts)), 'signed PTS'); result.first_pts = v.first_pts as number | null
   if (v.retention !== null) { const r = object(v.retention); ensure(r.mode === 'retained_input_copy' && ['measured_metadata','declared','unknown'].includes(text(r.duration_basis)), 'retention'); ensure(r.duration_seconds === null || (typeof r.duration_seconds === 'number' && Number.isFinite(r.duration_seconds) && r.duration_seconds >= 0), 'duration'); result.retention = { ...r, sha256: sha(r.sha256), bytes: count(r.bytes), manifest_sha256: sha(r.manifest_sha256) } as Retention }
+  if(v.recording_completion!==undefined){
+    const completion=object(v.recording_completion)
+    const {review,classification}=completion
+    ensure(isImportedRecording(result.input_id)&&result.drain_state==='drained'
+      &&['draining','completed','stopped'].includes(result.state)
+      &&(review==='preparing'||review==='ready'||review==='unavailable')
+      &&(classification==='pending'||classification==='exploratory'||classification==='unavailable'), 'recording completion')
+    result.recording_completion={review,classification}
+  }
+  if(v.recording_execution_profile!==undefined){
+    const execution=object(v.recording_execution_profile)
+    const {runtime_backend,requested_device,execution_provider,device,use_tf32}=execution
+    ensure(isImportedRecording(result.input_id)&&runtime_backend==='onnxruntime'&&requested_device==='cuda'
+      &&execution_provider==='CUDAExecutionProvider'&&device==='cuda:0'&&use_tf32===0, 'recording execution profile')
+    result.recording_execution_profile={runtime_backend,requested_device,execution_provider,device,use_tf32,
+      runtime_manifest_sha256:sha(execution.runtime_manifest_sha256)}
+  }
   return result
 }
 export function study(value: unknown): PrototypeStudy {
@@ -251,13 +309,56 @@ export function study(value: unknown): PrototypeStudy {
   const actor = text(n.actor), entry = origin(n.entry_origin); ensure(entry !== 'automated_walkthrough' || actor === AUTOMATED_PROTOTYPE_ACTOR, 'narrative actor')
   return { ...v, study_id: uuid(v.study_id), revision: count(v.revision), name: text(v.name), site: text(v.site), timezone: text(v.timezone), prototype_profile: { version: 1, profile: 'review_assisted_prototype', run_id: uuid(p.run_id), run_manifest_sha256: sha(p.run_manifest_sha256), expected_review_selection_sha256: p.expected_review_selection_sha256 === null ? null : sha(p.expected_review_selection_sha256) }, narrative: { version: 1, methodology: text(n.methodology), findings: text(n.findings), recommendations: text(n.recommendations), actor, entry_origin: entry }, source_selection: { camera_ids: array(s.camera_ids).map(uuid), start: utc(s.start), end: utc(s.end) }, day_comparison: { schema_version: 1, weekday_iso_days: array(d.weekday_iso_days).map(count), weekend_iso_days: array(d.weekend_iso_days).map(count), excluded_local_dates: array(d.excluded_local_dates).map(text) } } as PrototypeStudy
 }
-function evaluation(value: unknown): Evaluation {
+function evaluation(value: unknown, study: PrototypeStudy, source?: EvaluationSource): Evaluation {
   const v = object(value), s = object(v.summary), classes = object(s.class_counts)
-  ensure(v.schema_version === 1 && v.report_type === 'prototype_evaluation' && v.state === 'prototype_draft' && v.field_acceptance === false && !Object.hasOwn(v, 'speed'), 'evaluation profile')
-  const totals = Object.fromEntries([...PROTOTYPE_CLASSES, 'UNKNOWN'].map((c) => [c, count(classes[c])])) as Evaluation['summary']['class_counts']
-  const passages = count(s.passages); ensure(Object.values(totals).reduce((sum, n) => sum + n, 0) === passages, 'passage/class conservation')
+  ensure(v.schema_version === 1 && v.report_type === 'prototype_evaluation' && v.state === 'prototype_draft'
+    && v.field_acceptance === false && !Object.hasOwn(v, 'speed') && !Object.hasOwn(v, 'live_source'), 'file evaluation profile')
+  ensure(v.study_id === study.study_id && v.revision === study.revision, 'evaluation identity')
+  const profile = object(v.profile), savedProfile = study.prototype_profile
+  ensure(profile.version === savedProfile.version && profile.profile === savedProfile.profile
+    && profile.run_id === savedProfile.run_id && profile.run_manifest_sha256 === savedProfile.run_manifest_sha256
+    && profile.expected_review_selection_sha256 === savedProfile.expected_review_selection_sha256, 'evaluation study profile')
+  const reviewSelection = sha(v.review_selection_sha256)
+  ensure(savedProfile.expected_review_selection_sha256 === null
+    || reviewSelection === savedProfile.expected_review_selection_sha256, 'saved evaluation review cut')
+
+  const classKeys = [...PROTOTYPE_CLASSES, 'UNKNOWN'] as const
+  const incomingRun = object(v.run)
+  flags(incomingRun)
+  ensure(incomingRun.version === 1 && (incomingRun.state === 'completed' || incomingRun.state === 'stopped')
+    && incomingRun.drain_state === 'drained', 'file evaluation run binding')
+  sha(incomingRun.final_status_sha256)
+  const evaluatedRun: EvaluatedFileRun = {
+    ...incomingRun, version: 1, input_id: text(incomingRun.input_id), input_sha256: sha(incomingRun.input_sha256),
+    run_id: uuid(incomingRun.run_id), session_id: uuid(incomingRun.session_id), camera_id: uuid(incomingRun.camera_id),
+    run_manifest_sha256: sha(incomingRun.run_manifest_sha256),
+  }
+  const cameras = study.source_selection.camera_ids
+  ensure(evaluatedRun.run_id === savedProfile.run_id && evaluatedRun.run_manifest_sha256 === savedProfile.run_manifest_sha256
+    && cameras.length === 1 && evaluatedRun.camera_id === cameras[0], 'evaluation run and camera')
+  if (source) {
+    ensure(evaluatedRun.run_id === source.run_id && evaluatedRun.run_manifest_sha256 === source.run_manifest_sha256
+      && evaluatedRun.camera_id === source.camera_id && evaluatedRun.session_id === source.session_id
+      && evaluatedRun.input_id === source.input_id && evaluatedRun.input_sha256 === source.input_sha256, 'evaluation source identity')
+  }
+
+  let summary: EvaluationSummary
+  if (isImportedRecording(evaluatedRun.input_id)) {
+    ensure(s.coverage_state === 'unconfigured' && s.passages === null && s.turning_occurrences === null
+      && classKeys.every((label) => classes[label] === null), 'unconfigured import movements')
+    const selected_tracks = count(s.selected_tracks), reviewed_tracks = count(s.reviewed_tracks)
+    ensure(reviewed_tracks <= selected_tracks, 'import track totals')
+    summary = { coverage_state: 'unconfigured', passages: null, turning_occurrences: null,
+      class_counts: { LV: null, MV: null, HV: null, MC: null, UNKNOWN: null }, selected_tracks, reviewed_tracks }
+  } else {
+    ensure(s.coverage_state !== 'unconfigured', 'configured source movements')
+    const totals = Object.fromEntries(classKeys.map((label) => [label, count(classes[label])])) as Record<PrototypeClass | 'UNKNOWN', number>
+    const passages = count(s.passages)
+    ensure(Object.values(totals).reduce((sum, n) => sum + n, 0) === passages, 'passage/class conservation')
+    summary = { passages, turning_occurrences: count(s.turning_occurrences), class_counts: totals }
+  }
   const tables = array(v.tables).map((raw) => { const t = object(raw), name = text(t.name); ensure(!/speed|heading/i.test(name), 'prototype table profile'); const columns = array(t.columns).map(text); const rows = array(t.rows).map((row) => array(row).map((cell) => { ensure(cell === null || typeof cell === 'string' || typeof cell === 'boolean' || (typeof cell === 'number' && Number.isFinite(cell) && (!Number.isInteger(cell) || Number.isSafeInteger(cell))), 'table cell'); return cell as string | number | boolean | null })); ensure(t.preview_limit === 100 && rows.length <= 100 && rows.every((row) => row.length === columns.length), 'preview'); return { name, columns, rows, total_rows: count(t.total_rows), preview_limit: 100 as const } })
-  return { ...v, study_id: uuid(v.study_id), revision: count(v.revision), input_sha256: sha(v.input_sha256), review_selection_sha256: sha(v.review_selection_sha256), narrative_sha256: sha(v.narrative_sha256), summary: { passages, turning_occurrences: count(s.turning_occurrences), class_counts: totals }, tables, turning_diagram_svg: text(v.turning_diagram_svg), limitations: array(v.limitations).map(text), blockers: array(v.blockers).map(text) } as Evaluation
+  return { ...v, run: evaluatedRun, study_id: uuid(v.study_id), revision: count(v.revision), input_sha256: sha(v.input_sha256), review_selection_sha256: reviewSelection, narrative_sha256: sha(v.narrative_sha256), summary, tables, turning_diagram_svg: text(v.turning_diagram_svg), limitations: array(v.limitations).map(text), blockers: array(v.blockers).map(text) } as Evaluation
 }
 function manifest(value: unknown): PrototypeManifest {
   const v = object(value); ensure(v.schema_version === 2 && v.report_type === 'review_assisted_prototype' && !Object.hasOwn(v,'six_outputs') && !Object.hasOwn(v,'speed_outputs'), 'manifest profile')
@@ -275,6 +376,19 @@ const studyPath = (id: string) => `/api/studies/${encodeURIComponent(id)}`
 const runPath = (id: string) => `/api/prototype/runs/${encodeURIComponent(id)}`
 const get = <T>(path: string, decode: (v: unknown) => T, signal?: AbortSignal) => requestPrototypeJson(path, { signal, timeoutMs: 90_000 }, decode)
 const post = <T>(path: string, body: unknown, decode: (v: unknown) => T, signal?: AbortSignal) => requestPrototypeJson(path, { method: 'POST', body, signal, timeoutMs: 90_000 }, decode)
+
+function catalogInput(raw: unknown): CatalogInput {
+  const value = object(raw)
+  ensure(value.origin_kind === 'test' || value.origin_kind === 'recorded', 'input origin')
+  const input_id = text(value.input_id)
+  ensure(input_id.length > 0, 'input identity')
+  return {
+    input_id, label: text(value.label), input_sha256: sha(value.input_sha256),
+    model_id: uuid(value.model_id), model_sha256: sha(value.model_sha256),
+    origin: utc(value.origin), origin_kind: value.origin_kind, frame_limit: nullableCount(value.frame_limit),
+    ...(value.config_sha256 === undefined ? {} : { config_sha256: sha(value.config_sha256) }),
+  }
+}
 
 function processingJpeg(frame: ProcessingFrame): Uint8Array<ArrayBuffer> {
   const encoded = frame.image_jpeg_base64
@@ -336,23 +450,49 @@ async function getProcessingFrame(runId: string, signal?: AbortSignal): Promise<
 
 export const api = {
   processingFrame: getProcessingFrame,
-  catalog: (signal?: AbortSignal) => get('/api/prototype/catalog', (raw): Catalog => { const v = object(raw); ensure(v.schema_version === 1, 'catalog'); return { schema_version: 1, config_sha256: sha(v.config_sha256), timezone: text(v.timezone), inputs: array(v.inputs).map((item) => { const i = object(item); ensure(i.origin_kind === 'test' || i.origin_kind === 'recorded', 'input origin'); return { input_id: text(i.input_id), label: text(i.label), input_sha256: sha(i.input_sha256), model_id: uuid(i.model_id), model_sha256: sha(i.model_sha256), origin: utc(i.origin), origin_kind: i.origin_kind, frame_limit: nullableCount(i.frame_limit) } }) } }, signal),
+  catalog: (signal?: AbortSignal) => get('/api/prototype/catalog', (raw): Catalog => {
+    const value = object(raw)
+    ensure(value.schema_version === 1, 'catalog')
+    ensure(value.can_import === undefined || typeof value.can_import === 'boolean', 'recording import availability')
+    const inputs = array(value.inputs).map(catalogInput)
+    const onlyRecording = value.only_recording === undefined ? undefined : text(value.only_recording)
+    if (onlyRecording !== undefined) ensure(inputs.length === 1 && inputs[0]?.input_id === onlyRecording, 'single recording profile')
+    return { schema_version: 1, config_sha256: sha(value.config_sha256), timezone: text(value.timezone),
+      ...(value.can_import === undefined ? {} : { can_import: value.can_import }),
+      ...(onlyRecording === undefined ? {} : { only_recording: onlyRecording }), inputs }
+  }, signal),
+  importRecording: (recording: File, signal?: AbortSignal) =>
+    requestPrototypeJson('/api/prototype/inputs', { method: 'POST', recording, signal, timeoutMs: 32 * 60_000 },
+      (raw) => {
+        const input = catalogInput(object(raw).input)
+        ensure(isImportedRecording(input.input_id) && input.origin_kind === 'test' && input.config_sha256 !== undefined,
+          'recording import receipt')
+        return input
+      }),
   runs: (signal?: AbortSignal) => get('/api/prototype/runs', (v) => array(object(v).items).map(run), signal),
   run: (id: string, signal?: AbortSignal) => get(runPath(id), (v) => { const r = run(object(v).run); ensure(r.run_id === id, 'run identity'); return r }, signal),
   start: (request: RunRequest, signal?: AbortSignal) => post('/api/prototype/runs', request, (v) => { const r = run(object(v).run); ensure(r.input_id === request.input_id && r.config_sha256 === request.expected_config_sha256, 'accepted run'); return r }, signal),
   stop: (id: string, signal?: AbortSignal) => post(runPath(id) + '/stop', {}, (v) => { const r = run(object(v).run); ensure(r.run_id === id, 'stopped run'); return r }, signal),
-  cohort: (r: FileRun, cursor: string | null, signal?: AbortSignal) => get(runPath(r.run_id) + '/tracks?' + new URLSearchParams({ limit: '25', ...(cursor ? { cursor } : {}) }), (raw): Cohort => { const v = object(raw); ensure(v.run_id === r.run_id && v.session_id === r.session_id, 'cohort identity'); return { run_id: r.run_id, session_id: r.session_id, next_cursor: nullableText(v.next_cursor), items: array(v.items).map((item) => { const i = object(item), t = cohortTarget(i.target,r), current = i.current_review === null ? null : review(i.current_review); ensure(t.camera_id === r.camera_id && t.session_id === r.session_id && (!current || current.track_id === t.track_id), 'cohort target'); return { target: t, current_review: current, head_revision: count(i.head_revision), persisted_passages: count(i.persisted_passages), persisted_turns: count(i.persisted_turns) } }) } }, signal),
+  cohort: (r: FileRun, cursor: string | null, signal?: AbortSignal, limit = 25) => get(runPath(r.run_id) + '/tracks?' + new URLSearchParams({ limit: String(limit), ...(cursor ? { cursor } : {}) }), (raw): Cohort => { const v = object(raw); ensure(v.run_id === r.run_id && v.session_id === r.session_id, 'cohort identity'); return { run_id: r.run_id, session_id: r.session_id, next_cursor: nullableText(v.next_cursor), items: array(v.items).map((item) => { const i = object(item), t = cohortTarget(i.target,r), current = i.current_review === null ? null : review(i.current_review); ensure(t.camera_id === r.camera_id && t.session_id === r.session_id && (!current || current.track_id === t.track_id), 'cohort target'); return { target: t, current_review: current, head_revision: count(i.head_revision), persisted_passages: count(i.persisted_passages), persisted_turns: count(i.persisted_turns) } }) } }, signal),
   review: (runId: string, trackId: string, signal?: AbortSignal) => get(`/api/prototype/tracks/${encodeURIComponent(trackId)}/reviews?` + new URLSearchParams({ run_id: runId }), (v) => { const h = history(v); ensure(h.target.track_id === trackId, 'target identity'); return h }, signal),
   assign: (runId: string, trackId: string, request: OperatorReviewRequest, signal?: AbortSignal) => post(`/api/prototype/tracks/${encodeURIComponent(trackId)}/reviews?` + new URLSearchParams({ run_id: runId }), operatorReviewRequest(request), (raw) => { const v = object(raw), r = review(v.review); ensure(r.track_id === trackId && r.operation_id === request.operation_id && r.target_identity_sha256 === request.target_identity_sha256 && typeof v.reattached === 'boolean', 'saved review'); return { review: r, reattached: v.reattached as boolean, head_revision: count(v.head_revision) } }, signal),
   studies: (signal?: AbortSignal) => get('/api/studies', (v) => array(object(v).items).map(study), signal),
   study: (id: string, signal?: AbortSignal) => get(studyPath(id), (v) => { const s = study(object(v).study); ensure(s.study_id === id, 'study identity'); return s }, signal),
   create: (doc: PrototypeStudy, signal?: AbortSignal) => post('/api/studies', doc, (v) => { const s = study(object(v).study); ensure(s.study_id === doc.study_id, 'created study'); return s }, signal),
   save: (doc: PrototypeStudy, signal?: AbortSignal) => requestPrototypeJson(studyPath(doc.study_id), { method: 'PUT', body: { expected_revision: doc.revision, study: doc }, signal, timeoutMs: 90_000 }, (v) => { const s = study(object(v).study); ensure(s.study_id === doc.study_id && s.revision === doc.revision + 1, 'saved study revision'); return s }),
-  evaluate: (s: PrototypeStudy, signal?: AbortSignal) => post(studyPath(s.study_id) + '/evaluate', {}, (v) => { const e = evaluation(object(v).evaluation); ensure(e.study_id === s.study_id && e.revision === s.revision && object(e.profile).run_id === s.prototype_profile.run_id, 'evaluation identity'); ensure(s.prototype_profile.expected_review_selection_sha256 === null || e.review_selection_sha256 === s.prototype_profile.expected_review_selection_sha256, 'saved evaluation review cut'); return e }, signal),
+  evaluate: (s: PrototypeStudy, signal?: AbortSignal, source?: EvaluationSource) =>
+    post(studyPath(s.study_id) + '/evaluate', {}, (v) => evaluation(object(v).evaluation, s, source), signal),
   package: (s: PrototypeStudy, jobId: string, signal?: AbortSignal) => post(studyPath(s.study_id) + '/package-jobs', { expected_revision: s.revision, job_id: jobId }, (v) => { const j = job(object(v).job); ensure(j.study_id === s.study_id && j.job_id === jobId && j.revision === s.revision, 'package job identity'); return j }, signal),
-  job: (studyId: string, jobId: string, signal?: AbortSignal) => get(studyPath(studyId) + '/package-jobs/' + encodeURIComponent(jobId), (v) => { const j = job(object(v).job); ensure(j.study_id === studyId && j.job_id === jobId, 'job identity'); return j }, signal),
+  job: (studyId: string, jobId: string, signal?: AbortSignal, expected?: { revision: number; inputSha256?: string }) =>
+    get(studyPath(studyId) + '/package-jobs/' + encodeURIComponent(jobId), (v) => {
+      const j = job(object(v).job)
+      ensure(j.study_id === studyId && j.job_id === jobId, 'job identity')
+      if (expected) ensure(j.revision === expected.revision
+        && (expected.inputSha256 === undefined || j.input_sha256 === expected.inputSha256), 'job revision and input')
+      return j
+    }, signal),
 }
 export function packageFileUrl(m: PrototypeManifest, name: string): string {
   if (!m.files.some((f) => f.name === name)) throw new Error('File is not in the retained package inventory')
-  return studyPath(m.study_id) + '/files/' + encodeURIComponent(m.package_id) + '/' + encodeURIComponent(name)
+  return studioPath(studyPath(m.study_id)) + '/files/' + encodeURIComponent(m.package_id) + '/' + encodeURIComponent(name)
 }

@@ -325,24 +325,42 @@ def snapshot_events(document, session_factory, *, project_root=None, prototype_r
         writer.abort()
 
 
+def _imported_track_ids(camera_id, session_id, model_id, start, end):
+    """Storage already excludes tentative motion tracks from the persisted population."""
+    from sqlalchemy import func
+    from traffic_api.models import VehicleTrack
+    v = VehicleTrack.__table__.c
+    return select(v.id.label('track_id')).where(
+        v.camera_id == camera_id, v.session_id == session_id, v.model_version_id == model_id,
+        v.source_track_id > 0, v.started_at < end,
+        func.coalesce(v.last_seen_at, v.started_at) >= start)
+
+
 def _prototype_snapshot_events(document,session_factory,project_root,prototype_run):
-    """One immutable review cut over real passage/turn occurrences; no speed query."""
-    from sqlalchemy import case, literal, union, func, cast, Text, and_
+    """Freeze occurrence-based reviews, or confirmed tracks for an unconfigured import."""
+    from sqlalchemy import case, literal, union, func, cast, Text, and_, false
     from traffic_api.models import OperatorReview, VehicleTrack
     from study_tools.contracts import validate_study
     from study_tools.spool import SpoolWriter, Summaries, BASE_RAW_COLUMNS, normalized, SnapshotIntegrityError
     from study_tools.prototype_reports import (validate_run_binding, OPERATOR_REVIEW_COLUMNS,
-        REVIEW_SELECTION_COLUMNS, review_selection_sha256, live_source_provenance)
+        REVIEW_SELECTION_COLUMNS, is_unconfigured_import, live_source_provenance)
     document=validate_study(document)
     if project_root is None or session_factory is None:
         raise SnapshotIntegrityError('Prototype requires a private PostgreSQL snapshot root')
     run=validate_run_binding(prototype_run,document['prototype_profile'],document['source_selection'])
     selection=document['source_selection'];start,end=aware(selection['start']),aware(selection['end'])
     camera_id,sid=UUID(run['camera_id']),UUID(run['session_id'])
+    imported=is_unconfigured_import(run)
     p,t,r,v=(model.__table__.c for model in (PassageEvent,TurningEvent,OperatorReview,VehicleTrack))
     pscope=(p.camera_id==camera_id,p.session_id==sid,p.crossed_at>=start,p.crossed_at<end)
     tscope=(t.camera_id==camera_id,t.session_id==sid,t.entered_at>=start,t.entered_at<end)
-    tracks=union(select(p.track_id).where(*pscope),select(t.track_id).where(*tscope)).subquery()
+    line_scope=(CountingLine.camera_id==camera_id,)
+    configuration_scope=(TurningConfiguration.camera_id==camera_id,)
+    geometry_scope=(false(),) if imported else ()
+    if imported:
+        tracks=_imported_track_ids(camera_id,sid,UUID(run['model_id']),start,end).subquery()
+    else:
+        tracks=union(select(p.track_id).where(*pscope),select(t.track_id).where(*tscope)).subquery()
     heads=select(r.track_id,func.max(r.review_revision).label('revision')).where(r.track_id.in_(select(tracks.c.track_id))).group_by(r.track_id).subquery()
     latest=select(*(r[key] for key in OPERATOR_REVIEW_COLUMNS)).select_from(OperatorReview.__table__.join(heads,
         and_(r.track_id==heads.c.track_id,r.review_revision==heads.c.revision))).subquery()
@@ -380,11 +398,11 @@ def _prototype_snapshot_events(document,session_factory,project_root,prototype_r
                 metadata(db,'sites',Site,['id','name','timezone_name'],[Site.id==cameras[0]['site_id']],['id'])
                 metadata(db,'sessions',AnalysisSession,['id','camera_id','model_version_id','started_at','ended_at'],[AnalysisSession.id==sid],['id'])
                 metadata(db,'models',ModelVersion,['id','version','weights_sha256','settings'],[ModelVersion.id==UUID(run['model_id'])],['id'])
-                metadata(db,'counting_lines',CountingLine,['id','version','config_sha256','config'],[CountingLine.camera_id==camera_id],['id'])
-                config_size=db.scalar(select(func.max(func.octet_length(cast(TurningConfiguration.config,Text)))).where(TurningConfiguration.camera_id==camera_id))
+                metadata(db,'counting_lines',CountingLine,['id','version','config_sha256','config'],line_scope+geometry_scope,['id'])
+                config_size=db.scalar(select(func.max(func.octet_length(cast(TurningConfiguration.config,Text)))).where(*configuration_scope,*geometry_scope))
                 if config_size is not None and config_size>65536:raise ValueError('Prototype turning config exceeds64KiB')
                 configs=list(stream(db,select(TurningConfiguration.id,TurningConfiguration.version,TurningConfiguration.config_sha256,TurningConfiguration.config)
-                    .where(TurningConfiguration.camera_id==camera_id).order_by(TurningConfiguration.id).limit(101)))
+                    .where(*configuration_scope,*geometry_scope).order_by(TurningConfiguration.id).limit(101)))
                 if len(configs)>100:raise ValueError('Prototype exceeds100configuration-days')
                 writer.write('turning_configurations',['id','version','config_sha256','config'],configs,['id'])
                 def reviews():
@@ -406,14 +424,14 @@ def _prototype_snapshot_events(document,session_factory,project_root,prototype_r
                 pquery=select(p.id,p.crossed_at.label('occurred_at'),p.session_id,p.camera_id,p.track_id,p.line_id,p.source_track_id,
                     p.direction,CountingLine.version.label('line_version'),CountingLine.config_sha256.label('line_config_sha256'),
                     p.observed_label,literal(None).label('route'),klass,literal(None).label('reference_id'),p.context_sha256)\
-                    .select_from(PassageEvent.__table__.join(CountingLine.__table__,p.line_id==CountingLine.id).outerjoin(latest,p.track_id==latest.c.track_id)).where(*pscope).order_by(p.id)
+                    .select_from(PassageEvent.__table__.join(CountingLine.__table__,p.line_id==CountingLine.id).outerjoin(latest,p.track_id==latest.c.track_id)).where(*pscope,*geometry_scope).order_by(p.id)
                 def passages():
                     for raw in stream(db,pquery):
                         row=normalized(raw);summary.event(row);yield row
                 writer.write('events',BASE_RAW_COLUMNS['events'],passages(),['id'])
                 tquery=select(t.id,t.entered_at.label('occurred_at'),t.exited_at,t.session_id,t.camera_id,t.track_id,t.configuration_id,t.source_track_id,
                     (t.from_approach+':'+t.turn+':'+t.to_approach).label('route'),t.from_approach,t.to_approach,t.turn,t.observed_label,klass,
-                    literal(None).label('reference_id'),t.config_sha256).select_from(TurningEvent.__table__.outerjoin(latest,t.track_id==latest.c.track_id)).where(*tscope).order_by(t.id)
+                    literal(None).label('reference_id'),t.config_sha256).select_from(TurningEvent.__table__.outerjoin(latest,t.track_id==latest.c.track_id)).where(*tscope,*geometry_scope).order_by(t.id)
                 def turns():
                     for raw in stream(db,tquery):
                         row=normalized(raw);summary.turn(row);yield row
@@ -425,11 +443,11 @@ def _prototype_snapshot_events(document,session_factory,project_root,prototype_r
                     .where(c.track_id.in_(select(tracks.c.track_id))).order_by(a.event_id)
                 writer.write('assessments',BASE_RAW_COLUMNS['assessments'],stream(db,assessment_query),['id'])
                 metadata(db,'passage_coverage_buckets',PassageCoverageBucket,['session_id','line_id','bucket_start','frame_count','first_frame_at','last_frame_at'],
-                    [PassageCoverageBucket.session_id==sid,PassageCoverageBucket.bucket_start>=start,PassageCoverageBucket.bucket_start<end],['session_id','line_id','bucket_start'])
+                    (PassageCoverageBucket.session_id==sid,PassageCoverageBucket.bucket_start>=start,PassageCoverageBucket.bucket_start<end)+geometry_scope,['session_id','line_id','bucket_start'])
                 tc=TurningCoverageBucket.__table__.c
                 def coverage():
                     for raw in stream(db,select(tc.session_id,tc.configuration_id,tc.bucket_start,tc.analysed_frames)
-                        .where(tc.camera_id==camera_id,tc.session_id==sid,tc.bucket_start>=start,tc.bucket_start<end).order_by(tc.session_id,tc.configuration_id,tc.bucket_start)):
+                        .where(tc.camera_id==camera_id,tc.session_id==sid,tc.bucket_start>=start,tc.bucket_start<end,*geometry_scope).order_by(tc.session_id,tc.configuration_id,tc.bucket_start)):
                         row=normalized(raw);summary.coverage(row,start,end);yield row
                 writer.write('turning_coverage_buckets',['session_id','configuration_id','bucket_start','analysed_frames'],coverage(),['session_id','configuration_id','bucket_start'])
                 config_days=[]
@@ -459,6 +477,9 @@ def _prototype_snapshot_events(document,session_factory,project_root,prototype_r
                     'coverage_acceptance':'not_established_by_frame_buckets','blockers':['field_observation_completeness_not_independently_accepted']}
                 if run['version']==2:
                     provenance['live_source']=live_source_provenance(run)
+                if imported:
+                    provenance['movement_geometry']='unconfigured'
+                    provenance['review_selection_grain']='confirmed_imported_recording_tracks'
                 summary.close();summary=None;(writer.path/'aggregation.sqlite').unlink()
                 return writer.publish(provenance,peaks)
             finally:db.rollback()

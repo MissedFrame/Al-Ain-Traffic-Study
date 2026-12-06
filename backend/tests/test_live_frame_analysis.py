@@ -16,6 +16,7 @@ from queue import Queue
 from threading import Event
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from uuid import UUID
 
 from traffic_api import live_frame_protocol as protocol
@@ -334,6 +335,80 @@ class LiveFrameKernelTests(unittest.TestCase):
                 self.assertTrue(all(0<=timeout<=5 for timeout in waits));self.assertLessEqual(sum(waits),5)
                 self.assertTrue(f.worker.stdin.closed)
                 self.assertEqual(len([c for c in f.executor.calls if c[0]=='spawn']),1)
+
+    def test_close_accepts_windows_flush_error_when_pipe_confirms_closed(self):
+        f = fixture(self)
+        f.kernel.start(identity())
+        stdin = f.worker.stdin
+        close_stdin = stdin.close
+
+        def close_and_raise():
+            close_stdin()
+            raise OSError(22, 'Synthetic flush error after stream closure')
+
+        with patch.object(stdin, 'close', side_effect=close_and_raise) as close:
+            receipt = f.kernel.close('test_stop')
+            self.assertTrue(stdin.closed)
+            self.assertEqual(receipt, {'completed': True, 'returncode': 0, 'error_code': None})
+            self.assertEqual(f.kernel.close('retry'), receipt)
+            close.assert_called_once()
+
+    def test_close_remains_incomplete_and_retries_if_pipe_closure_is_unverified(self):
+        for first_error in (None, OSError('Synthetic error with pipe still open')):
+            with self.subTest(first_error=first_error):
+                f = fixture(self)
+                f.kernel.start(identity())
+                stdin = f.worker.stdin
+                close_stdin = stdin.close
+
+                def first_close():
+                    if first_error is not None:
+                        raise first_error
+                    stdin.closed = None
+
+                with patch.object(stdin, 'close', side_effect=first_close) as close:
+                    receipt = f.kernel.close('test_stop')
+                    self.assertFalse(receipt['completed'])
+                    self.assertEqual(receipt['error_code'], 'live_cleanup_incomplete')
+                    close.assert_called_once()
+                with patch.object(stdin, 'close', side_effect=close_stdin) as retry:
+                    self.assertTrue(f.kernel.close('retry')['completed'])
+                    self.assertTrue(stdin.closed)
+                    retry.assert_called_once()
+
+    def test_close_requires_executor_wait_in_addition_to_child_poll(self):
+        f = fixture(self)
+        f.kernel.start(identity())
+        with patch.object(f.executor, 'wait', return_value=None):
+            receipt = f.kernel.close('test_stop')
+            self.assertEqual(f.worker.poll(), 0)
+            self.assertFalse(f.worker.stdin.closed)
+            self.assertFalse(receipt['completed'])
+            self.assertIsNone(receipt['returncode'])
+        self.assertTrue(f.kernel.close('retry')['completed'])
+        self.assertTrue(f.worker.stdin.closed)
+
+    def test_close_during_identity_validation_prevents_late_child_launch(self):
+        f = fixture(self)
+        validating = Event()
+        allow_validation = Event()
+
+        def blocked_validation(value):
+            validating.set()
+            if not allow_validation.wait(2):
+                raise TimeoutError('Test did not release identity validation')
+            return protocol.validate_identity(value)
+
+        with patch('traffic_api.live_frame_kernel.validate_identity', side_effect=blocked_validation):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                starting = pool.submit(f.kernel.start, identity())
+                try:
+                    self.assertTrue(validating.wait(2))
+                    self.assertTrue(f.kernel.close('test_stop')['completed'])
+                finally:
+                    allow_validation.set()
+                self.assert_code('live_kernel_closed', lambda: starting.result(timeout=2))
+        self.assertFalse(f.executor.spawned.is_set())
 
     def test_wrong_readiness_eof_partial_line_and_exchange_timeout_fail_without_a_frame(self):
         for kind in ('model','protocol','eof','partial','timeout'):

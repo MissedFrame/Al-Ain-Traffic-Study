@@ -1,5 +1,56 @@
 # Live classification integration tools
 
+## Local recording pilot
+
+An enabled local Studio profile runs the exploratory TinyCLIP pilot as part of
+**Process recording**. After the detector finishes and the track journal drains,
+Studio prepares Review playback from the saved trajectory. It then applies the
+pilot to the same verified whole-recording track cohort and retained video.
+Studio can open Review while the pilot is still scoring. Results and their
+exports use the finished classification receipt.
+
+The pilot supports recordings up to 30 minutes and 2,000 observed motor-vehicle
+tracks, with evidence limits of 5 GB of retained video and 250,000 observed
+frames. The adaptive crop policy allows up to 48,000 eligible crops and one
+billion native crop pixels. The legacy subtype policy allows up to 400 million
+crop pixels. Ineligible recordings retain Review and detector results and show
+classification as unavailable.
+
+Provision the adaptive profile with `--adaptive-recording --recording-pilot <directory>`
+in [the Studio assembler](../scripts/assemble-studio-imports.py). Add
+`--cuda-recording` to select the pinned NVIDIA detection environment. The pilot
+scorer uses TinyCLIP on CPU in either recording profile. See the
+[release notes](releases/Version-1.0.1.md) for the verified end-to-end workflow.
+
+Each motor-vehicle track receives a pilot outcome of LV, MV, HV, MC or UNKNOWN.
+A missing, incomplete or invalid receipt leaves the pilot unavailable. The
+dashboard checks the full recording range, track identities and snapshot hash
+before showing a result. **Export these results** in Results carries that
+selection into Reports. The PDF, Excel workbook and summary CSV include the
+same Results hash and exploratory pilot totals. Operator decisions remain
+separate. If the saved selection changes, review the refreshed preview before
+generating another export.
+
+The pilot uses uncalibrated scores from vehicle crops. Enabling an operational
+classifier requires its own compatible bundle and representative validation.
+
+For local crop comparisons, `study_classification.visual_pilot --policy`
+supports additional exploratory policies. `tinyclip_study_class_consensus_v2`
+accepts three distinct views that agree on the study class, even if their
+winning subtypes differ. `tinyclip_study_class_margin_v3` also measures each
+view's margin against its highest-scoring competing study class or
+out-of-scope prompt. Both keep the same three-view requirement, maximum-prompt
+score floor and out-of-scope winner veto. `tinyclip_balanced_study_scores_v4`
+keeps any existing subtype-policy assignment. For other tracks it averages
+the prompt scores within each study class and the out-of-scope group. It then
+normalizes those group means and requires agreement across three valid views,
+with the score and margin guard applied to the grouped scores. An out-of-scope
+prompt winner still vetoes a view. Use a separate output file for each
+comparison. Older Studio profiles use `tinyclip_visual_subtype_v1`. The adaptive
+profile saves `quality_and_temporal_vehicle_crops_v1` with its own evidence receipt.
+
+## Classifier foundation
+
 This guide preserves the phase-4 foundation and its original in-memory seam
 details. Phase-5 durable assessment storage has since been implemented; use
 [DURABLE_ASSESSMENT_STORAGE.md](DURABLE_ASSESSMENT_STORAGE.md) for that current

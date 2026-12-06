@@ -6,16 +6,14 @@ from collections import OrderedDict
 from pathlib import Path
 
 from dataset_tools.validation import file_sha256
-from .bundle import load_bundle
+from .bundle import OFFLINE_TRACKER_CONFIG, TRACKER_CONFIG, load_bundle, tracker_config_sha256
 from .contracts import JobToken, ELIGIBLE_LABELS, canonical_uuid
-
-TRACKER_CONFIG={'algorithm':'motion_v1','max_lost_seconds':1.5,'min_hits':3,'input_size':640,'detection_profile':'standard'}
 
 
 class StudyPipeline:
     def __init__(self, *, enabled=False, manifest=None, camera_id=None, session_id=None,
                  detector_path=None, offline=False, allow_unapproved_shadow=False,
-                 adapter_factory=None):
+                 tracker_algorithm='motion_v1', adapter_factory=None):
         self.scheduler=None;self.bundle=None;self.crop_config=None
         self.camera_id=camera_id;self.session_id=session_id
         self._samples=OrderedDict()
@@ -26,12 +24,15 @@ class StudyPipeline:
             canonical_uuid(camera_id);canonical_uuid(session_id)
             if allow_unapproved_shadow and not offline:
                 raise ValueError('Unapproved models may run only in explicit offline shadow tests')
+            offline_motion_v2 = offline and tracker_algorithm == OFFLINE_TRACKER_CONFIG['algorithm']
+            tracker_config = OFFLINE_TRACKER_CONFIG if offline_motion_v2 else TRACKER_CONFIG
+            if tracker_algorithm != tracker_config['algorithm']:
+                raise ValueError('Unsupported tracker for this study pipeline')
             if manifest is None or detector_path is None:
                 raise ValueError('A complete local classification bundle is required')
-            import hashlib,json
             self.bundle=load_bundle(Path(manifest),expected_detector_sha256=file_sha256(Path(detector_path)),
-                expected_tracker_sha256=hashlib.sha256((json.dumps(TRACKER_CONFIG,sort_keys=True,separators=(',',':'))+'\n').encode()).hexdigest(),
-                allow_shadow=allow_unapproved_shadow)
+                expected_tracker_sha256=tracker_config_sha256(tracker_config),
+                allow_shadow=allow_unapproved_shadow, allow_offline_motion_v2=offline_motion_v2)
             from .runtime import CpuClassifier
             from .crops import CropConfig
             from .aggregation import AggregationPolicy,TrackAggregator

@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
-import type { CSSProperties, ReactNode } from 'react'
-import { api, AUTOMATED_PROTOTYPE_ACTOR, fetchReviewImage, isObject, isUuid, operatorReviewRequest, packageFileUrl, PROTOTYPE_CLASSES, PrototypeApiError, sameReviewTarget, study as decodeStudy } from './prototypeApi'
-import type { Catalog, Cohort, CohortTarget, EntryOrigin, Evaluation, FileRun, Narrative, OperatorReviewRequest, PackageJob, ProcessingSnapshot, PrototypeClass, PrototypeStudy, ReviewHistory, RunRequest, TablePreview } from './prototypeApi'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { ComponentType, CSSProperties, ReactNode } from 'react'
+import type { DashboardOperationsProps, OperationsSection } from './App'
+import { api, AUTOMATED_PROTOTYPE_ACTOR, fetchReviewImage, isImportedRecording, isObject, isUuid, operatorReviewRequest, packageFileUrl, PrototypeApiError, sameReviewTarget, study as decodeStudy } from './prototypeApi'
+import type { Catalog, Cohort, CohortTarget, EntryOrigin, Evaluation, FileRun, Narrative, OperatorReviewRequest, PackageJob, ProcessingSnapshot, PrototypeStudy, ReviewHistory, RunRequest, TablePreview } from './prototypeApi'
 import { newStudy } from './studyApi'
 import { BrowserCameraPreview } from './BrowserCameraPreview'
 import { ReviewStudio } from './ReviewStudio'
@@ -13,6 +14,10 @@ import type { ClosedLiveRunBinding, LiveCohort, LiveCohortTarget, LiveEvaluation
 import { createLiveCaptureOwner } from './liveCaptureOwner'
 import type { CaptureSnapshot, LiveCaptureOwner } from './liveCaptureOwner'
 import { LiveGeometryEditor, emptyLiveGeometry } from './LiveGeometryEditor'
+import { RecordingReportPanel, RecordingResultsPanel } from './RecordingReportPanel'
+import type { RecordingExportPin } from './RecordingReportPanel'
+import { RecordingTrajectoryPlayer, SavedRecordingMeasurements } from './RecordingTrajectoryPlayer'
+import type { RecordingTrackJump } from './RecordingTrajectoryPlayer'
 
 const grid: CSSProperties = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,240px),1fr))', gap: 16 }
 const field: CSSProperties = { display: 'grid', gap: 6, minWidth: 0, marginBottom: 12, fontSize: '.9rem' }
@@ -21,22 +26,47 @@ const wrap: CSSProperties = { overflowX: 'auto', maxWidth: '100%', marginTop: 16
 const cell: CSSProperties = { padding: '9px 12px', borderBottom: '1px solid #e1e9eb', textAlign: 'left', verticalAlign: 'top', overflowWrap: 'anywhere' }
 const word: CSSProperties = { overflowWrap: 'anywhere' }
 const blankNarrative: Narrative = { version: 1, methodology: '', findings: '', recommendations: '', actor: '', entry_origin: 'operator_entry' }
+const blankReviewDraft: ReviewDraft = { study_class: null, decision_made: false, actor: '', entry_origin: 'operator_entry', reason: '' }
 const activeStates = new Set(['preparing','running','stopping','draining'])
-type JobRef = { studyId: string; jobId: string; revision: number }
+type JobRef = { studyId: string; jobId: string; revision: number; inputSha256?: string }
+type EvaluationFailure = { studyId:string; revision:number; sourceKey:string; detail:string }
 type StudyEditor = { name:string; site:string; timezone:string; start:string; end:string; weekdays:string; weekends:string; excludedDates:string; narrative:Narrative }
 type ReviewIntent = { kind: 'review'; runId: string; trackId: string; request: OperatorReviewRequest; draft: ReviewDraft; advance: boolean; ack?: ReviewAck }
 type PendingWrite = { kind: 'run'; request: RunRequest } | ReviewIntent | { kind: 'study'; document: PrototypeStudy; create: boolean } | { kind: 'package'; study: PrototypeStudy; jobId: string }
 type SavedRun = FileRun | ClosedLiveRunBinding
 type SelectedSource = {kind:'recorded';run:FileRun} | {kind:'live_segment';binding:ClosedLiveRunBinding}
-type ReviewQueue = {run_id:string;session_id:string;items:(Cohort['items'][number]|LiveCohort['items'][number])[];next_cursor:string|null}
+type ReviewQueue = {sourceKey:string;run_id:string;session_id:string;items:(Cohort['items'][number]|LiveCohort['items'][number])[];next_cursor:string|null}
 type EvidenceTarget = CohortTarget | LiveCohortTarget
+function detectorSuggestsNonVehicle(label:string|null):boolean {
+  return ['person','pedestrian','bicycle'].includes(label?.trim().toLowerCase()??'')
+}
+function vehicleCandidate(item:ReviewQueue['items'][number]):boolean {
+  return item.current_review===null&&!detectorSuggestsNonVehicle(item.target.observed_label)
+}
+type QueueFailure = {cursor:string|null;detail:string}
+type HistoryFailure = {trackId:string;target?:EvidenceTarget;detail:string}
 type GeometryDraft = Pick<GeometryRequest,'counting_config'|'turning_config'>
 const stoppedCapture:CaptureSnapshot={phase:'stopped',run:null,result:null,pending:null,skippedSamples:0,error:null}
 function isLiveRun(value:SavedRun):value is ClosedLiveRunBinding{return 'version' in value&&value.version===2}
 function closedSource(value:SavedRun|null):value is SavedRun{return value!==null&&(value.state==='completed'||value.state==='stopped')&&value.drain_state==='drained'}
+function reviewReady(value:SavedRun|null):value is SavedRun{
+  return value!==null&&value.drain_state==='drained'&&(value.state==='completed'||value.state==='stopped'
+    ||(value.state==='draining'&&!isLiveRun(value)&&value.recording_completion?.review==='ready'))
+}
+function reviewKey(value:SavedRun){return [value.run_id,value.session_id,value.run_manifest_sha256].join('/')}
 function readQueue(selected:SavedRun,cursor:string|null,signal:AbortSignal):Promise<Cohort|LiveCohort>{return isLiveRun(selected)?liveApi.cohort(selected,cursor,signal):api.cohort(selected,cursor,signal)}
 function readSummary(selected:SavedRun,signal:AbortSignal):Promise<ReviewSummary>{return isLiveRun(selected)?liveApi.reviewSummary(selected,signal):reviewSummary(selected.run_id,signal)}
-function evaluateStudy(selected:SavedRun,document:PrototypeStudy,signal:AbortSignal):Promise<Evaluation|LiveEvaluation>{return isLiveRun(selected)?liveApi.evaluateLiveStudy(document,signal):api.evaluate(document,signal)}
+function evaluateStudy(selected:SavedRun,document:PrototypeStudy,signal:AbortSignal):Promise<Evaluation|LiveEvaluation>{return isLiveRun(selected)?liveApi.evaluateLiveStudy(document,signal):api.evaluate(document,signal,selected)}
+function studyMatchesRun(document:PrototypeStudy,selected:SavedRun){
+  return document.prototype_profile.run_id===selected.run_id&&document.prototype_profile.run_manifest_sha256===selected.run_manifest_sha256&&
+    document.source_selection.camera_ids.length===1&&document.source_selection.camera_ids[0]===selected.camera_id
+}
+function evaluationMatches(value:Evaluation|LiveEvaluation,document:PrototypeStudy,selected:SavedRun){
+  const cut=document.prototype_profile.expected_review_selection_sha256
+  return studyMatchesRun(document,selected)&&value.study_id===document.study_id&&value.revision===document.revision&&
+    value.run.run_id===selected.run_id&&value.run.session_id===selected.session_id&&value.run.camera_id===selected.camera_id&&
+    value.run.run_manifest_sha256===selected.run_manifest_sha256&&(!cut||value.review_selection_sha256===cut)
+}
 function currentLiveFrameKey(ack:LiveFrameAck|null,currentRun:LiveRunView|null):string|null{
   const segment=currentRun?.segment,identity=ack?.result.identity
   if(!ack||!currentRun||!segment||!identity||!ack.ingress.accepted||identity.run_id!==currentRun.run_id||identity.source_epoch!==currentRun.source_epoch||identity.segment_run_id!==segment.segment_run_id||identity.session_id!==segment.session_id||identity.camera_id!==segment.camera_id||identity.segment_revision!==segment.geometry_revision||identity.geometry_sha256!==segment.geometry_sha256)return null
@@ -63,9 +93,7 @@ function readPending(): PendingWrite | null {
     const p = readStored('pending'); if (!isObject(p)) return null
     if (p.kind === 'review' && isUuid(p.runId) && isUuid(p.trackId)) {
       const request=operatorReviewRequest(p.request)
-      const d=p.draft
-      const draft:ReviewDraft=isObject(d)&&(d.study_class===null||PROTOTYPE_CLASSES.includes(d.study_class as PrototypeClass))&&typeof d.actor==='string'&&typeof d.reason==='string'&&['operator_entry','automated_walkthrough','synthetic_fixture'].includes(String(d.entry_origin))
-        ?d as ReviewDraft:{study_class:request.study_class,actor:request.actor,entry_origin:request.entry_origin,reason:request.reason}
+      const draft:ReviewDraft={study_class:request.study_class,decision_made:true,actor:request.actor,entry_origin:request.entry_origin,reason:request.reason}
       // A stored ACK is not trusted here. The adapter revalidates it against the
       // exact request and a fresh server head; presence forbids another POST.
       return {kind:'review',runId:p.runId,trackId:p.trackId,request,draft,advance:p.advance===true,...(Object.hasOwn(p,'ack')?{ack:p.ack as ReviewAck}:{})}
@@ -76,23 +104,43 @@ function readPending(): PendingWrite | null {
   } catch { /* Invalid local records never become requests. */ }
   return null
 }
-function readJobs(): JobRef[] { const v = readStored('jobs'); return Array.isArray(v) ? v.filter((x): x is JobRef => isObject(x) && isUuid(x.studyId) && isUuid(x.jobId) && typeof x.revision === 'number' && Number.isSafeInteger(x.revision) && x.revision > 0) : [] }
+function readJobs(): JobRef[] { const v = readStored('jobs'); return Array.isArray(v) ? v.filter((x): x is JobRef => isObject(x) && isUuid(x.studyId) && isUuid(x.jobId) && typeof x.revision === 'number' && Number.isSafeInteger(x.revision) && x.revision > 0 && (x.inputSha256===undefined||typeof x.inputSha256==='string'&&/^[0-9a-f]{64}$/.test(x.inputSha256))) : [] }
+function jobReference(value:PackageJob):JobRef{return {studyId:value.study_id,jobId:value.job_id,revision:value.revision,inputSha256:value.input_sha256}}
+function jobKey(value:JobRef){return [value.studyId,value.revision,value.jobId].join('/')}
 function message(e: unknown) { return e instanceof Error ? e.message : 'The operation did not complete.' }
 function terminal(r: FileRun | null): r is FileRun { return r !== null && (r.state === 'completed' || r.state === 'stopped') && r.drain_state === 'drained' }
-function initialReviewDraft():ReviewDraft { const p=readPending();return p?.kind==='review'?p.draft:{study_class:null,actor:'',entry_origin:'operator_entry',reason:''} }
+function initialReviewDraft():ReviewDraft { const p=readPending();return p?.kind==='review'?p.draft:blankReviewDraft }
 function days(value: string): number[] { const a = value.split(',').map((s) => s.trim()).filter(Boolean).map(Number).sort((x,y) => x-y); if (!a.length || new Set(a).size !== a.length || a.some((n) => !Number.isInteger(n) || n < 1 || n > 7)) throw new Error('Enter unique ISO day numbers 1–7 separated by commas.'); return a }
 function StudioSection({id,title,children}:{id:string;title:string;children:ReactNode}) { return <section className="review-studio__section" aria-labelledby={id}><div className="review-studio__section-heading"><h2 id={id}>{title}</h2></div>{children}</section> }
 
-export default function PrototypeApp() {
+type DashboardProps = {
+  VisitorInvitations?: ComponentType<{ visible: boolean; onOpenRegistry?: () => void }>
+  Operations?: ComponentType<DashboardOperationsProps>
+}
+
+export default function PrototypeApp({ VisitorInvitations, Operations }: DashboardProps = {}) {
+  const surveyOnly = Operations !== undefined
   const [cameraPreviewOpen,setCameraPreviewOpen] = useState(false)
   const [catalog,setCatalog] = useState<Catalog|null>(null), [runs,setRuns] = useState<FileRun[]>([]), [inputId,setInputId] = useState('')
+  const latestRuns=useRef(runs)
+  latestRuns.current=runs
+  const [recordingFile,setRecordingFile] = useState<File|null>(null)
+  const [importNeedsRefresh,setImportNeedsRefresh] = useState(false)
+  const recordingInput=useRef<HTMLInputElement|null>(null)
   const activeFileOwner=runs.find((item)=>activeStates.has(item.state))??null
   const [runId,setRunId] = useState(() => { const p=readPending(), s=readStored('run'); return p?.kind==='review'?p.runId:p?.kind==='study'?p.document.prototype_profile.run_id:p?.kind==='package'?p.study.prototype_profile.run_id:isUuid(s)?s:'' })
-  const [run,setRun] = useState<FileRun|null>(null), [cohort,setCohort] = useState<ReviewQueue|null>(null), [review,setReview] = useState<ReviewHistory|null>(null)
+  const [run,setRun] = useState<FileRun|null>(null), [loadedCohort,setCohort] = useState<ReviewQueue|null>(null), [review,setReview] = useState<ReviewHistory|null>(null)
   const [selectedKind,setSelectedKind]=useState<'recorded'|'live_segment'>(()=>readStored('sourceKind')==='live_segment'?'live_segment':'recorded')
+  const selectedRecordingId=useRef('')
+  selectedRecordingId.current=selectedKind==='recorded'?runId:''
   const [closedLive,setClosedLive]=useState<ClosedLiveRunBinding|null>(null),[closedSegments,setClosedSegments]=useState<ClosedLiveRunBinding[]>([]),[closedCursor,setClosedCursor]=useState<string|null>(null)
   const selectedSource:SelectedSource|null=selectedKind==='live_segment'?(closedLive?{kind:'live_segment',binding:closedLive}:null):(run?{kind:'recorded',run}:null)
   const selectedRun:SavedRun|null=selectedSource?.kind==='live_segment'?selectedSource.binding:selectedSource?.run??null
+  const sourceKey=reviewReady(selectedRun)?reviewKey(selectedRun):null
+  const cohort=loadedCohort?.sourceKey===sourceKey?loadedCohort:null
+  const reviewSource=useRef(sourceKey)
+  reviewSource.current=sourceKey
+  const importedRecording=selectedKind==='recorded'&&isImportedRecording(run?.input_id)
   const [evidenceTarget,setEvidenceTarget] = useState<EvidenceTarget|null>(null)
   const sourceVideo=useRef<HTMLVideoElement|null>(null),captureOwner=useRef<LiveCaptureOwner|null>(null),captureGeneration=useRef(0)
   const [capture,setCapture]=useState<CaptureSnapshot>(stoppedCapture),[sourceSize,setSourceSize]=useState({width:0,height:0})
@@ -100,21 +148,52 @@ export default function PrototypeApp() {
   const [geometryFront,setGeometryFront]=useState<LiveFrameAck|null>(null)
   const geometryIntent=useRef<GeometryRequest|null>(null),geometryBaseline=useRef<GeometryDraft|null>(null),geometryEpoch=useRef<string|null>(null)
   const geometryPrevious=useRef<{owner:string;segment:string;session:string;camera:string}|null>(null)
-  const [reviewClass,setReviewClass] = useState<PrototypeClass|null>(()=>initialReviewDraft().study_class), [actor,setActor] = useState(()=>initialReviewDraft().actor), [origin,setOrigin] = useState<EntryOrigin>(()=>initialReviewDraft().entry_origin), [reason,setReason] = useState(()=>initialReviewDraft().reason)
+  const [reviewDraft,setReviewDraft]=useState<ReviewDraft>(initialReviewDraft)
   const [reviewBaseline,setReviewBaseline]=useState<ReviewDraft|null>(null),[reviewMessage,setReviewMessage]=useState<string|null>(null)
   const [supersededHead,setSupersededHead]=useState<ReviewHistory|null>(null),[summary,setSummary]=useState<ReviewSummary|null>(null)
-  const [summaryError,setSummaryError]=useState<string|null>(null),[queueError,setQueueError]=useState<string|null>(null),[queueLoading,setQueueLoading]=useState(false),[queueComplete,setQueueComplete]=useState(false)
+  const [summaryError,setSummaryError]=useState<string|null>(null),[summaryLoading,setSummaryLoading]=useState(false)
+  const [queueError,setQueueError]=useState<QueueFailure|null>(null),[queueLoading,setQueueLoading]=useState(false),[queueComplete,setQueueComplete]=useState(false)
+  const [historyError,setHistoryError]=useState<HistoryFailure|null>(null),[historyLoading,setHistoryLoading]=useState(false)
+  const reviewReads=useRef<{queue?:AbortController;summary?:AbortController;history?:AbortController}>({})
   const [mediaMode,setMediaMode]=useState<'evidence'|'recording'>('evidence')
+  const allowInitialTrackJump=useRef(false)
+  const initialTrackJump=useRef<AbortController|null>(null)
+  const [trackJump,setTrackJump]=useState<(RecordingTrackJump&{runId:string})|null>(null)
+  const currentTrackJump=useRef(trackJump)
+  currentTrackJump.current=trackJump
+  const [inspectedTrack,setInspectedTrack]=useState<string|null>(null)
+  const evidenceGeneration=useRef(0)
+  const evidenceScope=review&&sourceKey&&review.target.session_id===selectedRun?.session_id
+    ?[sourceKey,review.target.track_id,review.target.target_identity_sha256,review.head_revision,evidenceGeneration.current].join('/')
+    :null
+  const currentEvidenceScope=useRef(evidenceScope)
+  currentEvidenceScope.current=evidenceScope
+  const evidenceRequired=importedRecording&&(!evidenceScope||inspectedTrack!==evidenceScope)
   const [activeView,setActiveView]=useState<StudioView>('review')
+  const [reviewCatalogRefresh,setReviewCatalogRefresh]=useState(0)
+  const [reviewCatalogStatus,setReviewCatalogStatus]=useState<'loading'|'failed'|null>(null)
+  const [recordingExportPin, setRecordingExportPin] = useState<RecordingExportPin | null>(null)
+  const [operationsActive,setOperationsActive]=useState(false)
+  const evidenceViewVisible=activeView==='review'&&!operationsActive
+  const currentEvidenceViewVisible=useRef(evidenceViewVisible)
+  currentEvidenceViewVisible.current=evidenceViewVisible
+  const [operationsSection,setOperationsSection]=useState<OperationsSection|null>(null)
   const [studies,setStudies] = useState<PrototypeStudy[]>([]), [saved,setSaved] = useState<PrototypeStudy|null>(null)
   const [name,setName] = useState('Prototype traffic study'), [site,setSite] = useState('Local file demonstration'), [timezone,setTimezone] = useState('')
   const [start,setStart] = useState(''), [end,setEnd] = useState(''), [weekdays,setWeekdays] = useState(''), [weekends,setWeekends] = useState(''), [excludedDates,setExcludedDates] = useState('')
-  const [narrative,setNarrative] = useState<Narrative>({...blankNarrative}), [evaluation,setEvaluation] = useState<Evaluation|LiveEvaluation|null>(null)
+  const [narrative,setNarrative] = useState<Narrative>({...blankNarrative}), [loadedEvaluation,setEvaluation] = useState<Evaluation|LiveEvaluation|null>(null)
+  const [evaluationFailure,setEvaluationFailure]=useState<EvaluationFailure|null>(null)
+  const evaluation=loadedEvaluation&&saved&&selectedRun&&evaluationMatches(loadedEvaluation,saved,selectedRun)?loadedEvaluation:null
+  const evaluationError=sourceKey===evaluationFailure?.sourceKey&&saved?.study_id===evaluationFailure?.studyId&&saved?.revision===evaluationFailure?.revision
+    ?evaluationFailure?.detail??null:null
   const [studyTouched,setStudyTouched]=useState(false)
   const [job,setJob] = useState<PackageJob|null>(null), [jobRefs,setJobRefs] = useState<JobRef[]>(readJobs), [packages,setPackages] = useState<PackageJob[]>([])
   const [pending,setPending] = useState<PendingWrite|null>(readPending), [reviewedPending,setReviewedPending] = useState(false)
   const [busy,setBusy] = useState<string|null>(null), [loading,setLoading] = useState(true), [error,setError] = useState<string|null>(null), [notice,setNotice] = useState<string|null>(null)
-  const [runError,setRunError] = useState<string|null>(null), [jobError,setJobError] = useState<string|null>(null)
+  const [runError,setRunError] = useState<string|null>(null), [runRetry,setRunRetry]=useState(0)
+  const [runStatusRetrying,setRunStatusRetrying]=useState(false)
+  const [jobErrors,setJobErrors] = useState<Record<string,string>>({})
+  const [jobStates,setJobStates] = useState<Record<string,PackageJob['state']>>({})
   const mounted=useRef(true), acting=useRef(false), generation=useRef(0), actionController=useRef<AbortController|null>(null)
   const reviewGeneration=useRef(0),reviewIntent=useRef<ReviewIntent|null>(null)
   const studyEdited=useRef(false),newStudyBaseline=useRef<StudyEditor|null>(null)
@@ -123,7 +202,6 @@ export default function PrototypeApp() {
   const captureActive=!['stopped','failed'].includes(capture.phase)
   const disabled=loading||busy!==null, locked=disabled||pending!==null||runError!==null||capturePending
   const dirty=saved!==null?(name!==saved.name||site!==saved.site||timezone!==saved.timezone||start!==saved.source_selection.start||end!==saved.source_selection.end||weekdays!==saved.day_comparison.weekday_iso_days.join(',')||weekends!==saved.day_comparison.weekend_iso_days.join(',')||excludedDates!==saved.day_comparison.excluded_local_dates.join(',')||JSON.stringify(narrative)!==JSON.stringify(saved.narrative)):studyTouched
-  const reviewDraft:ReviewDraft={study_class:reviewClass,actor,entry_origin:origin,reason}
   const reviewDirty=reviewBaseline!==null&&JSON.stringify(reviewDraft)!==JSON.stringify(reviewBaseline)
   const navigationLocked=locked||reviewDirty||dirty||geometryDirty
 
@@ -152,20 +230,64 @@ export default function PrototypeApp() {
       if(c.status==='fulfilled'){setCatalog(c.value);setInputId(c.value.inputs[0]?.input_id??'');setTimezone(c.value.timezone)}
       if(r.status==='fulfilled')setRuns(r.value)
       if(s.status==='fulfilled')setStudies(s.value)
+      const emptyRecordingCatalog=c.status==='fulfilled'&&c.value.can_import===true
+        &&c.value.inputs.length===0&&readStored('sourceKind')!=='live_segment'
+      if(c.status==='fulfilled'&&(c.value.only_recording||emptyRecordingCatalog)&&r.status==='fulfilled'&&r.value.length===0&&s.status==='fulfilled'&&s.value.length===0){
+        generation.current++;reviewGeneration.current++;reviewIntent.current=null
+        setRunId('');setSelectedKind('recorded');setRun(null);setClosedLive(null);setRunError(null);setRunStatusRetrying(false)
+        setCohort(null);setReview(null);setEvidenceTarget(null);setReviewBaseline(null);setSupersededHead(null);setReviewMessage(null)
+        setReviewDraft(blankReviewDraft)
+        setPending(null);setReviewedPending(false);setJob(null);setJobRefs([]);setPackages([]);setJobErrors({});setJobStates({})
+        try{for(const key of ['run','sourceKind','pending','jobs'])localStorage.removeItem('prototype.'+key)}
+        catch{/* Browser storage can be blocked; the current dashboard still clears the restored selection. */}
+      }
       if([c,r,s].some((x)=>x.status==='rejected'))setError('Some saved data could not be loaded. Refresh available files and saved runs to retry.')
       setLoading(false)
     });return()=>{disposed=true;controller.abort()}
   },[])
 
+  useEffect(()=>{
+    if(loading||!evidenceViewVisible||!reviewCatalogRefresh)return
+    const controller=new AbortController()
+    const previousRuns=new Map(latestRuns.current.map((item)=>[item.run_id,item]))
+    setReviewCatalogStatus('loading')
+    void Promise.allSettled([api.catalog(controller.signal),api.runs(controller.signal)]).then(([inputs,savedRuns])=>{
+      if(controller.signal.aborted)return
+      if(inputs.status==='fulfilled')setCatalog(inputs.value)
+      if(savedRuns.status==='fulfilled')setRuns((current)=>{
+        const refreshed=new Map(savedRuns.value.map((item)=>[item.run_id,item]))
+        // A status poll or file action can finish while the list request is in flight.
+        for(const item of current){
+          if(previousRuns.get(item.run_id)!==item||(item.run_id===selectedRecordingId.current&&!refreshed.has(item.run_id))){
+            refreshed.set(item.run_id,item)
+          }
+        }
+        return [...refreshed.values()]
+      })
+      setReviewCatalogStatus(inputs.status==='fulfilled'&&savedRuns.status==='fulfilled'?null:'failed')
+    })
+    return()=>controller.abort()
+  },[evidenceViewVisible,loading,reviewCatalogRefresh])
+
   function acceptRun(r:FileRun){setRun(r);setRuns((old)=>[r,...old.filter((x)=>x.run_id!==r.run_id)]);setRunError(null)}
   function adoptRun(r:FileRun){studyEdited.current=false;newStudyBaseline.current=null;setStudyTouched(false);generation.current++;setSelectedKind('recorded');setClosedLive(null);setRunId(r.run_id);setCohort(null);setReview(null);setEvidenceTarget(null);setSaved(null);setEvaluation(null);setJob(null);setStart('');setEnd('');acceptRun(r);try{store('run',r.run_id);store('sourceKind','recorded')}catch{/* Visible ID remains available. */}}
   function selectRun(id:string,kind:'recorded'|'live_segment'='recorded'){if(!allowUserTransition())return;studyEdited.current=false;newStudyBaseline.current=null;setStudyTouched(false);generation.current++;reviewGeneration.current++;setSelectedKind(kind);setClosedLive(null);setRunId(id);setRun(null);setRunError(null);setCohort(null);setReview(null);setEvidenceTarget(null);setReviewBaseline(null);setSummary(null);setSummaryError(null);setQueueError(null);setQueueComplete(false);setSaved(null);setEvaluation(null);setJob(null);setStart('');setEnd('');try{store('run',id);store('sourceKind',kind)}catch{setNotice('Run selection could not be retained locally; server data is unchanged.')}}
   useEffect(()=>{
-    if(!runId||busy||selectedKind!=='recorded')return
+    if(loading||!runId||busy||selectedKind!=='recorded')return
     let disposed=false,timer=0;const controller=new AbortController(),epoch=generation.current
-    const poll=async()=>{try{const r=await api.run(runId,controller.signal);if(disposed||epoch!==generation.current)return;acceptRun(r);if(!studyEdited.current){setStart((old)=>old||r.observed_start||r.origin);if(r.observed_end)setEnd((old)=>old||new Date(Date.parse(r.observed_end!)+1000).toISOString())}if(activeStates.has(r.state))timer=window.setTimeout(()=>void poll(),1500)}catch(e){if(!disposed&&!controller.signal.aborted)setRunError(message(e))}};void poll()
+    const current=()=>!disposed&&!controller.signal.aborted&&epoch===generation.current
+    const poll=async()=>{
+      try{
+        const r=await api.run(runId,controller.signal)
+        if(!current())return
+        acceptRun(r)
+        if(!studyEdited.current){setStart((old)=>old||r.observed_start||r.origin);if(r.observed_end)setEnd((old)=>old||new Date(Date.parse(r.observed_end!)+1000).toISOString())}
+        if(activeStates.has(r.state))timer=window.setTimeout(()=>void poll(),1500)
+      }catch(e){if(current())setRunError(message(e))}
+      finally{if(current())setRunStatusRetrying(false)}
+    };void poll()
     return()=>{disposed=true;controller.abort();window.clearTimeout(timer)}
-  },[runId,busy,selectedKind])
+  },[loading,runId,busy,selectedKind,runRetry])
   useEffect(()=>{
     if(!activeFileOwner||selectedKind==='recorded'&&activeFileOwner.run_id===runId)return
     let disposed=false,timer=0;const controller=new AbortController(),id=activeFileOwner.run_id
@@ -173,15 +295,16 @@ export default function PrototypeApp() {
     void poll();return()=>{disposed=true;controller.abort();window.clearTimeout(timer)}
   },[activeFileOwner?.run_id,runId,selectedKind])
   useEffect(()=>{
-    if(!runId||busy||selectedKind!=='live_segment')return
+    if(loading||!runId||busy||selectedKind!=='live_segment')return
     const controller=new AbortController(),epoch=generation.current;let disposed=false
     void liveApi.getClosedSegment(runId,controller.signal).then((binding)=>{
       if(disposed||epoch!==generation.current)return
       setClosedLive(binding);setRunError(null)
       if(!studyEdited.current){setStart((old)=>old||binding.observed_start||'');if(binding.observed_end)setEnd((old)=>old||new Date(Date.parse(binding.observed_end!)+1000).toISOString())}
-    }).catch((e)=>{if(!disposed&&!controller.signal.aborted)setRunError(message(e))})
+    }).catch((e)=>{if(!disposed&&!controller.signal.aborted&&epoch===generation.current)setRunError(message(e))})
+      .finally(()=>{if(!disposed&&!controller.signal.aborted&&epoch===generation.current)setRunStatusRetrying(false)})
     return()=>{disposed=true;controller.abort()}
-  },[runId,busy,selectedKind])
+  },[loading,runId,busy,selectedKind,runRetry])
 
   async function action<T>(label:string,task:(signal:AbortSignal)=>Promise<T>,accept:(value:T)=>void,write?:PendingWrite){
     if(acting.current||loading||(write&&pending&&JSON.stringify(write)!==JSON.stringify(pending)))return
@@ -197,123 +320,284 @@ export default function PrototypeApp() {
     }catch(e){if(mounted.current&&epoch===generation.current){setError(message(e));if(write&&e instanceof PrototypeApiError&&e.writeOutcome==='rejected'){localStorage.removeItem('prototype.pending');setPending(null)}else if(write&&dispatched)setNotice('This write may have completed. Further writes are locked; reconcile the exact request below. Draft input is retained.')}}
     finally{acting.current=false;if(mounted.current)setBusy(null);if(actionController.current===controller)actionController.current=null}
   }
-  function applyReview(h:ReviewHistory,target?:EvidenceTarget){const run=selectedRun;if(!run||h.target.camera_id!==run.camera_id||h.target.session_id!==run.session_id)throw new Error('Review target does not match the selected run.');if(target&&!sameReviewTarget(target,h.target))throw new Error('Queue target and review identity differ.');const candidate=target??(cohort?.run_id===run.run_id?cohort.items.find((item)=>sameReviewTarget(item.target,h.target))?.target:null);setEvidenceTarget((previous)=>candidate??(previous&&sameReviewTarget(previous,h.target)&&(!previous.evidence||previous.evidence.run_id===run.run_id)?previous:null));const draft={study_class:h.current_review?.study_class??null,actor:h.current_review?.actor??actor,entry_origin:h.current_review?.entry_origin??origin,reason:h.current_review?.reason??''};setReview(h);setReviewClass(draft.study_class);setActor(draft.actor);setOrigin(draft.entry_origin);setReason(draft.reason);setReviewBaseline(draft);setReviewMessage(null);setSupersededHead(null);setMediaMode('evidence');setQueueComplete(false);setEvaluation(null)}
-  function applyStudy(s:PrototypeStudy){const run=selectedRun;if(s.prototype_profile.run_id!==runId||(run&&!s.source_selection.camera_ids.includes(run.camera_id)))throw new Error('Saved study does not match the selected run.');studyEdited.current=false;newStudyBaseline.current=null;setStudyTouched(false);setSaved(s);setStudies((old)=>[s,...old.filter((x)=>x.study_id!==s.study_id)]);setName(s.name);setSite(s.site);setTimezone(s.timezone);setStart(s.source_selection.start);setEnd(s.source_selection.end);setWeekdays(s.day_comparison.weekday_iso_days.join(','));setWeekends(s.day_comparison.weekend_iso_days.join(','));setExcludedDates(s.day_comparison.excluded_local_dates.join(','));setNarrative(s.narrative);setEvaluation(null)}
-  function acceptJob(j:PackageJob){setJob(j);setJobError(null);setJobRefs((old)=>{const next=[{studyId:j.study_id,jobId:j.job_id,revision:j.revision},...old.filter((x)=>x.jobId!==j.job_id)].slice(0,50);try{store('jobs',next)}catch{/* Visible IDs still permit explicit recovery. */}return next});if(j.state==='completed'&&j.manifest)setPackages((old)=>[j,...old.filter((x)=>x.job_id!==j.job_id)])}
+  function applyReview(h:ReviewHistory,target?:EvidenceTarget,{showEvidence=true}={}){
+    const run=selectedRun
+    if(!run||h.target.camera_id!==run.camera_id||h.target.session_id!==run.session_id)throw new Error('Review target does not match the selected run.')
+    if(target&&!sameReviewTarget(target,h.target))throw new Error('Queue target and review identity differ.')
+    const candidate=target??(cohort?.run_id===run.run_id?cohort.items.find((item)=>sameReviewTarget(item.target,h.target))?.target:null)
+    setEvidenceTarget((previous)=>candidate??(previous&&sameReviewTarget(previous,h.target)&&(!previous.evidence||previous.evidence.run_id===run.run_id)?previous:null))
+    if(review?.target.target_identity_sha256!==h.target.target_identity_sha256||review.head_revision!==h.head_revision)clearReviewEvidence()
+    setReview(h);setReviewDraft(blankReviewDraft)
+    setReviewBaseline(blankReviewDraft);setReviewMessage(null);setSupersededHead(null)
+    if(showEvidence){
+      preserveRecordingPosition()
+      setTrackJump(null)
+      setMediaMode(!isLiveRun(run)&&isImportedRecording(run.input_id)&&!candidate?.evidence?'recording':'evidence')
+    }else if(allowInitialTrackJump.current&&h.target.source_track_id!==null){
+      allowInitialTrackJump.current=false
+      const controller=new AbortController()
+      initialTrackJump.current=controller
+      const sourceTrackId=h.target.source_track_id
+      setTrackJump((last)=>({runId:run.run_id,trackId:h.target.track_id,sourceTrackId,serial:(last?.serial??0)+1,
+        automaticSignal:controller.signal}))
+    }
+    setQueueComplete(false)
+  }
+  function applyStudy(s:PrototypeStudy){const run=selectedRun;if(s.prototype_profile.run_id!==runId||(run&&!studyMatchesRun(s,run)))throw new Error('Saved study does not match the selected run.');studyEdited.current=false;newStudyBaseline.current=null;setStudyTouched(false);setSaved(s);setStudies((old)=>[s,...old.filter((x)=>x.study_id!==s.study_id)]);setName(s.name);setSite(s.site);setTimezone(s.timezone);setStart(s.source_selection.start);setEnd(s.source_selection.end);setWeekdays(s.day_comparison.weekday_iso_days.join(','));setWeekends(s.day_comparison.weekend_iso_days.join(','));setExcludedDates(s.day_comparison.excluded_local_dates.join(','));setNarrative(s.narrative);setEvaluation(null);setEvaluationFailure(null)}
+  function acceptJob(j:PackageJob,activate=true){
+    const ref=jobReference(j),key=jobKey(ref)
+    setJob((old)=>activate||old&&jobKey(jobReference(old))===key?j:old)
+    setJobErrors((old)=>{const next={...old};delete next[key];return next})
+    setJobStates((old)=>({...old,[key]:j.state}))
+    setJobRefs((old)=>{
+      const next=[ref,...old.filter((item)=>jobKey(item)!==key)].slice(0,50)
+      try{store('jobs',next)}catch{/* Visible IDs still permit explicit recovery. */}
+      return next
+    })
+    if(j.state==='completed'&&j.manifest)setPackages((old)=>[j,...old.filter((item)=>jobKey(jobReference(item))!==key)])
+  }
+  const activeJob=job&&saved&&selectedRun&&studyMatchesRun(saved,selectedRun)&&job.study_id===saved.study_id&&job.revision===saved.revision?job:null
+  const activeJobRef=activeJob?jobReference(activeJob):null
+  const activeJobError=activeJobRef?jobErrors[jobKey(activeJobRef)]:null
+  function packageStudyLabel(id:string){
+    const document=studies.find((item)=>item.study_id===id)
+    return document?`${document.name} · run ${document.prototype_profile.run_id.slice(0,8)}`:`Study ${id.slice(0,8)}`
+  }
+  function checkJob(ref:JobRef){
+    const key=jobKey(ref)
+    void action('Loading export status',async(signal)=>{
+      try{return await api.job(ref.studyId,ref.jobId,signal,ref)}
+      catch(e){if(mounted.current&&!signal.aborted)setJobErrors((old)=>({...old,[key]:message(e)}));return null}
+    },(value)=>{
+      if(value)acceptJob(value,!activeJob&&Boolean(saved&&selectedRun&&studyMatchesRun(saved,selectedRun)&&
+        saved.study_id===value.study_id&&saved.revision===value.revision))
+    })
+  }
   useEffect(()=>{
-    if(!job||!['queued','running'].includes(job.state)||busy)return
-    let disposed=false,timer=0;const controller=new AbortController()
-    const poll=async()=>{try{const j=await api.job(job.study_id,job.job_id,controller.signal);if(disposed)return;acceptJob(j);if(j.state==='queued'||j.state==='running')timer=window.setTimeout(()=>void poll(),1500)}catch(e){if(!disposed&&!controller.signal.aborted)setJobError(message(e))}};void poll()
+    if(!activeJob||!activeJobRef||activeJobError||!['queued','running'].includes(activeJob.state)||busy)return
+    let disposed=false,timer=0;const controller=new AbortController(),ref=activeJobRef,key=jobKey(ref)
+    const poll=async()=>{
+      try{
+        const value=await api.job(ref.studyId,ref.jobId,controller.signal,ref)
+        if(disposed||controller.signal.aborted)return
+        acceptJob(value,false)
+        if(value.state==='queued'||value.state==='running')timer=window.setTimeout(()=>void poll(),1500)
+      }catch(e){if(!disposed&&!controller.signal.aborted)setJobErrors((old)=>({...old,[key]:message(e)}))}
+    }
+    void poll()
     return()=>{disposed=true;controller.abort();window.clearTimeout(timer)}
-  },[job?.job_id,job?.state,busy])
+  },[activeJob?.study_id,activeJob?.job_id,activeJob?.revision,activeJob?.state,activeJobError,busy])
 
   function checkSummary(value:ReviewSummary,selected:SavedRun){
     if(value.run_id!==selected.run_id||value.session_id!==selected.session_id||value.run_manifest_sha256!==selected.run_manifest_sha256)throw new Error('Review summary does not match the selected run/session/manifest.')
     return value
   }
-  async function queueThrough(selected:SavedRun,signal:AbortSignal,targetId?:string,needNext=false):Promise<ReviewQueue>{
-    let cursor:string|null=null,result:ReviewQueue|null=null;const cursors=new Set<string>(),ids=new Set<string>()
-    const accumulated:ReviewQueue['items']=[]
-    do{
-      const page=await readQueue(selected,cursor,signal)
-      if(page.run_id!==selected.run_id||page.session_id!==selected.session_id)throw new Error('Queue belongs to a different run/session.')
-      for(const item of page.items){if(ids.has(item.target.track_id))throw new Error('Repeated target in queue pagination.');ids.add(item.target.track_id)}
-      accumulated.push(...page.items)
-      result={run_id:page.run_id,session_id:page.session_id,items:[...accumulated],next_cursor:page.next_cursor}
-      const index=targetId?result.items.findIndex((item)=>item.target.track_id===targetId):-1
-      if(!targetId||index>=0&&(!needNext||index<result.items.length-1)||!page.next_cursor)break
-      if(cursors.has(page.next_cursor))throw new Error('Repeated queue cursor; pagination stopped.')
-      cursors.add(page.next_cursor);cursor=page.next_cursor
-    }while(cursor)
-    if(!result)throw new Error('Queue could not be read.')
-    if(targetId&&!result.items.some((item)=>item.target.track_id===targetId))throw new Error('The saved target is absent from the current run queue.')
-    return result
+  function appendReviewPage(selected:SavedRun,page:Cohort|LiveCohort,previous:ReviewQueue|null):ReviewQueue {
+    const key=reviewKey(selected)
+    if(page.run_id!==selected.run_id||page.session_id!==selected.session_id||previous&&previous.sourceKey!==key)throw new Error('Queue belongs to another run or session.')
+    const earlier=previous?.items??[],ids=new Set(earlier.map((item)=>item.target.track_id))
+    for(const item of page.items){
+      if(ids.has(item.target.track_id))throw new Error('Repeated queue target.')
+      ids.add(item.target.track_id)
+    }
+    if(page.next_cursor!==null&&(!page.items.length||page.next_cursor===previous?.next_cursor))throw new Error('Queue page cursor did not advance.')
+    return {...page,sourceKey:key,items:[...earlier,...page.items]}
+  }
+  function withSavedQueueHead(queue:ReviewQueue|null,head:ReviewHistory):ReviewQueue|null {
+    if(!queue)return null
+    const index=queue.items.findIndex((item)=>item.target.track_id===head.target.track_id)
+    const item=queue.items[index]
+    if(!item)return queue
+    if(!sameReviewTarget(item.target,head.target))throw new Error('Saved head differs from its loaded queue identity.')
+    const items=[...queue.items]
+    items[index]={...item,current_review:head.current_review,head_revision:head.head_revision}
+    return {...queue,items}
+  }
+  async function queueAfterSave(selected:SavedRun,signal:AbortSignal,head:ReviewHistory,advance:boolean):Promise<{queue:ReviewQueue|null;failure:QueueFailure|null}> {
+    // Confirming the exact head is independent of finding it in loaded pages.
+    // Never walk the entire queue just to recover an acknowledged save.
+    let queue=withSavedQueueHead(cohort,head)
+    const currentIndex=queue?.items.findIndex((item)=>item.target.track_id===head.target.track_id)??-1
+    const cursor=queue?.next_cursor??null
+    if(!queue||advance&&currentIndex>=0&&currentIndex===queue.items.length-1&&cursor){
+      try{
+        queue=withSavedQueueHead(appendReviewPage(selected,await readQueue(selected,cursor,signal),queue),head)
+      }catch(error){return {queue,failure:{cursor,detail:message(error)}}}
+    }
+    return {queue,failure:null}
+  }
+  function startReviewRead(kind:'queue'|'summary'|'history',selected:SavedRun){
+    if(reviewReads.current[kind])return null
+    const controller=new AbortController(),key=reviewKey(selected),epoch=generation.current
+    reviewReads.current[kind]=controller
+    return {
+      signal:controller.signal,
+      current:()=>mounted.current&&!controller.signal.aborted&&reviewReads.current[kind]===controller&&reviewSource.current===key&&generation.current===epoch,
+      finish:()=>{if(reviewReads.current[kind]===controller)delete reviewReads.current[kind]},
+    }
+  }
+  function cancelReviewRead(kind:'queue'|'summary'|'history'){
+    reviewReads.current[kind]?.abort()
+    delete reviewReads.current[kind]
+  }
+  async function loadReviewSummary(selected:SavedRun){
+    const read=startReviewRead('summary',selected)
+    if(!read)return
+    setSummaryLoading(true)
+    try{
+      const value=checkSummary(await readSummary(selected,read.signal),selected)
+      if(read.current()){setSummary(value);setSummaryError(null)}
+    }catch(e){if(read.current())setSummaryError(message(e))}
+    finally{if(read.current())setSummaryLoading(false);read.finish()}
+  }
+  async function loadTargetHistory(selected:SavedRun,trackId:string,target?:EvidenceTarget,showEvidence=true,retained?:ReviewIntent){
+    const epoch=reviewGeneration.current,read=startReviewRead('history',selected)
+    if(!read)return
+    const current=()=>read.current()&&reviewGeneration.current===epoch
+    setHistoryLoading(true);setHistoryError(null)
+    try{
+      const head=await api.review(selected.run_id,trackId,read.signal)
+      if(!current())return
+      if(head.target.track_id!==trackId||head.target.camera_id!==selected.camera_id||head.target.session_id!==selected.session_id)throw new Error('Track history belongs to another target.')
+      if(retained){
+        if(head.target.target_identity_sha256!==retained.request.target_identity_sha256)throw new Error('Pending target identity changed.')
+        setReview(head);setEvidenceTarget(target??null);reviewIntent.current=retained
+        setReviewMessage('Retained review intent is locked until explicit reconciliation; no request has been retried.')
+      }else applyReview(head,target,{showEvidence})
+    }catch(e){if(current())setHistoryError({trackId,target,detail:message(e)})}
+    finally{if(current())setHistoryLoading(false);read.finish()}
+  }
+  async function loadQueuePage(selected:SavedRun,cursor:string|null,previous:ReviewQueue|null,advance:false|'next'|'vehicle'=false){
+    if(cursor!==null&&previous?.next_cursor!==cursor)return
+    const read=startReviewRead('queue',selected)
+    if(!read)return
+    const targetEpoch=reviewGeneration.current
+    setQueueLoading(true)
+    try{
+      const page=await readQueue(selected,cursor,read.signal)
+      if(!read.current())return
+      setCohort(appendReviewPage(selected,page,cursor===null?null:previous));setQueueError(null)
+      if((cursor===null||advance)&&reviewGeneration.current===targetEpoch&&!acting.current){
+        const retained=readPending(),intent=retained?.kind==='review'&&retained.runId===selected.run_id?retained:undefined
+        const first=advance==='vehicle'?page.items.find(vehicleCandidate):page.items[0]
+        const trackId=intent?.trackId??first?.target.track_id
+        const target=page.items.find((item)=>item.target.track_id===trackId)?.target
+        if(trackId&&(!reviewDirty||intent)){
+          if(advance)beginTargetHistory(selected,trackId,target)
+          else void loadTargetHistory(selected,trackId,target,false,intent)
+        }else if(advance==='vehicle')setReviewMessage(page.next_cursor?'No unreviewed vehicle candidate on this page. Use Skip to check the next page.':'No later unreviewed vehicle candidates in this queue.')
+        else if(advance)setReviewMessage('No further queue targets.')
+      }
+    }catch(e){if(read.current())setQueueError({cursor,detail:message(e)})}
+    finally{if(read.current())setQueueLoading(false);read.finish()}
   }
   useEffect(()=>{
-    const run=selectedRun
-    if(!closedSource(run))return
-    let disposed=false;const controller=new AbortController(),epoch=generation.current,targetEpoch=reviewGeneration.current,selected=run
-    setSummary(null);setSummaryError(null);setQueueLoading(true);setQueueError(null)
-    const current=()=>!disposed&&!controller.signal.aborted&&epoch===generation.current
-    void Promise.allSettled([readSummary(selected,controller.signal),readQueue(selected,null,controller.signal)]).then(async([s,q])=>{
-      if(!current())return
-      if(s.status==='fulfilled'){try{setSummary(checkSummary(s.value,selected))}catch(e){setSummaryError(message(e))}}else setSummaryError(message(s.reason))
-      if(q.status==='rejected'){setQueueError(message(q.reason));setQueueLoading(false);return}
-      if(q.value.run_id!==selected.run_id||q.value.session_id!==selected.session_id){setQueueError('Queue belongs to another session.');setQueueLoading(false);return}
-      setCohort(q.value);setQueueLoading(false)
-      const p=readPending(),first=p?.kind==='review'&&p.runId===selected.run_id?p.trackId:q.value.items[0]?.target.track_id
-      if(!first||reviewGeneration.current!==targetEpoch)return
-      try{
-        const h=await api.review(selected.run_id,first,controller.signal)
-        if(!current()||reviewGeneration.current!==targetEpoch)return
-        const target=q.value.items.find((item)=>sameReviewTarget(item.target,h.target))?.target
-        if(p?.kind==='review'){
-          if(h.target.camera_id!==selected.camera_id||h.target.session_id!==selected.session_id||h.target.target_identity_sha256!==p.request.target_identity_sha256)throw new Error('Pending target identity changed.')
-          setReview(h);setEvidenceTarget(target??null);reviewIntent.current=p
-          setReviewMessage('Retained review intent is locked until explicit reconciliation; no request has been retried.')
-        }else applyReview(h,target)
-      }catch(e){if(current())setQueueError(message(e))}
-    })
-    return()=>{disposed=true;controller.abort()}
-  },[runId,selectedRun?.state,selectedRun?.drain_state,selectedRun?.session_id,selectedKind])
+    const selected=selectedRun
+    reviewGeneration.current++
+    clearReviewEvidence()
+    preserveRecordingPosition()
+    setTrackJump(null)
+    allowInitialTrackJump.current=Boolean(sourceKey&&selected&&!isLiveRun(selected)&&selected.recording_completion?.review==='ready')
+    if(selected&&!isLiveRun(selected)&&isImportedRecording(selected.input_id))setMediaMode('recording')
+    setCohort(null);setSummary(null);setSummaryError(null);setQueueError(null)
+    setReview(null);setEvidenceTarget(null);if(!reviewDirty)setReviewBaseline(null);setHistoryError(null)
+    setQueueLoading(false);setSummaryLoading(false);setHistoryLoading(false);setQueueComplete(false)
+    if(!sourceKey||!selected)return
+    void loadReviewSummary(selected)
+    void loadQueuePage(selected,null,null)
+    return()=>{cancelReviewRead('queue');cancelReviewRead('summary');cancelReviewRead('history')}
+  },[sourceKey])
 
-  function allowReviewNavigation(){
-    return allowUserTransition()
+  function clearReviewEvidence(){
+    evidenceGeneration.current++
+    currentEvidenceScope.current=null
+    setInspectedTrack(null)
+  }
+  function preserveRecordingPosition(){
+    allowInitialTrackJump.current=false
+    const initial=initialTrackJump.current
+    if(!initial)return
+    initialTrackJump.current=null
+    initial.abort()
+    setTrackJump((current)=>current?.automaticSignal===initial.signal?null:current)
+  }
+  function attestReviewEvidence(scope:string|null){
+    if(scope&&scope===currentEvidenceScope.current&&currentEvidenceViewVisible.current)setInspectedTrack(scope)
+  }
+  function beginTargetHistory(selected:SavedRun,trackId:string,target?:EvidenceTarget){
+    reviewGeneration.current++
+    cancelReviewRead('history')
+    clearReviewEvidence();preserveRecordingPosition();setTrackJump(null)
+    setReview(null);setEvidenceTarget(null);setReviewBaseline(null);setQueueComplete(false)
+    void loadTargetHistory(selected,trackId,target)
   }
   function chooseTarget(trackId:string){
-    const run=selectedRun
-    if(!run||!cohort||!allowReviewNavigation())return
-    const item=cohort.items.find((row)=>row.target.track_id===trackId)
-    if(!item){setQueueError('This target is not in the loaded actual queue.');return}
-    reviewGeneration.current++;setReview(null);setEvidenceTarget(null);setReviewBaseline(null);setQueueComplete(false)
-    void action('Loading selected review',(s)=>api.review(run.run_id,trackId,s),(h)=>applyReview(h,item.target))
+    const selected=selectedRun
+    if(!reviewReady(selected)||!cohort||!allowUserTransition())return
+    const target=cohort.items.find((row)=>row.target.track_id===trackId)?.target
+    if(target)beginTargetHistory(selected,trackId,target)
   }
   function loadMoreQueue(){
-    const run=selectedRun
-    if(!run||!cohort?.next_cursor||!allowReviewNavigation())return
-    const selected=run,old=cohort,cursor=cohort.next_cursor
-    void action('Loading next actual queue page',(s)=>readQueue(selected,cursor,s),(page)=>{
-      if(page.run_id!==selected.run_id||page.session_id!==selected.session_id)throw new Error('Queue session changed.')
-      const ids=new Set(old.items.map((item)=>item.target.track_id))
-      if(page.items.some((item)=>ids.has(item.target.track_id))||page.next_cursor===cursor)throw new Error('Repeated queue target/cursor.')
-      setCohort({...page,items:[...old.items,...page.items]});setQueueError(null)
-    })
+    const selected=selectedRun
+    if(!reviewReady(selected)||!cohort?.next_cursor||!allowUserTransition())return
+    void loadQueuePage(selected,cohort.next_cursor,cohort)
+  }
+  function retryQueue(){
+    const selected=selectedRun
+    if(!reviewReady(selected)||!queueError||!allowUserTransition())return
+    void loadQueuePage(selected,queueError.cursor,cohort)
+  }
+  function retryHistory(){
+    const selected=selectedRun
+    if(!reviewReady(selected)||!historyError||!allowUserTransition())return
+    void loadTargetHistory(selected,historyError.trackId,historyError.target)
   }
   function stepTarget(direction:-1|1){
-    const run=selectedRun
-    if(!run||!cohort||!review||!allowReviewNavigation())return
-    const index=cohort.items.findIndex((item)=>item.target.track_id===review.target.track_id),next=cohort.items[index+direction]
+    const selected=selectedRun
+    if(!reviewReady(selected)||!cohort||!review||!allowUserTransition())return
+    const index=cohort.items.findIndex((item)=>item.target.track_id===review.target.track_id)
+    if(index<0)return
+    const next=cohort.items[index+direction]
     if(next){chooseTarget(next.target.track_id);return}
     if(direction<0||!cohort.next_cursor){setReviewMessage(direction<0?'This is the first loaded target.':'No further queue targets.');return}
-    const selected=run,old=cohort,cursor=cohort.next_cursor
-    reviewGeneration.current++
-    void action('Reading next queue target',async(s)=>{const page=await readQueue(selected,cursor,s);const target=page.items[0]?.target;return{page,target,head:target?await api.review(selected.run_id,target.track_id,s):null}},({page,target,head})=>{
-      if(page.run_id!==selected.run_id||page.session_id!==selected.session_id||page.next_cursor===cursor)throw new Error('Queue page identity/cursor mismatch.')
-      const ids=new Set(old.items.map((item)=>item.target.track_id));if(page.items.some((item)=>ids.has(item.target.track_id)))throw new Error('Repeated queue target.')
-      setCohort({...page,items:[...old.items,...page.items]})
-      if(target&&head)applyReview(head,target);else setReviewMessage('Queue page returned no target; no selection was invented.')
-    })
+    void loadQueuePage(selected,cohort.next_cursor,cohort,'next')
+  }
+  function skipTarget(){
+    const selected=selectedRun
+    if(!reviewReady(selected)||!cohort||!review||queueLoading||!allowUserTransition())return
+    const index=cohort.items.findIndex((item)=>item.target.track_id===review.target.track_id)
+    if(index<0)return
+    const next=cohort.items.slice(index+1).find(vehicleCandidate)
+    if(next)beginTargetHistory(selected,next.target.track_id,next.target)
+    else if(cohort.next_cursor)void loadQueuePage(selected,cohort.next_cursor,cohort,'vehicle')
+    else setReviewMessage('No later unreviewed vehicle candidates in this queue.')
   }
   function changeReviewDraft(patch:Partial<ReviewDraft>){
     if(locked)return
+    reviewGeneration.current++
     setQueueComplete(false)
-    if(patch.study_class!==undefined)setReviewClass(patch.study_class)
-    if(patch.actor!==undefined)setActor(patch.actor)
-    if(patch.entry_origin!==undefined){setOrigin(patch.entry_origin);if(patch.entry_origin==='automated_walkthrough')setActor(AUTOMATED_PROTOTYPE_ACTOR);else if(actor===AUTOMATED_PROTOTYPE_ACTOR&&patch.actor===undefined)setActor('')}
-    if(patch.reason!==undefined)setReason(patch.reason)
+    setReviewDraft((previous)=>{
+      const next={...previous,...patch}
+      next.decision_made=previous.decision_made||patch.study_class!==undefined
+      if(patch.entry_origin==='automated_walkthrough')next.actor=AUTOMATED_PROTOTYPE_ACTOR
+      else if(patch.entry_origin!==undefined&&previous.actor===AUTOMATED_PROTOTYPE_ACTOR&&patch.actor===undefined)next.actor=''
+      return next
+    })
     setReviewMessage(null)
   }
   function discardReviewDraft(){
     if(pending||acting.current||!reviewBaseline)return
-    setReviewClass(reviewBaseline.study_class);setActor(reviewBaseline.actor);setOrigin(reviewBaseline.entry_origin);setReason(reviewBaseline.reason);setReviewMessage('Unsaved review draft explicitly discarded; no server write occurred.')
+    setReviewDraft(reviewBaseline);setReviewMessage('Unsaved review draft explicitly discarded; no server write occurred.')
   }
   async function performReview(original:ReviewIntent){
     const run=selectedRun
     if(acting.current||loading||!run||run.run_id!==original.runId)return
     if(pending&&(pending.kind!=='review'||pending.runId!==original.runId||pending.trackId!==original.trackId||JSON.stringify(pending.request)!==JSON.stringify(original.request)))return
+    cancelReviewRead('queue');cancelReviewRead('summary');cancelReviewRead('history')
+    setQueueLoading(false);setSummaryLoading(false);setHistoryLoading(false)
     acting.current=true;setBusy('Saving and reconciling review');setError(null);setNotice(null);setSummary(null);setSummaryError(null);setQueueComplete(false)
     const epoch=generation.current,selected=run,controller=new AbortController();actionController.current=controller;let intent=original,dispatched=false
-    const current=()=>mounted.current&&epoch===generation.current&&!controller.signal.aborted
+    const current=()=>mounted.current&&epoch===generation.current&&reviewSource.current===reviewKey(selected)&&!controller.signal.aborted
     try{
       store('pending',intent);setPending(intent);reviewIntent.current=intent
       if(!Object.hasOwn(intent,'ack')){
@@ -335,15 +619,29 @@ export default function PrototypeApp() {
         setReview(head);setSupersededHead(head);setReviewMessage('Your operation committed, but a newer saved head supersedes it. No advance or overwrite occurred. Review the newer head before explicitly discarding the retained draft.');return
       }
       applyReview(head)
-      const queue=await queueThrough(selected,controller.signal,intent.trackId,intent.advance)
-      const freshSummary=checkSummary(await readSummary(selected,controller.signal),selected)
-      const index=queue.items.findIndex((item)=>item.target.track_id===intent.trackId),next=intent.advance?queue.items[index+1]:undefined
-      const nextHead=next?await api.review(selected.run_id,next.target.track_id,controller.signal):null
+      const {queue,failure}=await queueAfterSave(selected,controller.signal,head,intent.advance)
+      let freshSummary:ReviewSummary|null=null,summaryFailure:string|null=null
+      try{freshSummary=checkSummary(await readSummary(selected,controller.signal),selected)}
+      catch(error){summaryFailure=message(error)}
+      const index=queue?.items.findIndex((item)=>item.target.track_id===intent.trackId)??-1
+      const next=intent.advance&&index>=0?queue?.items[index+1]:undefined
+      let nextHead:ReviewHistory|null=null
+      if(next){
+        try{
+          const history=await api.review(selected.run_id,next.target.track_id,controller.signal)
+          if(!sameReviewTarget(next.target,history.target))throw new Error('Next review identity differs from its queue target.')
+          nextHead=history
+        }catch{/* Saved and read-back decision remains confirmed. The selected row can retry history. */}
+      }
       if(!current())return
-      if(next&&nextHead&&!sameReviewTarget(next.target,nextHead.target))throw new Error('Next review identity differs from its actual queue target.')
-      localStorage.removeItem('prototype.pending');setPending(null);reviewIntent.current=null;setCohort(queue);setSummary(freshSummary);setSummaryError(null);setQueueError(null)
+      localStorage.removeItem('prototype.pending');setPending(null);reviewIntent.current=null;setCohort(queue);setSummary(freshSummary);setSummaryError(summaryFailure);setQueueError(failure)
       if(next&&nextHead){reviewGeneration.current++;applyReview(nextHead,next.target);setNotice('Intended review acknowledged and current head confirmed. Advanced to the next actual target.')}
-      else{setQueueComplete(intent.advance&&!queue.next_cursor);setReviewMessage(intent.advance?'Saved and confirmed. The actual queue is exhausted; review progress remains the server summary.':'Original operation reconciled; current head confirmed.');setNotice('Review confirmed. Existing frozen reports remain unchanged.')}
+      else{
+        const exhausted=intent.advance&&index>=0&&!next&&!queue?.next_cursor&&!failure
+        setQueueComplete(exhausted)
+        setReviewMessage(exhausted?'Saved and confirmed. End of queue.':next?'Saved and confirmed. Select the next track to retry its history.':intent.advance?'Saved and confirmed. Resume from the queue.':'Original operation reconciled and current head confirmed.')
+        setNotice('Review confirmed. Existing frozen reports remain unchanged.')
+      }
     }catch(e){
       if(!current())return
       setError(message(e))
@@ -357,15 +655,23 @@ export default function PrototypeApp() {
   }
   function saveAndNext(){
     const run=selectedRun
-    if(locked||dirty||queueComplete||!run||!review)return
+    if(locked||dirty||queueComplete||historyLoading||historyError||!reviewReady(run)||!cohort||!review)return
+    if(!reviewDraft.decision_made){setReviewMessage('Choose a study class or explicitly save an unresolved decision.');return}
+    if(reviewDraft.study_class!==null&&evidenceRequired){setReviewMessage('View a verified image or matched video frame for this track before saving a class.');return}
     try{
-      const request=operatorReviewRequest({schema_version:1,operation_id:crypto.randomUUID(),expected_revision:review.head_revision,target_identity_sha256:review.target.target_identity_sha256,...reviewDraft})
+      const {study_class,actor,entry_origin,reason}=reviewDraft
+      const request=operatorReviewRequest({schema_version:1,operation_id:crypto.randomUUID(),expected_revision:review.head_revision,target_identity_sha256:review.target.target_identity_sha256,study_class,actor,entry_origin,reason})
       void performReview({kind:'review',runId:run.run_id,trackId:review.target.track_id,request,draft:{...reviewDraft},advance:true})
     }catch(e){setError(message(e));setReviewMessage(message(e))}
   }
   function acceptSupersedingHead(){
     if(acting.current||!supersededHead)return
-    try{localStorage.removeItem('prototype.pending');setPending(null);reviewIntent.current=null;applyReview(supersededHead);setNotice('Newer saved head loaded after explicit draft discard. No write or advance occurred.')}catch(e){setError(message(e))}
+    try{
+      const queue=withSavedQueueHead(cohort,supersededHead)
+      localStorage.removeItem('prototype.pending');setPending(null);reviewIntent.current=null;applyReview(supersededHead);setCohort(queue)
+      if(reviewReady(selectedRun))void loadReviewSummary(selectedRun)
+      setNotice('Newer saved head loaded after explicit draft discard.')
+    }catch(e){setError(message(e))}
   }
   function allowUserTransition(){
     if(acting.current||loading||busy!==null||pending||capturePending){setNotice('Finish or reconcile the current operation before changing views or selections.');return false}
@@ -374,7 +680,20 @@ export default function PrototypeApp() {
     if(runError){setNotice('Reload the selected run before changing its context.');return false}
     return true
   }
-  function navigate(view:StudioView){if(view===activeView)return;if(!allowUserTransition())return;setCameraPreviewOpen(false);setActiveView(view)}
+  function navigate(view:StudioView, exportPin: RecordingExportPin | null = null){
+    setOperationsActive(false)
+    if(view!==activeView&&!allowUserTransition())return
+    if(view==='review')setReviewCatalogRefresh((current)=>current+1)
+    if(view===activeView)return
+    setCameraPreviewOpen(false)
+    setRecordingExportPin(exportPin)
+    setActiveView(view)
+  }
+  function openOperations(section?:OperationsSection){
+    setCameraPreviewOpen(false)
+    setOperationsSection((current)=>section??current??'live')
+    setOperationsActive(true)
+  }
   function editorSnapshot():StudyEditor{return{name,site,timezone,start,end,weekdays,weekends,excludedDates,narrative:{...narrative}}}
   function touchStudy(){if(locked)return false;if(!saved&&!studyEdited.current)newStudyBaseline.current=editorSnapshot();studyEdited.current=true;setStudyTouched(true);setEvaluation(null);return true}
   function restoreEditor(value:StudyEditor){setName(value.name);setSite(value.site);setTimezone(value.timezone);setStart(value.start);setEnd(value.end);setWeekdays(value.weekdays);setWeekends(value.weekends);setExcludedDates(value.excludedDates);setNarrative({...value.narrative});setEvaluation(null)}
@@ -383,7 +702,52 @@ export default function PrototypeApp() {
   function newStudyDraft(){if(!allowUserTransition())return;const selected=selectedRun;setSaved(null);createId.current=crypto.randomUUID();restoreEditor({name:'Prototype traffic study',site:selected&&isLiveRun(selected)?'Browser-frame segment':'Local file demonstration',timezone:catalog?.timezone??timezone,start:selected?.observed_start??(selected&&!isLiveRun(selected)?selected.origin:''),end:selected?.observed_end?new Date(Date.parse(selected.observed_end)+1000).toISOString():'',weekdays:'',weekends:'',excludedDates:'',narrative:{...blankNarrative}});studyEdited.current=false;newStudyBaseline.current=null;setStudyTouched(false);setNotice('New local study draft; nothing has been saved.')}
   function studySelector(){return <label className="review-studio__study-selector" style={field}>Saved study for this run<select style={control} disabled={navigationLocked||!selectedRun} value={saved?.study_id??''} onChange={(event)=>chooseStudy(event.target.value)}><option value="">Select a saved study</option>{studies.filter((item)=>item.prototype_profile.run_id===runId).map((item)=><option key={item.study_id} value={item.study_id}>{item.name} · revision {item.revision}</option>)}</select></label>}
   const liveOwnsSlot=captureActive||capturePending||Boolean(capture.run&&capture.run.drain_state!=='drained')
-  function startFileRun(){if(liveOwnsSlot){setNotice('Stop live analysis and wait for its real drain before starting file processing.');return}if(!catalog||!inputId||!allowUserTransition())return;const request={operation_id:crypto.randomUUID(),input_id:inputId,expected_config_sha256:catalog.config_sha256};void action('Starting CPU file processing',(signal)=>api.start(request,signal),adoptRun,{kind:'run',request})}
+  const selectedInput=catalog?.inputs.find((input)=>input.input_id===inputId)
+  const canImport=surveyOnly&&catalog?.can_import===true
+  const validRecording=recordingFile!==null&&recordingFile.size>0&&/\.mp4$/i.test(recordingFile.name)
+  function clearRecordingFile(){
+    setRecordingFile(null)
+    if(recordingInput.current)recordingInput.current.value=''
+  }
+  function addRecording(){
+    const file=recordingFile
+    if(!canImport||!file||!validRecording||importNeedsRefresh||!allowUserTransition())return
+    void action('Adding recording',async(signal)=>{
+      try{return await api.importRecording(file,signal)}
+      catch(error){
+        if(!signal.aborted&&mounted.current&&error instanceof PrototypeApiError&&error.writeOutcome==='unknown'){
+          setImportNeedsRefresh(true)
+          throw new Error('The recording upload could not be confirmed. Refresh recordings, then select it under Recording file if it appears.')
+        }
+        throw error
+      }
+    },(input)=>{
+      setCatalog((current)=>current?{...current,inputs:[...current.inputs.filter((entry)=>entry.input_id!==input.input_id),input]}:current)
+      setInputId(input.input_id)
+      clearRecordingFile()
+      setNotice('Recording added. Select Process recording to start CPU analysis.')
+    })
+  }
+  function refreshRecordings(){
+    if(!allowUserTransition())return
+    void action('Refreshing files and saved runs',(signal)=>Promise.allSettled([
+      api.catalog(signal),api.runs(signal),api.studies(signal),
+    ]),([recordings,fileRuns,studyList])=>{
+      if(fileRuns.status==='fulfilled')setRuns(fileRuns.value)
+      if(studyList.status==='fulfilled')setStudies(studyList.value)
+      if(recordings.status==='rejected')throw recordings.reason
+      setCatalog(recordings.value);setImportNeedsRefresh(false)
+      setNotice(fileRuns.status==='fulfilled'&&studyList.status==='fulfilled'
+        ? 'Files and saved runs refreshed. No processing started.'
+        : 'The recording list refreshed. Some saved runs or studies could not be loaded.')
+    })
+  }
+  function startFileRun(){
+    if(liveOwnsSlot){setNotice('Stop live analysis and wait for its real drain before starting file processing.');return}
+    if(!catalog||!selectedInput||activeFileOwner||recordingFile||importNeedsRefresh||!allowUserTransition())return
+    const request={operation_id:crypto.randomUUID(),input_id:selectedInput.input_id,expected_config_sha256:selectedInput.config_sha256??catalog.config_sha256}
+    void action('Starting recording analysis',(signal)=>api.start(request,signal),adoptRun,{kind:'run',request})
+  }
   function stopOwnedRun(){if(!run||!activeStates.has(run.state)||acting.current)return;void action('Requesting owned stop',(signal)=>api.stop(run.run_id,signal),acceptRun)}
   async function stopFileOwner(){const owner=activeFileOwner;if(!owner)return;try{const value=await api.stop(owner.run_id);if(!mounted.current)return;setRuns((old)=>[value,...old.filter((item)=>item.run_id!==value.run_id)]);if(selectedKind==='recorded'&&runId===value.run_id)setRun(value)}catch(e){if(mounted.current)setNotice('File Stop could not be confirmed: '+message(e))}}
   async function startLive(){
@@ -423,23 +787,42 @@ export default function PrototypeApp() {
   function buildStudy():PrototypeStudy{
     const run=selectedRun
     if(!closedSource(run))throw new Error('A terminal, drained run is required before saving study evidence.')
-    const wd=days(weekdays),we=days(weekends)
-    if(new Set([...wd,...we]).size!==7||wd.some((d)=>we.includes(d)))throw new Error('Weekday/weekend definitions must be disjoint and cover all seven ISO days.')
+    const we=days(weekends)
+    const wd=surveyOnly?[1,2,3,4,5,6,7].filter((day)=>!we.includes(day)):days(weekdays)
+    if(!wd.length||new Set([...wd,...we]).size!==7||wd.some((d)=>we.includes(d)))throw new Error('Choose separate weekday and weekend groups covering all seven days.')
     const dates=excludedDates.split(/[\s,]+/).filter(Boolean).sort()
     if(new Set(dates).size!==dates.length||dates.some((d)=>!/^\d{4}-\d{2}-\d{2}$/.test(d)||!Number.isFinite(Date.parse(d))||new Date(d).toISOString().slice(0,10)!==d))throw new Error('Excluded dates require unique YYYY-MM-DD dates.')
     if(!/(Z|[+-]\d\d:\d\d)$/.test(start)||!/(Z|[+-]\d\d:\d\d)$/.test(end)||!(Date.parse(start)<Date.parse(end)))throw new Error('Use an increasing start/end interval with explicit UTC offset.')
+    if(surveyOnly&&(!narrative.actor.trim()||narrative.entry_origin!=='operator_entry'))throw new Error('Enter the report preparer’s name.')
     if(!narrative.actor.trim()||(narrative.entry_origin==='automated_walkthrough'&&narrative.actor!==AUTOMATED_PROTOTYPE_ACTOR))throw new Error('Declare report-text attribution; automated walkthrough actor must be explicit.')
     return{...(saved??newStudy(name,site,timezone,createId.current)),schema_version:3,name,site,timezone,data_kind:saved?.data_kind??'real',source_selection:{camera_ids:[run.camera_id],start,end},day_comparison:{schema_version:1,weekday_iso_days:wd,weekend_iso_days:we,excluded_local_dates:dates},narrative:{...narrative},prototype_profile:{version:1,profile:'review_assisted_prototype',run_id:run.run_id,run_manifest_sha256:run.run_manifest_sha256,expected_review_selection_sha256:null}} as PrototypeStudy
   }
   function saveText(){try{const doc=buildStudy(),create=saved===null;void action(create?'Creating study':'Saving study revision',(s)=>create?api.create(doc,s):api.save(doc,s),(d)=>{applyStudy(d);createId.current=crypto.randomUUID();setNotice('Study and report text saved. Preview then freeze the current review selection.')},{kind:'study',document:doc,create})}catch(e){setError(message(e))}}
-  function preview(){
-    if(!saved||locked||dirty||reviewDirty)return;setEvaluation(null)
-    if(saved.prototype_profile.expected_review_selection_sha256){setNotice('Save a new unfrozen revision explicitly before previewing a current review selection.');return}
-    if(!selectedRun)return
-    void action('Evaluating saved study',(s)=>evaluateStudy(selectedRun,saved,s),(e)=>{setEvaluation(e);setNotice('Preview only. Freeze this review selection before generating a package.')})
+  function loadEvaluation(frozen:boolean){
+    const document=saved,selected=selectedRun
+    if(!document||!closedSource(selected)||locked||dirty||reviewDirty||!studyMatchesRun(document,selected)
+      ||Boolean(document.prototype_profile.expected_review_selection_sha256)!==frozen)return
+    const key=reviewKey(selected)
+    void action(frozen?'Evaluating frozen study revision':'Evaluating saved study',async(signal)=>{
+      try{
+        const value=await evaluateStudy(selected,document,signal)
+        if(!evaluationMatches(value,document,selected))throw new Error('Results do not match this study revision and recording.')
+        return reviewSource.current===key?value:null
+      }catch(e){
+        if(mounted.current&&!signal.aborted&&reviewSource.current===key)setEvaluationFailure({
+          studyId:document.study_id,revision:document.revision,sourceKey:key,detail:message(e),
+        })
+        return null
+      }
+    },(value)=>{
+      if(!value)return
+      setEvaluation(value);setEvaluationFailure(null)
+      if(!frozen)setNotice('Preview only. Freeze this review selection before generating a package.')
+    })
   }
-  function freeze(){if(!saved||!evaluation)return;const doc={...saved,prototype_profile:{...saved.prototype_profile,expected_review_selection_sha256:evaluation.review_selection_sha256}};void action('Saving review selection',(s)=>api.save(doc,s),(d)=>{applyStudy(d);setNotice('Review selection saved. Evaluate this frozen revision before generating a package.')},{kind:'study',document:doc,create:false})}
-  function evaluateFrozen(){if(!saved||!selectedRun)return;setEvaluation(null);void action('Evaluating frozen study revision',(s)=>evaluateStudy(selectedRun,saved,s),setEvaluation)}
+  function freeze(){if(!saved||!evaluation||evaluationError||locked||dirty||reviewDirty)return;const doc={...saved,prototype_profile:{...saved.prototype_profile,expected_review_selection_sha256:evaluation.review_selection_sha256}};void action('Saving review selection',(s)=>api.save(doc,s),(d)=>{applyStudy(d);setNotice('Review selection saved. Evaluate this frozen revision before generating a package.')},{kind:'study',document:doc,create:false})}
+  const preview=()=>loadEvaluation(false)
+  const evaluateFrozen=()=>loadEvaluation(true)
   function reconcile(){
     if(!pending)return
     if(pending.kind==='run'){const p=pending;void action('Reattaching file request',(s)=>api.start(p.request,s),adoptRun,p)}
@@ -449,67 +832,145 @@ export default function PrototypeApp() {
   }
 
   const recordingsView=<div className="review-studio__view-content">
-    <StudioSection id="prototype-source" title="File processing">
-      <div style={grid}><label style={field}>Configured local file<select style={control} disabled={locked||!catalog} value={inputId} onChange={(e)=>{if(allowUserTransition())setInputId(e.target.value)}}><option value="">Select a declared file</option>{catalog?.inputs.map((i)=><option key={i.input_id} value={i.input_id}>{i.label}</option>)}</select></label><label style={field}>Saved file run<select style={control} disabled={navigationLocked||dirty} value={runId} onChange={(e)=>selectRun(e.target.value)}><option value="">Select saved run</option>{runs.map((r)=><option key={r.run_id} value={r.run_id}>{r.input_id} · {r.state} · {r.run_id}</option>)}</select></label></div>
-      <div className="review-studio__actions"><button type="button" disabled={navigationLocked||!catalog||!inputId||runs.some((r)=>activeStates.has(r.state))||dirty||liveOwnsSlot} onClick={startFileRun}>Start CPU file processing</button><button type="button" className="review-studio__secondary" disabled={disabled} onClick={()=>{if(!allowUserTransition())return;void action('Refreshing files and saved runs',async(s)=>({c:await api.catalog(s),r:await api.runs(s),d:await api.studies(s)}),({c,r,d})=>{setCatalog(c);setRuns(r);setStudies(d);setNotice('Files and saved runs refreshed. No processing started.')})}}>Refresh available files and saved runs</button><button type="button" className="review-studio__secondary" disabled={disabled||!runId||selectedKind!=='recorded'} onClick={()=>void action('Reloading saved run',(s)=>api.run(runId,s),acceptRun)}>Reload saved run</button></div>
+    <StudioSection id="prototype-source" title={surveyOnly?'Process a recording':'File processing'}>
+      {canImport&&<div className="review-studio__actions">
+        <label style={field}>New recording (MP4)
+          <input ref={recordingInput} type="file" accept=".mp4,video/mp4" style={control}
+            disabled={navigationLocked}
+            onChange={(event)=>setRecordingFile(event.currentTarget.files?.[0]??null)}/>
+        </label>
+        <button type="button" className="review-studio__secondary" disabled={navigationLocked||importNeedsRefresh||!validRecording}
+          onClick={addRecording}>Add recording</button>
+        {recordingFile&&<button type="button" className="review-studio__secondary" disabled={navigationLocked}
+          onClick={()=>{clearRecordingFile();recordingInput.current?.focus()}}>Clear selected file</button>}
+        {recordingFile&&!validRecording&&<p className="review-studio__feedback review-studio__feedback--error" role="alert">Choose a non-empty MP4 file.</p>}
+      </div>}
+      <div style={grid}><label style={field}>{surveyOnly?'Recording file':'Configured local file'}<select style={control} disabled={locked||!catalog} value={inputId} onChange={(e)=>{if(allowUserTransition()){setInputId(e.target.value);clearRecordingFile()}}}><option value="">Select a declared file</option>{catalog?.inputs.map((i)=><option key={i.input_id} value={i.input_id}>{i.label}</option>)}</select></label>{!surveyOnly&&<label style={field}>Saved file run<select style={control} disabled={navigationLocked||dirty} value={runId} onChange={(e)=>selectRun(e.target.value)}><option value="">Select saved run</option>{runs.map((r)=><option key={r.run_id} value={r.run_id}>{r.input_id} · {r.state} · {r.run_id}</option>)}</select></label>}</div>
+      <div className="review-studio__actions"><button type="button" disabled={navigationLocked||!selectedInput||activeFileOwner!==null||liveOwnsSlot||recordingFile!==null||importNeedsRefresh} onClick={startFileRun}>{surveyOnly?'Process recording':'Start file analysis'}</button><button type="button" className="review-studio__secondary" disabled={disabled} onClick={refreshRecordings}>{surveyOnly?'Refresh recordings':'Refresh available files and saved runs'}</button>{(!surveyOnly||runError)&&<button type="button" className="review-studio__secondary" disabled={disabled||!runId||selectedKind!=='recorded'} onClick={()=>void action('Reloading saved run',(s)=>api.run(runId,s),acceptRun)}>{surveyOnly?'Retry recording status':'Reload saved run'}</button>}</div>
       {runError&&<p className="review-studio__feedback review-studio__feedback--error" role="alert">Run status unavailable/stale: {runError}</p>}
-      {run&&<><p role="status">Run <strong>{run.state}</strong> · delivery {run.drain_state} · processed {run.processed_frames}, accepted {run.accepted_frames}, rejected {run.rejected_frames}, journal pending {run.journal_pending??'unknown'}.</p><p>Saved tracks {run.persisted_tracks} · passages {run.persisted_passages} · turns {run.persisted_turns} (separate populations).</p><details><summary>Run and input identity</summary><p style={word}>Run {run.run_id}<br/>Camera {run.camera_id}<br/>Session {run.session_id}<br/>Input SHA256 {run.input_sha256}<br/>Model SHA256 {run.model_sha256}<br/>Declared origin {run.origin} ({run.origin_kind})</p></details>{run.error_code&&<p role="alert" className="review-studio__feedback review-studio__feedback--error">Run failure: {run.error_code}. Retained accepted data is not erased.</p>}</>}
-      {run&&<ProcessingObserver run={run} paused={busy!==null}/>}
+      {run&&!surveyOnly&&<><p role="status">Run <strong>{run.state}</strong> · delivery {run.drain_state} · processed {run.processed_frames}, accepted {run.accepted_frames}, rejected {run.rejected_frames}, journal pending {run.journal_pending??'unknown'}.</p><p>Saved tracks {run.persisted_tracks} · {isImportedRecording(run.input_id)?'passage and turning counts unavailable':`passages ${run.persisted_passages} · turns ${run.persisted_turns} (separate populations)`}.</p><details><summary>Run and input identity</summary><p style={word}>Run {run.run_id}<br/>Camera {run.camera_id}<br/>Session {run.session_id}<br/>Input SHA256 {run.input_sha256}<br/>Model SHA256 {run.model_sha256}<br/>{isImportedRecording(run.input_id)?'Capture date unknown':`Declared origin ${run.origin} (${run.origin_kind})`}</p></details>{run.error_code&&<p role="alert" className="review-studio__feedback review-studio__feedback--error">Run failure: {run.error_code}. Retained accepted data is not erased.</p>}</>}
+      {run&&<ProcessingObserver run={run} paused={busy!==null} surveyOnly={surveyOnly}/>}
     </StudioSection>
-    <StudioSection id="studio-camera-preview" title="Optional browser-camera analysis"><details onToggle={(event)=>setCameraPreviewOpen(event.currentTarget.open)}><summary>Live analysis setup (closed by default)</summary>{cameraPreviewOpen&&<BrowserCameraPreview snapshot={capture} onStart={()=>void startLive()} onStop={()=>void stopLive()} rawPreview={<p className="review-studio__subtle"><a href="#live-capture-source">Persistent raw source preview</a> stays above all four views. It is unannotated; only the separately processed JPEG contains detector annotations.</p>} processedFrame={<LiveProcessedFrame ack={capture.result} currentRun={capture.run} source={sourceSize}/>} geometry={capture.run&&sourceSize.width>0&&sourceSize.height>0?<LiveGeometryEditor source={{...sourceSize,source_epoch:capture.run.source_epoch}} value={geometryDraft} locked={locked||capture.phase!=='running'||!displayedLiveGeometry(geometryFront,capture.result,capture.run,sourceSize)} message={geometryMessage} media={<LiveProcessedFrame planeOnly ack={capture.result} currentRun={capture.run} source={sourceSize} onDecoded={setGeometryFront}/>} onChange={changeGeometry} onSave={()=>void saveLiveGeometry()} onCancel={cancelGeometry}/>:<p>Geometry setup becomes available after actual source dimensions and an analyzed source frame are confirmed. Counts remain unavailable until a valid configuration is explicitly saved.</p>}/>}</details></StudioSection>
-    <StudioSection id="studio-closed-live" title="Closed live segments">
+    <StudioSection id="studio-camera-preview" title={surveyOnly?'Live survey camera':'Optional browser-camera analysis'}><details onToggle={(event)=>setCameraPreviewOpen(event.currentTarget.open)}><summary>{surveyOnly?'Camera and counting setup':'Live analysis setup (closed by default)'}</summary>{cameraPreviewOpen&&<BrowserCameraPreview surveyOnly={surveyOnly} snapshot={capture} onStart={()=>void startLive()} onStop={()=>void stopLive()} rawPreview={<p className="review-studio__subtle"><a href="#live-capture-source">Persistent raw source preview</a>.</p>} processedFrame={<LiveProcessedFrame ack={capture.result} currentRun={capture.run} source={sourceSize}/>} geometry={capture.run&&sourceSize.width>0&&sourceSize.height>0?<LiveGeometryEditor source={{...sourceSize,source_epoch:capture.run.source_epoch}} value={geometryDraft} locked={locked||capture.phase!=='running'||!displayedLiveGeometry(geometryFront,capture.result,capture.run,sourceSize)} message={geometryMessage} media={<LiveProcessedFrame planeOnly ack={capture.result} currentRun={capture.run} source={sourceSize} onDecoded={setGeometryFront}/>} onChange={changeGeometry} onSave={()=>void saveLiveGeometry()} onCancel={cancelGeometry}/>:<p>Start the camera, then draw and save the counting line and turning gates.</p>}/>}</details></StudioSection>
+    {!surveyOnly&&<StudioSection id="studio-closed-live" title="Closed live segments">
       <p>Only configured, closed, drained segments with accepted frames can be selected for manual review and reports. Active capture is separate.</p>
       <div className="review-studio__actions"><button type="button" disabled={navigationLocked} onClick={()=>refreshClosedSegments()}>Refresh closed live segments</button>{closedCursor&&<button type="button" disabled={navigationLocked} onClick={()=>refreshClosedSegments(true)}>Load more closed segments</button>}</div>
       <label style={field}>Saved closed live segment<select style={control} disabled={navigationLocked} value={selectedKind==='live_segment'?runId:''} onChange={(event)=>selectRun(event.target.value,'live_segment')}><option value="">Select a closed live segment</option>{closedLive&&!closedSegments.some((item)=>item.run_id===closedLive.run_id)&&<option value={closedLive.run_id}>{closedLive.run_id} · geometry {closedLive.geometry_revision}</option>}{closedSegments.map((item)=><option key={item.run_id} value={item.run_id}>{item.run_id.slice(0,8)} · geometry {item.geometry_revision} · {item.capture_origin} · server-observed {item.observed_start??'unknown'}</option>)}</select></label>
       {closedLive&&<p style={word}>Selected closed segment {closedLive.run_id} · session {closedLive.session_id} · geometry {closedLive.geometry_revision}. Server receive clock; declared {closedLive.capture_origin}. No recording or physical UTC claim.</p>}
     </StudioSection>
+    }
     <StudioSection id="prototype-coverage" title="Recording and coverage">
-      {!run?<p>No saved run selected.</p>:<><p>Observed timestamp span: {run.observed_start??'unknown'} → {run.observed_end??'unknown'} (partial), distinct from retained duration.</p>{run.retention?<><p>Retention {run.retention.mode} · {run.retention.bytes} bytes · duration {run.retention.duration_seconds??'unknown'} seconds ({run.retention.duration_basis}).</p><p style={word}>Retained SHA256 {run.retention.sha256} · manifest {run.retention.manifest_sha256}</p></>:<p>No retained-source record confirmed.</p>}<p className="review-studio__subtle">A retained input copy is not a new camera recording. Declared/unknown duration and a short file do not establish continuous 72-hour coverage or physical UTC. Coverage/gap tables retain their measured, declared and unknown states.</p></>}
+      {surveyOnly ? (selectedRun ? <>
+        {importedRecording ? <p>Capture date unknown. The recording uses elapsed video time for analysis.</p>
+          : <p>{selectedRun.observed_start??'Start unavailable'} to {selectedRun.observed_end??'End unavailable'}</p>}
+        <p className="review-studio__subtle">Partial coverage. A survey requires 72 continuous hours per site.</p>
+      </> : <p>Select a saved recording or processed live session in Review.</p>) : !run?<p>No saved run selected.</p>:<><p>Observed timestamp span: {run.observed_start??'unknown'} → {run.observed_end??'unknown'} (partial), distinct from retained duration.</p>{run.retention?<><p>Retention {run.retention.mode} · {run.retention.bytes} bytes · duration {run.retention.duration_seconds??'unknown'} seconds ({run.retention.duration_basis}).</p><p style={word}>Retained SHA256 {run.retention.sha256} · manifest {run.retention.manifest_sha256}</p></>:<p>No retained-source record confirmed.</p>}<p className="review-studio__subtle">A retained input copy is not a new camera recording. Declared/unknown duration and a short file do not establish continuous 72-hour coverage or physical UTC. Coverage/gap tables retain their measured, declared and unknown states.</p></>}
     </StudioSection>
   </div>
+  const recordingReportRun = importedRecording && terminal(run) && run.accepted_frames > 0 ? run : null
+  const recordingReportPending = importedRecording && run?.state==='draining' && run.recording_completion!==undefined
   const resultsView=<div className="review-studio__view-content">
-    <StudioSection id="prototype-results" title="Counts, classes, turning movements and comparisons">
+    {importedRecording && run && activeView === 'results' && !operationsActive &&
+      <StudioSection id="recording-results" title="Recording results">
+        {recordingReportRun ? <RecordingResultsPanel key={recordingReportRun.run_id} runId={recordingReportRun.run_id}
+          onOpenReports={(pin) => navigate('reports', pin)} />
+          : activeStates.has(run.state) ? <p role="status">{run.recording_completion?.review==='ready'&&run.recording_completion.classification==='pending'
+            ? 'Results will appear when exploratory vehicle classification finishes.'
+            : 'Results will appear after recording analysis finishes saving.'}</p>
+          : <p role="status">No completed recording analysis is available for this run.</p>}
+      </StudioSection>}
+    <StudioSection id="prototype-results" title={surveyOnly?'Study results':'Counts, classes, turning movements and comparisons'}>
       {studySelector()}
-      <div className="review-studio__actions"><button type="button" disabled={locked||!saved||dirty||reviewDirty||!saved.prototype_profile.expected_review_selection_sha256} onClick={prepareUnfrozenRevision}>Save new unfrozen revision</button><button type="button" disabled={locked||!saved||dirty||reviewDirty||Boolean(saved.prototype_profile.expected_review_selection_sha256)} onClick={preview}>Preview current review selection</button><button type="button" className="review-studio__secondary" disabled={locked||!saved||dirty||!evaluation||saved.prototype_profile.expected_review_selection_sha256===evaluation.review_selection_sha256} onClick={freeze}>Freeze current review selection</button><button type="button" className="review-studio__secondary" disabled={locked||!saved||dirty||!saved.prototype_profile.expected_review_selection_sha256} onClick={evaluateFrozen}>Evaluate frozen study revision</button></div>
-      {!evaluation?<p>No current evaluation displayed. Save changes and preview; failed rechecks do not retain apparently current results.</p>:<><p style={word}>Study {evaluation.study_id} · saved revision {evaluation.revision} · review cut {evaluation.review_selection_sha256}<br/>Narrative hash {evaluation.narrative_sha256}</p><p>Passages {evaluation.summary.passages} = {PROTOTYPE_CLASSES.map((c)=>`${c} ${evaluation.summary.class_counts[c]}`).join(' + ')} + UNKNOWN {evaluation.summary.class_counts.UNKNOWN}. Turning occurrences {evaluation.summary.turning_occurrences} (separate).</p><ul>{[...evaluation.limitations,...evaluation.blockers].map((s,i)=><li key={i}>{s}</li>)}</ul>{evaluation.turning_diagram_svg&&<img alt="Left, through and right turning movement diagram" style={{width:'100%',height:'auto'}} src={'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(evaluation.turning_diagram_svg)}/>}<p className="review-studio__subtle">AM/PM/site candidates and day comparisons remain provisional. Complete populations are in editable files; previews show at most 100 rows.</p>{evaluation.tables.map((t)=><PreviewTable key={t.name} table={t}/>)}</>}
+      {evaluationError&&<p className="review-studio__feedback review-studio__feedback--error" role="alert">Results unavailable: {evaluationError}{evaluation?' The last verified results are shown below.':''}</p>}
+      {surveyOnly ? (saved ? <div className="review-studio__actions">
+        {saved.prototype_profile.expected_review_selection_sha256 ? <>
+          <button type="button" disabled={locked||dirty||reviewDirty} onClick={evaluateFrozen}>{evaluationError?'Retry loading confirmed results':'Load confirmed results'}</button>
+          <button type="button" className="review-studio__secondary" disabled={locked||dirty||reviewDirty} onClick={prepareUnfrozenRevision}>Update results from current reviews</button>
+        </> : evaluation&&!evaluationError ?
+          <button type="button" disabled={locked||dirty||reviewDirty} onClick={freeze}>Confirm results for export</button> :
+          <button type="button" disabled={locked||dirty||reviewDirty} onClick={preview}>{evaluationError?'Retry calculating results':'Calculate results'}</button>}
+      </div> : <p>Save a study in Reports to calculate its results.</p>) : <div className="review-studio__actions"><button type="button" disabled={locked||!saved||dirty||reviewDirty||!saved.prototype_profile.expected_review_selection_sha256} onClick={prepareUnfrozenRevision}>Save new unfrozen revision</button><button type="button" disabled={locked||!saved||dirty||reviewDirty||Boolean(saved.prototype_profile.expected_review_selection_sha256)} onClick={preview}>Preview current review selection</button><button type="button" className="review-studio__secondary" disabled={locked||!saved||dirty||!evaluation||saved.prototype_profile.expected_review_selection_sha256===evaluation.review_selection_sha256} onClick={freeze}>Freeze current review selection</button><button type="button" className="review-studio__secondary" disabled={locked||!saved||dirty||!saved.prototype_profile.expected_review_selection_sha256} onClick={evaluateFrozen}>Evaluate frozen study revision</button></div>}
+      {!evaluation ? <p>No calculated results for the selected study.</p> : <>
+        {!surveyOnly&&<p style={word}>Study {evaluation.study_id} · revision {evaluation.revision} · review cut {evaluation.review_selection_sha256}<br/>Narrative hash {evaluation.narrative_sha256}</p>}
+        {evaluation.summary.coverage_state==='unconfigured'
+          ? <><p>{evaluation.summary.reviewed_tracks.toLocaleString()} of {evaluation.summary.selected_tracks.toLocaleString()} selected tracks reviewed</p>
+            <p>Passage and turning counts are unavailable because no counting geometry is configured for this recording.</p></>
+          : <p>{evaluation.summary.passages} vehicle passages · {evaluation.summary.turning_occurrences} turns</p>}
+        {evaluation.blockers.length>0&&<ul>{evaluation.blockers.map((item,index)=><li key={index}>{item}</li>)}</ul>}
+        {evaluation.limitations.length>0&&<details><summary>Validation limits</summary><ul>{evaluation.limitations.map((item,index)=><li key={index}>{item}</li>)}</ul></details>}
+        {evaluation.summary.coverage_state!=='unconfigured'&&evaluation.turning_diagram_svg&&<img alt="Left, through and right turning movement diagram" style={{width:'100%',height:'auto'}} src={'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(evaluation.turning_diagram_svg)}/>}
+        {evaluation.tables.map((table)=><PreviewTable key={table.name} table={table} surveyOnly={surveyOnly}/>)}
+      </>}
     </StudioSection>
   </div>
-  const reportsView=<div className="review-studio__view-content">
-    <StudioSection id="prototype-narrative" title="Study window, day definitions and report text">
+  const existingStudyReports=<>
+    <StudioSection id="prototype-narrative" title={surveyOnly?'Study and report details':'Study window, day definitions and report text'}>
       {studySelector()}<button type="button" disabled={navigationLocked||!selectedRun} onClick={newStudyDraft}>New study draft</button>
-      <fieldset disabled={locked} style={{border:0,padding:0,margin:0,minWidth:0}}><div style={grid}><label style={field}>Study name<input style={control} maxLength={240} value={name} onChange={(e)=>{if(!touchStudy())return;setName(e.target.value);setEvaluation(null)}}/></label><label style={field}>Site label<input style={control} maxLength={240} value={site} onChange={(e)=>{if(!touchStudy())return;setSite(e.target.value);setEvaluation(null)}}/></label><label style={field}>Site timezone<input style={control} value={timezone} onChange={(e)=>{if(!touchStudy())return;setTimezone(e.target.value);setEvaluation(null)}}/></label><label style={field}>Report start, inclusive (ISO with offset)<input style={control} value={start} onChange={(e)=>{if(!touchStudy())return;setStart(e.target.value);setEvaluation(null)}}/></label><label style={field}>Report end, exclusive (ISO with offset)<input style={control} value={end} onChange={(e)=>{if(!touchStudy())return;setEnd(e.target.value);setEvaluation(null)}}/></label><label style={field}>Weekday ISO days (comma separated)<input style={control} placeholder="Explicitly choose days 1–7" value={weekdays} onChange={(e)=>{if(!touchStudy())return;setWeekdays(e.target.value);setEvaluation(null)}}/></label><label style={field}>Weekend ISO days (comma separated)<input style={control} value={weekends} onChange={(e)=>{if(!touchStudy())return;setWeekends(e.target.value);setEvaluation(null)}}/></label><label style={field}>Excluded local dates<input style={control} placeholder="YYYY-MM-DD, …" value={excludedDates} onChange={(e)=>{if(!touchStudy())return;setExcludedDates(e.target.value);setEvaluation(null)}}/></label></div><p className="review-studio__subtle">ISO 1=Monday through 7=Sunday; no weekend definition is inferred. Suggested end is one second after the last observed timestamp. Edit the explicit selection as needed; it does not extend measured coverage.</p><div style={grid}><label style={field}>Report entry origin<select style={control} value={narrative.entry_origin} onChange={(e)=>{if(!touchStudy())return;const o=e.target.value as EntryOrigin;setNarrative((n)=>({...n,entry_origin:o,actor:o==='automated_walkthrough'?AUTOMATED_PROTOTYPE_ACTOR:n.actor===AUTOMATED_PROTOTYPE_ACTOR?'':n.actor}));setEvaluation(null)}}><OriginOptions/></select></label><label style={field}>Report declared actor<input style={control} maxLength={120} readOnly={narrative.entry_origin==='automated_walkthrough'} value={narrative.actor} onChange={(e)=>{if(!touchStudy())return;setNarrative((n)=>({...n,actor:e.target.value}));setEvaluation(null)}}/></label></div>{(['methodology','findings','recommendations'] as const).map((key)=><label style={field} key={key}>{key.charAt(0).toUpperCase()+key.slice(1)}<textarea style={control} rows={4} maxLength={16000} value={narrative[key]} onChange={(e)=>{if(!touchStudy())return;setNarrative((n)=>({...n,[key]:e.target.value}));setEvaluation(null)}}/></label>)}</fieldset>
-      <p role="status">{saved?`Saved study revision ${saved.revision}${dirty?' · unsaved changes':' · form matches saved state'}`:'No saved study yet; text is an unsaved local draft.'}</p><div className="review-studio__actions"><button type="button" disabled={locked||!closedSource(selectedRun)||!name.trim()||!site.trim()} onClick={saveText}>{saved?'Save study and report text':'Create study and save report text'}</button><button type="button" className="review-studio__secondary" disabled={disabled||!saved} onClick={()=>{if(saved&&allowUserTransition())void action('Reloading saved study',(s)=>api.study(saved.study_id,s),applyStudy)}}>Reload saved study</button></div>
+      <fieldset disabled={locked} style={{border:0,padding:0,margin:0,minWidth:0}}><div style={grid}><label style={field}>Study name<input style={control} maxLength={240} value={name} onChange={(e)=>{if(!touchStudy())return;setName(e.target.value);setEvaluation(null)}}/></label><label style={field}>Site label<input style={control} maxLength={240} value={site} onChange={(e)=>{if(!touchStudy())return;setSite(e.target.value);setEvaluation(null)}}/></label><label style={field}>Site timezone<input style={control} value={timezone} onChange={(e)=>{if(!touchStudy())return;setTimezone(e.target.value);setEvaluation(null)}}/></label><label style={field}>Report start, inclusive (ISO with offset)<input style={control} value={start} onChange={(e)=>{if(!touchStudy())return;setStart(e.target.value);setEvaluation(null)}}/></label><label style={field}>Report end, exclusive (ISO with offset)<input style={control} value={end} onChange={(e)=>{if(!touchStudy())return;setEnd(e.target.value);setEvaluation(null)}}/></label>{!surveyOnly&&<label style={field}>Weekday ISO days (comma separated)<input style={control} placeholder="Explicitly choose days 1–7" value={weekdays} onChange={(e)=>{if(!touchStudy())return;setWeekdays(e.target.value);setEvaluation(null)}}/></label>}<label style={field}>{surveyOnly?'Weekend days':'Weekend ISO days (comma separated)'}<input style={control} value={weekends} onChange={(e)=>{if(!touchStudy())return;setWeekends(e.target.value);setEvaluation(null)}}/></label><label style={field}>Excluded local dates<input style={control} placeholder="YYYY-MM-DD, …" value={excludedDates} onChange={(e)=>{if(!touchStudy())return;setExcludedDates(e.target.value);setEvaluation(null)}}/></label></div><p className="review-studio__subtle">Enter day numbers separated by commas. Monday is 1 and Sunday is 7.</p><div style={grid}>{!surveyOnly&&<label style={field}>Report entry origin<select style={control} value={narrative.entry_origin} onChange={(e)=>{if(!touchStudy())return;const o=e.target.value as EntryOrigin;setNarrative((n)=>({...n,entry_origin:o,actor:o==='automated_walkthrough'?AUTOMATED_PROTOTYPE_ACTOR:n.actor===AUTOMATED_PROTOTYPE_ACTOR?'':n.actor}));setEvaluation(null)}}><OriginOptions/></select></label>}<label style={field}>{surveyOnly?'Prepared by':'Report declared actor'}<input style={control} maxLength={120} readOnly={!surveyOnly&&narrative.entry_origin==='automated_walkthrough'} value={surveyOnly&&narrative.entry_origin!=='operator_entry'?'':narrative.actor} onChange={(e)=>{if(!touchStudy())return;setNarrative((n)=>({...n,actor:e.target.value,entry_origin:surveyOnly?'operator_entry':n.entry_origin}));setEvaluation(null)}}/></label></div>{(['methodology','findings','recommendations'] as const).map((key)=><label style={field} key={key}>{key.charAt(0).toUpperCase()+key.slice(1)}<textarea style={control} rows={4} maxLength={16000} value={narrative[key]} onChange={(e)=>{if(!touchStudy())return;setNarrative((n)=>({...n,[key]:e.target.value}));setEvaluation(null)}}/></label>)}</fieldset>
+      <p role="status">{saved?`Saved study revision ${saved.revision}${dirty?' · unsaved changes':surveyOnly?'':' · form matches saved state'}`:'Study not saved.'}</p><div className="review-studio__actions"><button type="button" disabled={locked||!closedSource(selectedRun)||!name.trim()||!site.trim()} onClick={saveText}>{saved?'Save study and report text':'Create study and save report text'}</button><button type="button" className="review-studio__secondary" disabled={disabled||!saved} onClick={()=>{if(saved&&allowUserTransition())void action('Reloading saved study',(s)=>api.study(saved.study_id,s),applyStudy)}}>Reload saved study</button></div>
     </StudioSection>
     <StudioSection id="prototype-exports" title="Saved report packages">
-      <button type="button" disabled={locked||dirty||!saved||!evaluation||!saved.prototype_profile.expected_review_selection_sha256||evaluation.review_selection_sha256!==saved.prototype_profile.expected_review_selection_sha256||evaluation.revision!==saved.revision} onClick={()=>{if(!saved)return;const jobId=crypto.randomUUID();void action('Submitting frozen package',(s)=>api.package(saved,jobId,s),acceptJob,{kind:'package',study:saved,jobId})}}>Generate PDF / Excel / CSV</button>
-      {job&&<p role="status">Package job {job.job_id}: {job.state} · source study revision {job.revision}{job.error?` · ${job.error}`:''}. Closing the page stops polling, not the server job.</p>}{jobError&&<p className="review-studio__feedback review-studio__feedback--error" role="alert">Package status unavailable: {jobError}</p>}{jobRefs.length>0&&<details open><summary>Retained package requests and history</summary>{jobRefs.map((ref)=><p key={ref.jobId} style={word}>Study {ref.studyId} · revision {ref.revision} · job {ref.jobId} <button type="button" className="review-studio__secondary" disabled={disabled} onClick={()=>void action('Reloading retained package',(s)=>api.job(ref.studyId,ref.jobId,s),acceptJob)}>Check package {ref.jobId.slice(0,8)}</button></p>)}</details>}
-      {packages.map((p)=>p.manifest&&<article key={p.job_id} style={{borderTop:'1px solid #dce5e7',marginTop:16,paddingTop:16}}><h3>Frozen report · saved study revision {p.revision}</h3><p style={word}>Package {p.manifest.package_id} · study {p.study_id}. Later corrections or text do not rewrite this package.</p><ul>{p.manifest.files.map((f)=><li key={f.name}><a href={packageFileUrl(p.manifest!,f.name)}>{f.name}</a></li>)}</ul></article>)}<p className="review-studio__subtle">Every prototype file uses the review-assisted profile. No output is field accepted; old frozen reports retain their original review and narrative provenance.</p>
+      <button type="button" disabled={locked||dirty||reviewDirty||Boolean(evaluationError)||!saved||!evaluation||!saved.prototype_profile.expected_review_selection_sha256
+        ||Boolean(activeJob&&['queued','running'].includes(activeJob.state))}
+        onClick={()=>{if(!saved)return;const jobId=crypto.randomUUID();void action('Submitting frozen package',(s)=>api.package(saved,jobId,s),acceptJob,{kind:'package',study:saved,jobId})}}>Generate PDF / Excel / CSV</button>
+      {activeJob&&<p role="status">Export {activeJob.state}{activeJob.error?` · ${activeJob.error}`:''}</p>}
+      {activeJobRef&&activeJobError&&<div className="review-studio__feedback review-studio__feedback--error"><p role="alert">Export status unavailable: {activeJobError}</p>
+        <button type="button" className="review-studio__secondary" disabled={disabled} onClick={()=>checkJob(activeJobRef)}>Retry export status</button>
+      </div>}
+      {jobRefs.length>0&&<details open={surveyOnly?undefined:true}><summary>Export history and recovery</summary>{jobRefs.filter((ref)=>!activeJobRef||jobKey(ref)!==jobKey(activeJobRef)).map((ref)=>{
+        const key=jobKey(ref),failure=jobErrors[key]
+        return <div key={key} style={word}><p>{packageStudyLabel(ref.studyId)} · revision {ref.revision} · job {ref.jobId.slice(0,8)}{jobStates[key]?` · ${jobStates[key]}`:''} <button type="button" className="review-studio__secondary" disabled={disabled} onClick={()=>checkJob(ref)}>{failure?'Retry export status':`Check package ${ref.jobId.slice(0,8)}`}</button></p>{failure&&<p role="alert">Export status unavailable: {failure}</p>}</div>
+      })}</details>}
+      {packages.map((p)=>p.manifest&&<article key={jobKey(jobReference(p))} style={{borderTop:'1px solid #dce5e7',marginTop:16,paddingTop:16}}><h3>{saved?.study_id===p.study_id&&saved.revision===p.revision?'Frozen report':'Previous frozen report'} · {packageStudyLabel(p.study_id)} · revision {p.revision}</h3>{!surveyOnly&&<p style={word}>Package {p.manifest.package_id} · study {p.study_id}. Later corrections or text do not rewrite this package.</p>}<ul>{p.manifest.files.map((f)=><li key={f.name}><a href={packageFileUrl(p.manifest!,f.name)}>{f.name}</a></li>)}</ul></article>)}<p className="review-studio__subtle">Exports are drafts until field validation.</p>
     </StudioSection>
+  </>
+  const reportsView=<div className="review-studio__view-content">
+    {recordingReportRun&&activeView==='reports'&&
+      <RecordingReportPanel key={recordingReportRun.run_id} run={recordingReportRun}
+        pinnedResults={recordingExportPin?.runId === recordingReportRun.run_id ? recordingExportPin : null}
+        onReleasePin={() => setRecordingExportPin(null)} onOpenReview={()=>navigate('review')}/>}
+    {recordingReportPending
+      ? <p role="status">Recording reports will be available after processing finishes.</p>
+      : recordingReportRun
+      ? <details className="recording-report__existing"><summary>Existing study reports</summary>{existingStudyReports}</details>
+      : existingStudyReports}
   </div>
   const globalStatus=<div className="review-studio__status-controls">
     <div id="live-capture-source" className="review-studio__live-source" style={{display:captureActive?'block':'none',maxWidth:360,width:'100%'}}>
-      <p className="review-studio__subtle">Live raw source · unannotated browser preview. Capture continues across views until Stop; page/camera loss triggers cleanup and a separate server lease fence.</p>
+      <p className="review-studio__subtle">Live camera preview</p>
       <video ref={sourceVideo} autoPlay muted playsInline aria-label="Persistent live browser source preview" style={{display:'block',width:'100%',aspectRatio:'16 / 9',objectFit:'contain',background:'#12252c'}} onLoadedMetadata={(event)=>{const node=event.currentTarget;if(node.videoWidth>0&&node.videoHeight>0)setSourceSize({width:node.videoWidth,height:node.videoHeight})}}/>
     </div>
     {(capture.run||capture.phase!=='stopped')&&<div className="review-studio__feedback" aria-label="Live capture ownership and progress">
-      <p role="status">Live owner {capture.phase} · pending {capturePending?(capture.pending??'geometry'):'none'} · skipped browser samples {capture.skippedSamples}. {capture.run?.capture_origin??'Browser source pending'} · TEST_ONLY, not field accepted.</p>
-      {capture.run&&<><p style={word}>Owner {capture.run.run_id} · epoch {capture.run.source_epoch} · lease remaining {capture.run.lease_seconds_remaining}s · delivery {capture.run.drain_state}.</p><p>Current geometry {capture.run.segment?.geometry_revision??'unavailable'} · accepted {capture.run.segment?.accepted_frames??'unknown'} · journal {capture.run.segment?.journal_pending??'unknown'} · independently read durable last frame {capture.run.segment?.durable_last_frame_id??'unknown'}.</p><p>{capture.run.segment?.counts_state==='configured'?<>Current configured segment only: saved tracks {capture.run.segment.persisted_tracks} · passages {capture.run.segment.passages??'unknown'} · turns {capture.run.segment.turns??'unknown'} · left {capture.run.segment.left??'unknown'} / through {capture.run.segment.through??'unknown'} / right {capture.run.segment.right??'unknown'}.</>:<>Geometry setup required: passage and turning totals are unavailable, not zero. Detector tracking may proceed.</>}</p></>}
+      {surveyOnly?<p role="status">Camera {capture.phase.replaceAll('_',' ')}</p>:<p role="status">Live owner {capture.phase} · pending {capturePending?(capture.pending??'geometry'):'none'} · skipped browser samples {capture.skippedSamples}. {capture.run?.capture_origin??'Browser source pending'} · TEST_ONLY, not field accepted.</p>}
+      {capture.run&&<>{!surveyOnly&&<><p style={word}>Owner {capture.run.run_id} · epoch {capture.run.source_epoch} · lease remaining {capture.run.lease_seconds_remaining}s · delivery {capture.run.drain_state}.</p><p>Current geometry {capture.run.segment?.geometry_revision??'unavailable'} · accepted {capture.run.segment?.accepted_frames??'unknown'} · journal {capture.run.segment?.journal_pending??'unknown'} · independently read durable last frame {capture.run.segment?.durable_last_frame_id??'unknown'}.</p></>}<p>{capture.run.segment?.counts_state==='configured'?<>Current configured segment only: saved tracks {capture.run.segment.persisted_tracks} · passages {capture.run.segment.passages??'unknown'} · turns {capture.run.segment.turns??'unknown'} · left {capture.run.segment.left??'unknown'} / through {capture.run.segment.through??'unknown'} / right {capture.run.segment.right??'unknown'}.</>:<>Save the counting line and turning gates to show totals.</>}</p></>}
       {(capture.error||capture.run?.error_code)&&<p role="alert">Live analysis: {capture.error??capture.run?.error_code}. No recorded-source totals or previous processed image are substituted.</p>}
       <div className="review-studio__actions"><button type="button" disabled={!captureOwner.current||capture.phase==='stopped'&&!capture.pending} onClick={()=>void stopLive()}>Stop live analysis</button>{capturePending&&<button type="button" className="review-studio__secondary" onClick={()=>void reconcileLive()}>Reconcile exact live operation</button>}</div>
     </div>}
     {geometryMessage&&<p role="status">{geometryMessage}</p>}{geometryDirty&&!capturePending&&<button type="button" className="review-studio__secondary" onClick={cancelGeometry}>Discard unsaved geometry draft</button>}
-    {activeFileOwner&&<div className="review-studio__actions"><span role="status">File CPU owner {activeFileOwner.run_id.slice(0,8)} · {activeFileOwner.state} · {activeFileOwner.drain_state}. Capture ownership is independent of the saved review selection.</span><button type="button" onClick={()=>void stopFileOwner()}>Stop active file analysis</button></div>}
+    {activeFileOwner&&<div className="review-studio__actions"><span role="status">{activeFileOwner.recording_completion
+      ? activeFileOwner.recording_completion.review==='preparing' ? 'Preparing track overlays…' : 'Running exploratory vehicle classification…'
+      : <>File analysis {activeFileOwner.run_id.slice(0,8)} · {activeFileOwner.state} · {activeFileOwner.drain_state}. Capture ownership is independent of the saved review selection.</>}</span><button type="button" onClick={()=>void stopFileOwner()}>Stop active file analysis</button></div>}
     {loading&&<p role="status">Loading declared inputs and saved data…</p>}{busy&&<p role="status">{busy}…</p>}
+    {evidenceViewVisible&&reviewCatalogStatus==='loading'&&<p role="status">Refreshing saved recordings…</p>}
+    {evidenceViewVisible&&reviewCatalogStatus==='failed'&&<p role="status">Saved recordings could not be refreshed. Select Review to retry.</p>}
     {error&&<p className="review-studio__feedback review-studio__feedback--error" role="alert">{error}</p>}{notice&&<p className="review-studio__feedback" role="status">{notice}</p>}
-    {runError&&<p className="review-studio__feedback review-studio__feedback--error" role="alert">Run status unavailable: {runError}</p>}
+    {runError&&<div className="review-studio__feedback review-studio__feedback--error">
+      <p role="alert">Run status unavailable: {runError}</p>
+      <button type="button" className="review-studio__secondary" disabled={disabled||!runId||runStatusRetrying}
+        onClick={()=>{setRunStatusRetrying(true);setRunRetry((retry)=>retry+1)}}>Retry selected run status</button>
+    </div>}
+    {activeView==='review'&&summaryError&&<div className="review-studio__feedback review-studio__feedback--error">
+      <p role="alert">Review summary unavailable: {summaryError}{summary?' The last verified totals are still shown.':''}</p>
+      <button type="button" className="review-studio__secondary" disabled={disabled||pending!==null||summaryLoading||!reviewReady(selectedRun)}
+        onClick={()=>{if(reviewReady(selectedRun)&&!pending)void loadReviewSummary(selectedRun)}}>Retry review summary</button>
+    </div>}
     {run?.error_code&&<p className="review-studio__feedback review-studio__feedback--error" role="alert">Run failure: {run.error_code}. Retained accepted data is not erased.</p>}
-    {summaryError&&<p role="status">Review summary unavailable: {summaryError}</p>}{queueError&&<p role="status">Queue unavailable: {queueError}</p>}{jobError&&<p role="alert">Package status unavailable: {jobError}</p>}
     {reviewMessage&&<p className="review-studio__feedback" role="status">{reviewMessage}</p>}
-    {selectedKind==='recorded'&&run&&<div className="review-studio__actions"><span role="status">Run {run.state} · accepted {run.accepted_frames} / processed {run.processed_frames} · rejected {run.rejected_frames} · pending journal {run.journal_pending??'unknown'} · {run.drain_state}. File analysis only; partial TEST_ONLY.</span>
+    {(!surveyOnly||activeStates.has(run?.state??'')||runError)&&selectedKind==='recorded'&&run&&<div className="review-studio__actions"><span role="status">Run {run.state} · accepted {run.accepted_frames} / processed {run.processed_frames} · rejected {run.rejected_frames} · pending journal {run.journal_pending??'unknown'} · {run.drain_state}. File analysis only; partial TEST_ONLY.</span>
       <button type="button" disabled={disabled||!activeStates.has(run.state)} onClick={stopOwnedRun}>Stop selected run</button>
       <button type="button" className="review-studio__secondary" disabled={disabled} onClick={()=>void action('Reloading saved run',(signal)=>api.run(run.run_id,signal),acceptRun)}>Reload run status</button>
     </div>}
-    {selectedKind==='live_segment'&&closedLive&&<p role="status">Saved closed live selection {closedLive.run_id.slice(0,8)} · {closedLive.accepted_frames} accepted frames · {closedLive.persisted_passages} passages · {closedLive.persisted_turns} turns · drained. This saved source is separate from any current capture owner.</p>}
+    {!surveyOnly&&selectedKind==='live_segment'&&closedLive&&<p role="status">Saved closed live selection {closedLive.run_id.slice(0,8)} · {closedLive.accepted_frames} accepted frames · {closedLive.persisted_passages} passages · {closedLive.persisted_turns} turns · drained. This saved source is separate from any current capture owner.</p>}
     {dirty&&!pending&&<button type="button" className="review-studio__secondary" disabled={disabled} onClick={discardStudyDraft}>Discard unsaved study draft</button>}
     {reviewDirty&&!pending&&<button type="button" className="review-studio__secondary" disabled={disabled} onClick={discardReviewDraft}>Discard unsaved review draft</button>}
     {supersededHead&&<button type="button" className="review-studio__secondary" disabled={disabled} onClick={acceptSupersedingHead}>Use newer saved head and discard retained draft</button>}
@@ -520,41 +981,70 @@ export default function PrototypeApp() {
   </div>
   const currentSummary=summary?.run_id===runId&&summary.session_id===selectedRun?.session_id&&summary.run_manifest_sha256===selectedRun?.run_manifest_sha256?summary:null
   const selectedEvidence=evidenceTarget&&review&&sameReviewTarget(evidenceTarget,review.target)?evidenceTarget:null
-  const media=<>
+  const preparedRun=importedRecording&&run&&reviewReady(run)?run:null
+  // Completion polled during classification can change status without replacing saved playback evidence.
+  const importedReview=useMemo(()=>preparedRun,[preparedRun?.run_id,preparedRun?.session_id,
+    preparedRun?.run_manifest_sha256,preparedRun?.input_sha256,preparedRun?.retention?.sha256,
+    preparedRun?.source_epoch,preparedRun?.time_base_num,preparedRun?.time_base_den,
+    preparedRun?.first_pts,preparedRun?.accepted_frames])
+  const focusedTrack=review?.target.session_id===importedReview?.session_id?review?.target.source_track_id??null:null
+  const jump=trackJump&&trackJump.runId===importedReview?.run_id&&trackJump.trackId===review?.target.track_id?trackJump:null
+  const thumbnails=(cohort?.run_id===runId?cohort.items:[]).filter((item)=>item.target.evidence!==null).slice(0,6)
+  const showRecording=mediaMode==='recording'||(importedReview!==null&&!selectedEvidence?.evidence)
+  const media=surveyOnly&&!selectedRun?<p className="review-studio__feedback">Choose a completed recording or live segment to review.</p>:<>
     <div role="group" aria-label="Recording and retained target evidence" className="review-studio__media-tabs">
-      <button type="button" aria-pressed={mediaMode==='evidence'} onClick={()=>setMediaMode('evidence')}>Selected target evidence</button>
-      {selectedKind==='recorded'&&<button type="button" aria-pressed={mediaMode==='recording'} onClick={()=>setMediaMode('recording')}>Recording playback</button>}
+      {selectedKind==='recorded'&&<button type="button" aria-pressed={showRecording} onClick={()=>{preserveRecordingPosition();setMediaMode('recording')}}>Recording playback</button>}
+      <button type="button" aria-pressed={!showRecording} disabled={importedReview!==null&&!selectedEvidence?.evidence}
+        onClick={()=>{preserveRecordingPosition();setMediaMode('evidence')}}>{surveyOnly?'Vehicle image':'Selected target evidence'}</button>
+      {importedReview&&review&&focusedTrack!==null&&<button type="button" className="review-studio__secondary" onClick={()=>{
+        preserveRecordingPosition()
+        setTrackJump((last)=>({runId:importedReview.run_id,trackId:review.target.track_id,sourceTrackId:focusedTrack,serial:(last?.serial??0)+1}))
+        setMediaMode('recording')
+      }}>Show track in recording</button>}
     </div>
-    {selectedKind==='recorded'&&mediaMode==='recording'?<RecordingPlayer key={run?.run_id??'none'} run={run}/>:<EvidenceViewer key={runId+'/'+(review?.target.track_id??'none')} runId={runId} target={selectedEvidence} liveBinding={closedLive}/>}
-    <p className="review-studio__subtle">{selectedKind==='live_segment'?'Closed live target JPEGs use server-observed receive time and browser diagnostic media time, not native PTS or a retained recording.':'Retained target evidence is separate. Recording playback uses only admitted, exactly frame-matched tracking.'}</p>
-    <div role="list" aria-label="Actual retained target evidence thumbnails" className="review-studio__evidence-strip">
-      {(cohort?.run_id===runId?cohort.items:[]).slice(0,6).map((item)=><div role="listitem" className="review-studio__evidence-card" key={item.target.track_id}>
-        <EvidenceViewer compact runId={runId} target={item.target} liveBinding={closedLive}/>
-        <button type="button" disabled={navigationLocked} aria-pressed={review?.target.track_id===item.target.track_id} onClick={()=>chooseTarget(item.target.track_id)}>Track #{item.target.source_track_id??'unknown'}</button>
-      </div>)}
-    </div>
+    {importedReview&&showRecording?
+      <div onPointerDownCapture={preserveRecordingPosition} onKeyDownCapture={preserveRecordingPosition} onPlayCapture={preserveRecordingPosition}>
+      <RecordingTrajectoryPlayer key={sourceKey??importedReview.run_id} run={importedReview} jump={jump} focusedTrack={focusedTrack}
+        onTrackPresented={evidenceViewVisible?(presented)=>{if(presented===currentTrackJump.current)attestReviewEvidence(evidenceScope)}:undefined}/></div>:
+      selectedKind==='recorded'&&mediaMode==='recording'?<RecordingPlayer key={run?.run_id??'none'} run={run} surveyOnly={surveyOnly}/>:
+        <EvidenceViewer key={importedReview&&evidenceScope?evidenceScope:runId+'/'+(review?.target.track_id??'none')} runId={runId} target={selectedEvidence} liveBinding={closedLive} surveyOnly={surveyOnly}
+          onEvidenceReady={importedReview&&evidenceViewVisible?()=>attestReviewEvidence(evidenceScope):undefined}/>}
+    {importedReview&&review&&!selectedEvidence?.evidence&&<p className="review-studio__subtle">No still image was saved for this track. Use Show track in recording to review the video.</p>}
+    {!surveyOnly&&<p className="review-studio__subtle">{selectedKind==='live_segment'?'Closed live target JPEGs use server-observed receive time and browser diagnostic media time, not native PTS or a retained recording.':'Retained target evidence is separate. Recording playback uses only admitted, exactly frame-matched tracking.'}</p>}
+    {thumbnails.length>0&&<>
+      {importedReview&&showRecording&&<p className="review-studio__subtle">Saved stills from the queue</p>}
+      <div role="list" aria-label="Actual retained target evidence thumbnails" className="review-studio__evidence-strip">
+        {thumbnails.map((item)=><div role="listitem" className="review-studio__evidence-card" key={item.target.track_id}>
+          <EvidenceViewer compact runId={runId} target={item.target} liveBinding={closedLive}/>
+          <button type="button" disabled={navigationLocked} aria-pressed={review?.target.track_id===item.target.track_id} onClick={()=>chooseTarget(item.target.track_id)}>Track #{item.target.source_track_id??'unknown'}</button>
+        </div>)}
+      </div>
+    </>}
   </>
   const reviewDetails=<>
     {loading&&<p role="status">Loading saved runs…</p>}{busy&&<p role="status">{busy}…</p>}{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
-    <p>Actor labels are declared, not authenticated human validation. Automated walkthrough entries must identify “Automated prototype walkthrough”. No classifier confidence is invented.</p>
+    {!surveyOnly&&<p>Actor labels are declared, not authenticated human validation. Automated walkthrough entries must identify “Automated prototype walkthrough”. No classifier confidence is invented.</p>}
     {reviewDirty&&!pending&&<button type="button" disabled={disabled} onClick={discardReviewDraft}>Discard unsaved review draft</button>}
     {supersededHead&&<button type="button" disabled={disabled} onClick={acceptSupersedingHead}>Use newer saved head and discard retained draft</button>}
     {pending&&<p role="status">Retained {pending.kind} operation. {pending.kind==='review'&&Object.hasOwn(pending,'ack')?'Known committed ACK; reconciliation retries reads only.':'Further writes and target navigation remain locked.'}</p>}
-    {review&&<><p style={word}>Run {runId} · track {review.target.track_id} · session {review.target.session_id??'unknown'} · raw label {review.target.observed_label??'unknown'} · head {review.head_revision}</p>
+    {review&&<>{!surveyOnly&&<p style={word}>Run {runId} · track {review.target.track_id} · session {review.target.session_id??'unknown'} · raw label {review.target.observed_label??'unknown'} · head {review.head_revision}</p>}
       <h4>Saved assignment history</h4>{review.items.map((r)=><p key={r.operation_id}>Revision {r.review_revision}: {r.study_class??'UNKNOWN'} · {r.actor} · {r.entry_origin} · {r.recorded_at}<br/>{r.reason}</p>)}
     </>}
-    <button type="button" disabled={disabled||pending!==null||reviewDirty||!review||!selectedRun} onClick={()=>{const run=selectedRun;if(run&&review)void action('Reloading review history',(s)=>api.review(run.run_id,review.target.track_id,s),applyReview)}}>Reload saved review history</button>
-    <button type="button" disabled={disabled||pending!==null||reviewDirty||!closedSource(selectedRun)} onClick={()=>{const run=selectedRun;if(!run||!allowUserTransition())return;void action('Refreshing current queue and summary',async(s)=>({q:await queueThrough(run,s,review?.target.track_id),m:checkSummary(await readSummary(run,s),run)}),({q,m})=>{setCohort(q);setSummary(m);setSummaryError(null);setQueueError(null)})}}>Refresh queue and review summary</button>
+    <button type="button" disabled={disabled||pending!==null||reviewDirty||historyLoading||!review||!reviewReady(selectedRun)} onClick={()=>{const selected=selectedRun;if(reviewReady(selected)&&review&&!reviewDirty&&!pending)void loadTargetHistory(selected,review.target.track_id,selectedEvidence??undefined)}}>Reload saved review history</button>
+    {!summaryError&&<button type="button" disabled={disabled||pending!==null||summaryLoading||!reviewReady(selectedRun)} onClick={()=>{if(reviewReady(selectedRun)&&!pending)void loadReviewSummary(selectedRun)}}>Refresh review summary</button>}
   </>
   return <ReviewStudio
     modeLabel={selectedKind==='live_segment'?'Stopped live segment · server-observed time':undefined}
-    recording={{title:saved?.name??(selectedKind==='live_segment'?'Stopped live segment review':'Traffic recording review'),kindLabel:selectedKind==='live_segment'?'Live segment':undefined,sourceLabel:selectedKind==='live_segment'?(closedLive?`Closed browser segment · ${closedLive.capture_origin}`:'Select a closed live segment'):(catalog?.inputs.find((item)=>item.input_id===run?.input_id)?.label??run?.input_id??'Select a saved recorded run'),dateLabel:selectedKind==='live_segment'?(closedLive?.observed_start?'Server-observed '+closedLive.observed_start.split('T')[0]:'Server-observed date unavailable'):(run?'Declared '+run.origin.split('T')[0]:'Date unavailable'),durationLabel:selectedKind==='live_segment'?'Partial receive-clock evidence':run?.retention?.duration_seconds!=null?`${run.retention.duration_seconds.toFixed(1)}s ${run.retention.duration_basis==='measured_metadata'?'measured':run.retention.duration_basis==='declared'?'declared':'(basis unknown)'}`:'Duration unavailable',statusLabel:selectedRun?`${selectedRun.state} · partial TEST_ONLY`:'No saved source selected',selection:<div className="review-studio__actions"><label className="review-studio__run-select"><span>Saved recording</span><select aria-label="Review studio saved run" disabled={navigationLocked||dirty} value={selectedKind==='recorded'?runId:''} onChange={(event)=>selectRun(event.target.value)}><option value="">Select saved run</option>{runs.map((r)=><option key={r.run_id} value={r.run_id}>{r.input_id} · {r.state} · {r.run_id.slice(0,8)}</option>)}</select></label><label className="review-studio__run-select"><span>Closed live segment</span><select aria-label="Review studio closed live segment" disabled={navigationLocked} value={selectedKind==='live_segment'?runId:''} onChange={(event)=>selectRun(event.target.value,'live_segment')}><option value="">Select closed segment</option>{closedLive&&!closedSegments.some((item)=>item.run_id===closedLive.run_id)&&<option value={closedLive.run_id}>{closedLive.run_id.slice(0,8)} · geometry {closedLive.geometry_revision}</option>}{closedSegments.map((item)=><option key={item.run_id} value={item.run_id}>{item.run_id.slice(0,8)} · geometry {item.geometry_revision} · {item.capture_origin}</option>)}</select></label><button type="button" className="review-studio__secondary" disabled={navigationLocked} onClick={()=>refreshClosedSegments()}>Refresh closed segments</button>{closedCursor&&<button type="button" disabled={navigationLocked} onClick={()=>refreshClosedSegments(true)}>More closed segments</button>}</div>}}
-    metrics={{tracks:currentSummary?.total_tracks??null,crossings:currentSummary?.crossings??null,turns:currentSummary?.turns??null,left:currentSummary?.left??null,through:currentSummary?.through??null,right:currentSummary?.right??null,crossing_classes:currentSummary?.crossing_classes??null,provenance:summaryError??(selectedKind==='live_segment'?'Saved closed live segment only; current operator heads, separate passage/turn populations. Partial server receive clock and declared browser/fixture origin, not physical capture UTC or field acceptance.':'Actual current operator heads; tracks, crossings and turns are separate populations. Recorded test geometry and declared clock, not field acceptance.')}}
+    recording={{title:saved?.name??(selectedKind==='live_segment'?'Stopped live segment review':'Traffic recording review'),kindLabel:selectedKind==='live_segment'?'Live segment':undefined,sourceLabel:selectedKind==='live_segment'?(closedLive?`Closed browser segment · ${closedLive.capture_origin}`:'Select a closed live segment'):(catalog?.inputs.find((item)=>item.input_id===run?.input_id)?.label??(importedRecording?'Imported recording':run?.input_id)??'Select a saved recorded run'),dateLabel:selectedKind==='live_segment'?(closedLive?.observed_start?'Server-observed '+closedLive.observed_start.split('T')[0]:'Server-observed date unavailable'):(importedRecording?'Capture date unknown':run?'Declared '+run.origin.split('T')[0]:'Date unavailable'),durationLabel:selectedKind==='live_segment'?'Partial receive-clock evidence':run?.retention?.duration_seconds!=null?`${run.retention.duration_seconds.toFixed(1)}s ${run.retention.duration_basis==='measured_metadata'?'measured':run.retention.duration_basis==='declared'?'declared':'(basis unknown)'}`:'Duration unavailable',statusLabel:selectedRun?`${selectedRun.state} · partial TEST_ONLY`:'No saved source selected',selection:<div className="review-studio__actions"><label className="review-studio__run-select"><span>Saved recording</span><select aria-label="Review studio saved run" disabled={navigationLocked||dirty} value={selectedKind==='recorded'?runId:''} onChange={(event)=>selectRun(event.target.value)}><option value="">Select saved run</option>{runs.map((r)=><option key={r.run_id} value={r.run_id}>{isImportedRecording(r.input_id)?(catalog?.inputs.find((input)=>input.input_id===r.input_id)?.label??'Imported recording'):r.input_id} · {r.state} · {r.run_id.slice(0,8)}</option>)}</select></label><label className="review-studio__run-select"><span>Closed live segment</span><select aria-label="Review studio closed live segment" disabled={navigationLocked} value={selectedKind==='live_segment'?runId:''} onChange={(event)=>selectRun(event.target.value,'live_segment')}><option value="">Select closed segment</option>{closedLive&&!closedSegments.some((item)=>item.run_id===closedLive.run_id)&&<option value={closedLive.run_id}>{closedLive.run_id.slice(0,8)} · geometry {closedLive.geometry_revision}</option>}{closedSegments.map((item)=><option key={item.run_id} value={item.run_id}>{item.run_id.slice(0,8)} · geometry {item.geometry_revision} · {item.capture_origin}</option>)}</select></label><button type="button" className="review-studio__secondary" disabled={navigationLocked} onClick={()=>refreshClosedSegments()}>Refresh closed segments</button>{closedCursor&&<button type="button" disabled={navigationLocked} onClick={()=>refreshClosedSegments(true)}>More closed segments</button>}</div>}}
+    metrics={{movementCoverage:importedRecording?'unconfigured':undefined,tracks:currentSummary?.total_tracks??null,crossings:importedRecording?null:currentSummary?.crossings??null,turns:importedRecording?null:currentSummary?.turns??null,left:importedRecording?null:currentSummary?.left??null,through:importedRecording?null:currentSummary?.through??null,right:importedRecording?null:currentSummary?.right??null,crossing_classes:importedRecording?null:currentSummary?.crossing_classes??null,provenance:summaryError??(selectedKind==='live_segment'?'Saved closed live segment only; current operator heads, separate passage/turn populations. Partial server receive clock and declared browser/fixture origin, not physical capture UTC or field acceptance.':importedRecording?'Measurement packages use their own configured lines, routes and time ranges.':'Actual current operator heads; tracks, crossings and turns are separate populations. Recorded test geometry and declared clock, not field acceptance.')}}
+    measurements={importedReview&&!recordingReportPending&&<SavedRecordingMeasurements key={sourceKey??importedReview.run_id} run={importedReview} onReports={()=>navigate('reports')}/>}
     media={media}
-    review={{target:review?.target??null,reviewed:review?.current_review!==null&&review?.current_review!==undefined,head_revision:review?.head_revision??0,draft:reviewDraft,locked:locked,pending:pending?.kind==='review',message:reviewMessage??error??busy??notice,onDraftChange:changeReviewDraft,onPrevious:()=>stepTarget(-1),onNext:()=>stepTarget(1),onSaveNext:saveAndNext,onReconcile:reconcile}}
-    queue={{items:cohort?.run_id===runId?cohort.items:[],selected_track_id:review?.target.track_id??null,loading:queueLoading,next_cursor:cohort?.run_id===runId?cohort.next_cursor:null,complete:queueComplete,total_tracks:currentSummary?.total_tracks??null,reviewed_count:currentSummary?.reviewed_tracks??null,error:queueError,onSelect:chooseTarget,onLoadMore:loadMoreQueue}}
-    reportAction={{label:'Prepare report',disabled:disabled,onClick:()=>navigate('reports')}}
+    review={{target:review?.target??null,reviewed:review?.current_review!==null&&review?.current_review!==undefined,saved_class:review?.current_review?.study_class??null,head_revision:review?.head_revision??0,draft:reviewDraft,locked:locked,pending:pending?.kind==='review',message:reviewMessage??error??busy??notice,historyError:historyError?.detail??null,historyLoading,evidenceRequired,detectorSuggestsNonVehicle:detectorSuggestsNonVehicle(review?.target.observed_label??null),onRetryHistory:retryHistory,onDraftChange:changeReviewDraft,onPrevious:()=>stepTarget(-1),onNext:()=>stepTarget(1),onSkip:skipTarget,onSaveNext:saveAndNext,onReconcile:reconcile}}
+    queue={{items:cohort?.items??[],loaded:cohort!==null,selected_track_id:review?.target.track_id??null,loading:queueLoading,next_cursor:cohort?.next_cursor??null,complete:queueComplete,total_tracks:currentSummary?.total_tracks??null,reviewed_count:currentSummary?.reviewed_tracks??null,error:queueError?.detail??null,onRetry:retryQueue,onSelect:chooseTarget,onLoadMore:loadMoreQueue}}
+    reportAction={{label:'Prepare report',disabled:disabled||recordingReportPending,onClick:()=>navigate('reports')}}
     activeView={activeView} onNavigate={navigate} status={globalStatus} views={{recordings:recordingsView,results:resultsView,reports:reportsView}}
+    visitorInvitations={VisitorInvitations && <VisitorInvitations visible={activeView==='recordings'&&!operationsActive} onOpenRegistry={Operations?()=>openOperations('registry'):undefined}/>}
+    operations={Operations && {active:operationsActive,open:()=>openOperations(),content:operationsSection&&<Operations visible={operationsActive} section={operationsSection} onSectionChange={setOperationsSection}/>}}
     reviewDetails={reviewDetails}/>
 }
 
@@ -652,7 +1142,7 @@ function matchPresentedTrackingFrame(history:TrackingHistory,mediaTime:number):T
   }
   return match
 }
-function RecordingPlayer({run}:{run:FileRun|null}){
+function RecordingPlayer({run,surveyOnly=false}:{run:FileRun|null;surveyOnly?:boolean}){
   const video=useRef<HTMLVideoElement|null>(null),stage=useRef<HTMLDivElement|null>(null),generation=useRef(0)
   const [failed,setFailed]=useState(false),[history,setHistory]=useState<TrackingHistory|null>(null)
   const [trackingMessage,setTrackingMessage]=useState('Loading accepted tracking history…')
@@ -729,11 +1219,11 @@ function RecordingPlayer({run}:{run:FileRun|null}){
     </div>
     {failed&&<p role="alert">Retained recording could not be played. No alternate or previous-run media is substituted.</p>}
     <figcaption>{frame?`Presented accepted frame ${frame.frame_id} · ${frame.objects.length} actual tracking objects`:'Retained recording · no matched tracking frame displayed.'}</figcaption>
-    <p className="review-studio__subtle">{trackingMessage} Detector track IDs/labels are not operator LV/MV/HV/MC assignments. Dashed boxes are tentative.</p>
-    <details><summary>Frame details</summary><p>Playback boxes come only from the admitted accepted-frame index and the browser's presented media time, with at most1microsecond native-PTS tolerance. Missing/unsupported/seek states have no boxes; review JPEGs never supply playback history. File playback only.</p><p style={word}>Retained SHA256 {run.retention?.sha256??'unavailable'} · declared origin {run.origin} ({run.origin_kind}), not authenticated capture UTC.</p>{history&&<p style={word}>Session {history.session_id} · epoch {history.source_epoch} · source base {history.time_base_num}/{history.time_base_den} · media zero PTS {history.media_zero_pts}<br/>Raw log SHA256 {history.raw_log_sha256}<br/>Timeline metadata SHA256 {history.metadata_sha256}</p>}</details>
+    <p className="review-studio__subtle">{trackingMessage}{!surveyOnly&&' Detector track IDs/labels are not operator LV/MV/HV/MC assignments. Dashed boxes are tentative.'}</p>
+    {!surveyOnly&&<details><summary>Frame details</summary><p>Playback boxes come only from the admitted accepted-frame index and the browser's presented media time, with at most1microsecond native-PTS tolerance. Missing/unsupported/seek states have no boxes; review JPEGs never supply playback history. File playback only.</p><p style={word}>Retained SHA256 {run.retention?.sha256??'unavailable'} · declared origin {run.origin} ({run.origin_kind}), not authenticated capture UTC.</p>{history&&<p style={word}>Session {history.session_id} · epoch {history.source_epoch} · source base {history.time_base_num}/{history.time_base_den} · media zero PTS {history.media_zero_pts}<br/>Raw log SHA256 {history.raw_log_sha256}<br/>Timeline metadata SHA256 {history.metadata_sha256}</p>}</details>}
   </figure>
 }
-function ProcessingObserver({run,paused}:{run:FileRun;paused:boolean}) {
+function ProcessingObserver({run,paused,surveyOnly=false}:{run:FileRun;paused:boolean;surveyOnly?:boolean}) {
   const [view,setView]=useState<{snapshot:ProcessingSnapshot|null;url:string|null;error:string|null}>({snapshot:null,url:null,error:null})
   const latestRun=useRef(run), generation=useRef(0), lastRequest=useRef(-Infinity), flight=useRef<Promise<void>|null>(null)
   const urls=useRef<{shown:string|null;pending:string|null}>({shown:null,pending:null})
@@ -794,22 +1284,29 @@ function ProcessingObserver({run,paused}:{run:FileRun;paused:boolean}) {
   const snapshot=!paused&&view.snapshot?.run_id===run.run_id&&view.snapshot.session_id===run.session_id?view.snapshot:null
   const frame=snapshot?.frame, lastAccepted=!activeStates.has(run.state)||(snapshot!==null&&!activeStates.has(snapshot.state))
   return <section aria-labelledby="recorded-processing-title" style={{marginTop:20}}>
-    <h3 id="recorded-processing-title">Recorded CPU processing</h3>
-    <p className="review-studio__subtle">TEST_ONLY recorded traffic clip and diagnostic geometry, not a live camera or field-accepted analysis. Start/Stop selected run controls processing; this observer only reads accepted results.</p>
+    <h3 id="recorded-processing-title">{run.recording_execution_profile ? 'Recording analysis with CPU + GPU' : 'Recording analysis on CPU'}</h3>
+    {!surveyOnly&&<p className="review-studio__subtle">TEST_ONLY recorded traffic clip and diagnostic geometry, not a live camera or field-accepted analysis. Start/Stop selected run controls processing; this observer only reads accepted results.</p>}
     {paused?<p role="status">Processing observation paused during the current operation.</p>:view.error?<p role="alert" className="review-studio__feedback review-studio__feedback--error">Processing observation unavailable: {view.error} No previous image or zero counts are substituted.</p>:!snapshot?<p role="status">Waiting for a confirmed processing observation.</p>:<>
       <p>Accepted processing progress: processed {snapshot.accepted_status.processed_frames} · accepted {snapshot.accepted_status.accepted_frames} · rejected {snapshot.accepted_status.rejected_frames} · journal pending {snapshot.accepted_status.journal_pending??'unknown'}.</p>
-      <p>Independently read durable totals: tracks {snapshot.durable.persisted_tracks} · passages {snapshot.durable.persisted_passages} · turning occurrences {snapshot.durable.persisted_turns} · last persisted frame {snapshot.durable.last_frame_id??'unknown'} · session {snapshot.durable.session_closed?'closed':'open'} · delivery {snapshot.drain_state}.</p>
-      <p className="review-studio__subtle">Durable totals are not an atomic count cut for the displayed frame. Tracks, passages and turns are separate populations. Generic detector annotations are not automatic LV/MV/HV/MC assignments; review saved tracks below.</p>
-      {frame&&view.url?<figure style={{margin:0}}><div className="review-studio__processing-stage"><img src={view.url} alt="Accepted annotated CPU frame from the selected recorded run" style={{display:'block',width:'100%',height:'100%',objectFit:'contain'}} onError={()=>{if(view.url&&urls.current.shown===view.url){URL.revokeObjectURL(view.url);urls.current.shown=null;setView({snapshot:null,url:null,error:'Displayed processing image failed.'})}}}/></div><figcaption style={word}>{lastAccepted?'Last accepted frame (processing terminal)':'Latest accepted analyzed frame (sampled at most once per second)'} · frame {frame.frame_id}<br/>Run {snapshot.run_id} · session {snapshot.session_id} · camera {frame.camera_id}<br/>Declared file-origin time {frame.timestamp} · native PTS {frame.source_time.pts} × {frame.source_time.time_base_num}/{frame.source_time.time_base_den} · epoch {frame.source_time.epoch}<br/>JPEG {frame.image_width}×{frame.image_height} · source {frame.source_frame_width}×{frame.source_frame_height} · SHA256 {frame.image_sha256}</figcaption></figure>:<p role="status">Accepted image unavailable: {snapshot.frame_unavailable_reason??'not_retained'}. No old-run image is substituted.</p>}
+      <p>Independently read durable totals: tracks {snapshot.durable.persisted_tracks} · {isImportedRecording(run.input_id)
+        ? 'passage and turning counts unavailable'
+        : `passages ${snapshot.durable.persisted_passages} · turning occurrences ${snapshot.durable.persisted_turns}`} · last persisted frame {snapshot.durable.last_frame_id??'unknown'} · session {snapshot.durable.session_closed?'closed':'open'} · delivery {snapshot.drain_state}.</p>
+      {!surveyOnly&&<p className="review-studio__subtle">Durable totals are not an atomic count cut for the displayed frame. Tracks, passages and turns are separate populations. Generic detector annotations are not automatic LV/MV/HV/MC assignments; review saved tracks below.</p>}
+      {frame&&view.url?<figure style={{margin:0}}><div className="review-studio__processing-stage"><img src={view.url} alt="Accepted annotated frame from the selected recording" style={{display:'block',width:'100%',height:'100%',objectFit:'contain'}} onError={()=>{if(view.url&&urls.current.shown===view.url){URL.revokeObjectURL(view.url);urls.current.shown=null;setView({snapshot:null,url:null,error:'Displayed processing image failed.'})}}}/></div><figcaption style={word}>{surveyOnly?'Latest processed frame':<>{lastAccepted?'Last accepted frame (processing terminal)':'Latest accepted analyzed frame (sampled at most once per second)'} · frame {frame.frame_id}<br/>Run {snapshot.run_id} · session {snapshot.session_id} · camera {frame.camera_id}<br/>Declared file-origin time {frame.timestamp} · native PTS {frame.source_time.pts} × {frame.source_time.time_base_num}/{frame.source_time.time_base_den} · epoch {frame.source_time.epoch}<br/>JPEG {frame.image_width}×{frame.image_height} · source {frame.source_frame_width}×{frame.source_frame_height} · SHA256 {frame.image_sha256}</>}</figcaption></figure>:<p role="status">Accepted image unavailable: {snapshot.frame_unavailable_reason??'not_retained'}. No old-run image is substituted.</p>}
     </>}
   </section>
 }
 
-function EvidenceViewer({runId,target,compact=false,liveBinding=null}:{runId:string;target:EvidenceTarget|null;compact?:boolean;liveBinding?:ClosedLiveRunBinding|null}) {
+function EvidenceViewer({runId,target,compact=false,liveBinding=null,surveyOnly=false,onEvidenceReady}:{runId:string;target:EvidenceTarget|null;compact?:boolean;liveBinding?:ClosedLiveRunBinding|null;surveyOnly?:boolean;onEvidenceReady?():void}) {
   const evidence=target?.evidence??null
   const key=evidence&&target?`${runId}/${target.track_id}/${evidence.evidence_id}`:null
   const [image,setImage]=useState<{key:string;url:string|null;state:'loading'|'decoding'|'ready'|'failed';error:string|null}|null>(null)
   const [focus,setFocus]=useState(false)
+  const current=image?.key===key?image:null
+  useEffect(()=>{
+    const box=evidence?.bbox_normalized
+    if(current?.state==='ready'&&box&&box[2]>box[0]&&box[3]>box[1])onEvidenceReady?.()
+  },[current?.state,evidence,onEvidenceReady])
   useEffect(()=>{
     if(!key||!evidence||!target)return
     let disposed=false,objectUrl:string|null=null
@@ -824,20 +1321,48 @@ function EvidenceViewer({runId,target,compact=false,liveBinding=null}:{runId:str
     }).catch((e)=>{if(!disposed&&!controller.signal.aborted)setImage({key,url:null,state:'failed',error:message(e)})})
     return()=>{disposed=true;controller.abort();if(objectUrl)URL.revokeObjectURL(objectUrl)}
   },[key,liveBinding?.run_manifest_sha256])
-  if(!target)return <p className="review-studio__feedback" role="status">Review-image metadata is not loaded for this target. Reload the saved cohort; no previous target image is used.</p>
+  if(!target)return <p className="review-studio__feedback" role="status">{surveyOnly?'Select a vehicle to view its image.':'Review-image metadata is not loaded for this target. Reload the saved cohort; no previous target image is used.'}</p>
   if(!evidence||!key)return <p className="review-studio__feedback" role="status">Representative image unavailable: {target.evidence_unavailable_reason??'unknown'}. Missing or capped images do not imply an assignment; keep the target unresolved when evidence is unclear.</p>
-  const current=image?.key===key?image:null,box=evidence.bbox_normalized
+  const box=evidence.bbox_normalized
   const imageAspect=evidence.image_width/evidence.image_height,imageHeightLimit=compact?85:450
   return <figure style={{margin:0}} aria-label={compact?'Actual retained target evidence thumbnail':'Retained vehicle review evidence'} data-run-id={runId} data-track-id={target.track_id} data-evidence-id={evidence.evidence_id} data-image-state={current?.state??'loading'}>
     {(!current||current.state==='loading'||current.state==='decoding')&&<p role="status">Loading and verifying this target’s retained image…</p>}
     {current?.state==='failed'&&<p className="review-studio__feedback review-studio__feedback--error" role="alert">Image unavailable: {current.error}. No substitute or previous-target photo is shown.</p>}
     {current?.url&&current.state!=='failed'&&<div className="review-studio__frame-content" data-image-content="true" data-image-aspect={`${evidence.image_width}/${evidence.image_height}`} style={{position:'relative',width:`min(100%, ${imageHeightLimit*imageAspect}px)`,maxWidth:'100%',aspectRatio:`${evidence.image_width} / ${evidence.image_height}`,marginInline:'auto'}}>
-      <img key={key} className="review-studio__frame-image" src={current.url} alt={`Actual worker frame ${evidence.frame_id}, selected source track ${evidence.source_track_id}`} style={{display:'block',width:'100%',height:'100%',maxHeight:'none',objectFit:'contain',visibility:current.state==='ready'?'visible':'hidden'}} onLoad={(event)=>{const valid=event.currentTarget.naturalWidth===evidence.image_width&&event.currentTarget.naturalHeight===evidence.image_height;setImage((old)=>old?.key===key?{...old,state:valid?'ready':'failed',error:valid?null:'Encoded dimensions do not match retained evidence.'}:old)}} onError={()=>setImage((old)=>old?.key===key?{...old,state:'failed',error:'The retained JPEG could not be decoded.'}:old)}/>
+      <img key={key} className="review-studio__frame-image" src={current.url} alt={`Actual worker frame ${evidence.frame_id}, selected source track ${evidence.source_track_id}`} style={{display:'block',width:'100%',height:'100%',maxHeight:'none',objectFit:'contain',visibility:current.state==='ready'?'visible':'hidden'}} onLoad={(event)=>{
+        const valid=event.currentTarget.naturalWidth===evidence.image_width&&event.currentTarget.naturalHeight===evidence.image_height
+        setImage((old)=>old?.key===key?{...old,state:valid?'ready':'failed',error:valid?null:'Encoded dimensions do not match retained evidence.'}:old)
+      }} onError={()=>setImage((old)=>old?.key===key?{...old,state:'failed',error:'The retained JPEG could not be decoded.'}:old)}/>
       {focus&&current.state==='ready'&&<div aria-hidden="true" style={{position:'absolute',pointerEvents:'none',border:'3px solid #ffcf40',boxShadow:'0 0 0 1px #152833',left:`${box[0]*100}%`,top:`${box[1]*100}%`,width:`${(box[2]-box[0])*100}%`,height:`${(box[3]-box[1])*100}%`}}/>}
     </div>}
     {!compact&&current?.state==='ready'&&<label style={{display:'inline-flex',alignItems:'center',gap:8,marginTop:8}}><input type="checkbox" checked={focus} onChange={(event)=>setFocus(event.target.checked)}/>Highlight selected target’s retained bounding box</label>}
     <figcaption style={{...word,fontSize:'.85rem',marginTop:4}}>{compact?`Frame ${evidence.frame_id}`:`Retained evidence · frame ${evidence.frame_id} · track #${evidence.source_track_id}`}</figcaption>
-    {!compact&&<details><summary>Frame details</summary><p style={word}>{evidence.version===2?<>Server receive UTC: {evidence.frame_timestamp_utc}; browser media time {evidence.browser_media_time}s (diagnostic).<br/>Declared origin {evidence.capture_origin} · epoch {evidence.source_epoch} · geometry revision {evidence.geometry_revision}<br/>Geometry SHA256 {evidence.geometry_sha256}; not physical camera capture UTC or native PTS.</>:<>Declared file-origin UTC: {evidence.frame_timestamp_utc} ({evidence.origin_kind}); not authenticated camera capture time.<br/>PTS {evidence.source_time.pts} × {evidence.source_time.time_base_num}/{evidence.source_time.time_base_den} · epoch {evidence.source_time.epoch}</>}<br/>Source dimensions {evidence.source_frame_width}×{evidence.source_frame_height}; retained JPEG {evidence.image_width}×{evidence.image_height}. Raw detector annotations are not operator class confidence.<br/>Run {runId}<br/>Camera {evidence.camera_id}<br/>Session {evidence.session_id}<br/>Track {target.track_id}<br/>Evidence {evidence.evidence_id}<br/>JPEG SHA256 {evidence.image_sha256} · {evidence.image_bytes} bytes</p><p>Private retained evidence, not a continuous timeline or verified seek-to-target mapping. Availability does not prove human review or field accuracy; automated walkthrough entries remain automated.</p></details>}
+    {!compact&&!surveyOnly&&<details><summary>Frame details</summary><p style={word}>{evidence.version===2?<>Server receive UTC: {evidence.frame_timestamp_utc}; browser media time {evidence.browser_media_time}s (diagnostic).<br/>Declared origin {evidence.capture_origin} · epoch {evidence.source_epoch} · geometry revision {evidence.geometry_revision}<br/>Geometry SHA256 {evidence.geometry_sha256}; not physical camera capture UTC or native PTS.</>:<>Declared file-origin UTC: {evidence.frame_timestamp_utc} ({evidence.origin_kind}); not authenticated camera capture time.<br/>PTS {evidence.source_time.pts} × {evidence.source_time.time_base_num}/{evidence.source_time.time_base_den} · epoch {evidence.source_time.epoch}</>}<br/>Source dimensions {evidence.source_frame_width}×{evidence.source_frame_height}; retained JPEG {evidence.image_width}×{evidence.image_height}. Raw detector annotations are not operator class confidence.<br/>Run {runId}<br/>Camera {evidence.camera_id}<br/>Session {evidence.session_id}<br/>Track {target.track_id}<br/>Evidence {evidence.evidence_id}<br/>JPEG SHA256 {evidence.image_sha256} · {evidence.image_bytes} bytes</p><p>Private retained evidence, not a continuous timeline or verified seek-to-target mapping. Availability does not prove human review or field accuracy; automated walkthrough entries remain automated.</p></details>}
   </figure>
 }
-function PreviewTable({table}:{table:TablePreview}){return <details><summary>{table.name} · {table.total_rows} retained rows · preview {table.rows.length}</summary><div style={wrap} role="region" aria-label={table.name} tabIndex={0}><table style={{borderCollapse:'collapse',width:'100%'}}><thead><tr>{table.columns.map((c)=><th key={c} scope="col" style={cell}>{c}</th>)}</tr></thead><tbody>{table.rows.map((row,i)=><tr key={i}>{row.map((v,j)=><td key={j} style={cell}>{v===null?'Unknown':String(v)}</td>)}</tr>)}</tbody></table>{table.rows.length===0&&<p>No rows returned; missing/unknown coverage is not inferred zero.</p>}</div></details>}
+const surveyTables: Record<string, { label: string; columns: string[] }> = {
+  volumes: { label: '15-minute, hourly and daily volumes', columns: ['interval_minutes','source_index','bucket_start_local','observed_passages','coverage'] },
+  class_summary: { label: 'Vehicle classification totals', columns: ['study_class','selected_tracks','reviewed_tracks','observed_passages','movement_status'] },
+  turning_summary: { label: 'Turning movements by route', columns: ['configuration_id','route','observed_turning_events'] },
+  turning_class_summary: { label: 'Turning movements by vehicle class', columns: ['configuration_id','route','study_class','observed_turning_events'] },
+  peak_eligibility: { label: 'AM, PM and site peaks', columns: ['period','status','window_start','window_end','observed_count','reason'] },
+  comparison_daily: { label: 'Daily weekday and weekend counts', columns: ['source_index','local_date','day_kind','observed_passages','excluded','exclusion_reason','coverage'] },
+  comparison_summary: { label: 'Weekday and weekend comparison', columns: ['source_index','day_kind','contributing_date_count','observed_passages','mean_observed_passages_per_contributing_date','coverage','status'] },
+  comparison_status: { label: 'Comparison coverage', columns: ['state','reason','coverage'] },
+}
+
+function PreviewTable({table,surveyOnly=false}:{table:TablePreview;surveyOnly?:boolean}) {
+  const presentation=surveyOnly?surveyTables[table.name]:undefined
+  if(surveyOnly&&!presentation)return null
+  const title=presentation?.label??table.name
+  const columns=table.columns.map((name,index)=>({name,index})).filter(({name})=>!presentation||presentation.columns.includes(name))
+  return <details>
+    <summary>{title}{table.total_rows>table.rows.length?` · ${table.rows.length} of ${table.total_rows} rows`:''}</summary>
+    <div style={wrap} role="region" aria-label={title} tabIndex={0}>
+      {table.rows.length===0?<p>No observations available.</p>:<table style={{borderCollapse:'collapse',width:'100%'}}>
+        <thead><tr>{columns.map(({name})=><th key={name} scope="col" style={cell}>{name.replaceAll('_',' ')}</th>)}</tr></thead>
+        <tbody>{table.rows.map((row,index)=><tr key={index}>{columns.map(({name,index:column})=><td key={name} style={cell}>{row[column]===null?'Unknown':String(row[column])}</td>)}</tr>)}</tbody>
+      </table>}
+    </div>
+  </details>
+}

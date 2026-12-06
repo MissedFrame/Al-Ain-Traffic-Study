@@ -7,7 +7,7 @@ import type { PendingPackageRequest, StudyDocument, StudyEvaluation, StudyPackag
 import './StudyPanel.css'
 
 const pretty = (value: unknown) => JSON.stringify(value, null, 2)
-function StudyPanel({ apiAvailable }: { apiAvailable: boolean }) {
+function StudyPanel({ apiAvailable, surveyOnly = false }: { apiAvailable: boolean; surveyOnly?: boolean }) {
   const [items, setItems] = useState<StudyDocument[]>([])
   const [cameras, setCameras] = useState<RegistryCamera[]>([])
   const [study, setStudy] = useState<StudyDocument | null>(null)
@@ -180,8 +180,8 @@ function StudyPanel({ apiAvailable }: { apiAvailable: boolean }) {
     : files && typeof files === 'object' ? Object.keys(files) : []
 
   return <section className="panel study-panel" aria-labelledby="study-title">
-    <div className="panel-heading"><div><p className="eyebrow">Study preparation and evidence</p><h2 id="study-title">Study workbench</h2></div><strong className="study-draft">Draft · field acceptance blocked</strong></div>
-    <p>Prepare a site pilot, inspect evidence and export reconciled study files. Generic detector labels do not establish LV/MV/HV/MC. A saved draft or test recording does not certify a 72-hour survey.</p>
+    <div className="panel-heading"><h2 id="study-title">{surveyOnly ? 'Capture reports' : 'Study workbench'}</h2><strong className="study-draft">Draft</strong></div>
+    <p>Check survey coverage and calibration before exporting the study.</p>
     {!apiAvailable && <p role="status">Study controls are unavailable until the local API is reachable. Unsaved evidence remains in this view.</p>}
     {error && <p className="study-error" role="alert">{error}</p>}
     {catalogError && <p className="study-error" role="alert">{catalogError}</p>}
@@ -227,10 +227,10 @@ function StudyPanel({ apiAvailable }: { apiAvailable: boolean }) {
         <label>Source start (ISO timestamp with offset)<input disabled={disabled || uncertain} value={scope?.start ?? ''} placeholder="2026-11-11T00:00:00+04:00" onChange={(e) => editScope('start', e.target.value || null)} /></label>
         <label>Source end (exclusive, with offset)<input disabled={disabled || uncertain} value={scope?.end ?? ''} placeholder="2026-11-12T00:00:00+04:00" onChange={(e) => editScope('end', e.target.value || null)} /></label>
       </div>
-      <p>The selected window includes its start and excludes its end. Passage and turning evidence use event timestamps. Speed selection follows each retained snapshot's declared time basis. Observation-timed snapshots use section-traversal completion; historical snapshots retain ingestion-time selection or no captured speed. Unknown observation times remain separate ingestion-scoped diagnostics; their counts are not observation-window denominators or coverage. Inspect the retained basis, diagnostic interval and scope in each package. Video timestamps support elapsed-speed calculations, but declared mappings do not establish physical camera UTC.</p>
+      <p>Use the survey’s local time and UTC offset. The end time is excluded.</p>
       {(scope?.camera_ids.length ?? 0) > 1 && <p role="status">This report selects {scope!.camera_ids.length} cameras: {scope!.camera_ids.map((id) => cameras.find((camera) => camera.id === id)?.name ?? id).join('; ')}. Choosing a camera above replaces this multi-camera selection; advanced evidence retains the full list.</p>}
-      <details><summary>Advanced study evidence: permissions, reviewed references and calibration</summary>
-        <p>Record the reviewed protocol, permission references, physical-vehicle inventory, source-linked predictions and measured calibration. Leave unknown values empty. Approval fields are metadata; they do not grant recording permission or certify a study.</p>
+      <details><summary>Calibration and validation evidence</summary>
+        <p>Enter measured calibration, permission references, and manual validation evidence. Leave unknown values blank.</p>
         <label>Study evidence document<textarea spellCheck={false} disabled={disabled || uncertain} value={draft} onChange={(e) => changeEvidence(e.target.value)} /></label>
       </details>
       <details><summary>Derive speeds from a saved tracking trace</summary>
@@ -268,11 +268,11 @@ function StudyPanel({ apiAvailable }: { apiAvailable: boolean }) {
           void run('Building draft study package; recording and camera controls remain independent', true,
             (signal) => submitPackageRequest(request, signal), { id: study.study_id, create: false, jobId, jobRevision: study.revision })
         }}>Build draft Excel / CSV / PDF</button>
-        <button className="button button--secondary" disabled={disabled || dirty || uncertain} onClick={() => void run('Rehearsing draft recovery', true, async (signal) => { const result = await rehearseStudyRecovery(study.study_id, signal); if (mounted.current) setRecovery(result.recovery) })}>Rehearse draft recovery</button>
+        {!surveyOnly && <button className="button button--secondary" disabled={disabled || dirty || uncertain} onClick={() => void run('Rehearsing draft recovery', true, async (signal) => { const result = await rehearseStudyRecovery(study.study_id, signal); if (mounted.current) setRecovery(result.recovery) })}>Rehearse draft recovery</button>}
       </div>
       {dirty && <p role="status">Unsaved changes. Save or explicitly reload before evaluation, recording or export.</p>}
-      <details open={packageJobId ? true : undefined}><summary>Package job status and recovery</summary>
-        <p>Large exports run as one local job. Closing this view stops polling; it does not claim the server job stopped. Reopen the saved study and check its job ID. Interrupted jobs require an explicit new request.</p>
+      <details open={packageJobId ? true : undefined}><summary>Resume an export</summary>
+        <p>Enter the ID of an export you already started.</p>
         <div className="study-form"><label>Package job ID<input maxLength={36} value={packageJobId} disabled={disabled || uncertain} onChange={(e) => setPackageJobId(e.target.value)} /></label>
           <button className="button button--secondary" disabled={disabled || !packageJobId || dirty} onClick={() => {
             const targetId = uncertainWrite?.jobId ? uncertainWrite.id : study.study_id
@@ -288,13 +288,13 @@ function StudyPanel({ apiAvailable }: { apiAvailable: boolean }) {
       </details>
       {evaluation && <div className="study-results">
         <h3>Readiness results · draft</h3>
-        <ol>{(evaluation.gates ?? []).map((gate, i) => <li key={gate.id}><strong>{i + 1}. {gate.id.replaceAll('_', ' ')}</strong><span>{gate.state.replaceAll('_', ' ')}{gate.reasons.length > 0 ? ` · ${gate.reasons.map((reason) => reason.replaceAll('_', ' ')).join('; ')}` : ''}</span></li>)}</ol>
+        <ul>{(evaluation.gates ?? []).map((gate) => <li key={gate.id}><strong>{gate.id.replaceAll('_', ' ')} </strong><span>{gate.state.replaceAll('_', ' ')}{gate.reasons.length > 0 ? ` · ${gate.reasons.map((reason) => reason.replaceAll('_', ' ')).join('; ')}` : ''}</span></li>)}</ul>
         <p>Reference recall: {metric(refMetrics?.recall)} · precision: {metric(refMetrics?.precision)} · route accuracy: {metric(refMetrics?.route_accuracy)} · class accuracy: {metric(refMetrics?.class_accuracy)}. These metrics use only the declared reference inventory.</p>
         <h4>Outstanding requirements</h4><ul>{evaluation.blockers.map((blocker) => <li key={blocker}>{blocker.replaceAll('_', ' ')}</li>)}</ul>
-        <details><summary>Inspect recording, speed and model evidence</summary><pre>{pretty({ pipeline: evaluation.pipeline, recording: evaluation.recording, speed: evaluation.speed, preflight: evaluation.preflight })}</pre></details>
+        {!surveyOnly && <details><summary>Inspect recording, speed and model evidence</summary><pre>{pretty({ pipeline: evaluation.pipeline, recording: evaluation.recording, speed: evaluation.speed, preflight: evaluation.preflight })}</pre></details>}
       </div>}
       {recovery && <details open><summary>Draft recovery rehearsal result</summary><p>This checks local draft reload and integrity. It does not establish recording recovery or full-host recovery.</p><pre>{pretty(recovery)}</pre></details>}
-      <details className="study-recording"><summary>Test recording from an existing video file</summary>
+      {!surveyOnly && <details className="study-recording"><summary>Test recording from an existing video file</summary>
         <p>Creates finite local test segments (up to 300 seconds), probes them and records coverage evidence. This does not open the USB camera, start live recording, establish training rights or replace a continuous field survey.</p>
         <form className="study-form" onSubmit={(event) => { event.preventDefault(); void run('Creating and probing test segments', true, async (signal) => {
           const result = await recordStudyFile(study, source, origin, Number(duration), signal)
@@ -306,7 +306,7 @@ function StudyPanel({ apiAvailable }: { apiAvailable: boolean }) {
           <label>Maximum seconds<input required type="number" min="1" max="300" value={duration} onChange={(e) => setDuration(e.target.value)} /></label>
           <button className="button button--secondary" disabled={disabled || dirty || uncertain} type="submit">Create test recording segments</button>
         </form>
-      </details>
+      </details>}
       {manifest && <div className="study-downloads"><h3>Draft study package</h3><p>Source study revision {String(manifest.revision ?? 'unknown')}; current draft revision {study.revision}. Unvalidated outputs retain missing-data and generic-class warnings.</p>{packageId && filenames.length > 0 ? <ul>{filenames.map((filename) => <li key={filename}><a href={studyFileUrl(study.study_id, packageId, filename)}>{filename}</a></li>)}</ul> : <pre>{pretty(manifest)}</pre>}</div>}
     </>}
   </section>

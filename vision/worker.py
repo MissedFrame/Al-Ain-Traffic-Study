@@ -10,11 +10,13 @@ import argparse
 import base64
 from collections import deque
 import contextlib
+import hashlib
 import json
 import logging
 import math
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -34,6 +36,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 DEFAULT_WEIGHTS = PROJECT_ROOT / "models" / "weights" / "yolov8n.onnx"
+RECORDING_TRACKER_PROFILE = 'confirmed-relative-center'
+RECORDING_MODEL_SHA256 = '7ee1f851e2320d5c77ae92794e9819665e17ebb4057098dd32bdd40d6bda9a57'
+RECORDING_TRACKER_SETTINGS = {
+    'algorithm': 'motion_v2', 'min_confidence': .27, 'min_hits': 3,
+    'max_lost_seconds': 1.5, 'confirmed_relative_center_limit': .75,
+}
 CLASSES = ("person", "bicycle", "car", "motorcycle", "bus", "truck")
 MAX_HISTORY = 64
 MAX_JPEG_WIDTH = 960
@@ -223,6 +231,7 @@ def _validate_source(source: str, *, offline: bool) -> None:
 def _load_otvision(weights: Path, *, cpu_threads: int = 4, device: str = 'cpu', allow_cpu_fallback: bool = False,
                    engine: str = 'onnxruntime',
                    tracker_type: str = 'motion',
+                   tracker_profile: str = 'standard',
                    detection_profile: str = 'standard',
                    input_size: int = 640,
                    cpu_core_type: str = 'any',
@@ -237,8 +246,10 @@ def _load_otvision(weights: Path, *, cpu_threads: int = 4, device: str = 'cpu', 
         raise WorkerError('Performance-core selection requires OpenVINO CPU')
     if detection_profile not in {'standard','accuracy'}:
         raise WorkerError('Unknown detection profile')
-    if input_size not in {640,1280} or (input_size != 640 and (engine != 'openvino' or device != 'cpu')):
-        raise WorkerError('1280 input requires the validated OpenVINO CPU runtime')
+    if input_size not in {640, 1280} or (input_size == 1280
+            and (engine, device) != ('openvino', 'cpu')
+            and ((engine, device) != ('onnxruntime', 'cuda') or tracker_profile != RECORDING_TRACKER_PROFILE)):
+        raise WorkerError('1280 input requires OpenVINO CPU or the repaired CUDA recording profile')
     if engine == 'openvino' and (device != 'cpu' or weights.suffix.lower() != '.onnx'):
         raise WorkerError('OpenVINO requires CPU and the local ONNX model')
     if engine == 'openvino' and cpu_threads < 1:
@@ -298,14 +309,16 @@ def _load_otvision(weights: Path, *, cpu_threads: int = 4, device: str = 'cpu', 
 
         with contextlib.redirect_stdout(sys.stderr):
             runtime = configure_onnx(detector, weights, cpu_threads or 4, device,
-                                     allow_cpu_fallback=allow_cpu_fallback)
+                                     allow_cpu_fallback=allow_cpu_fallback, input_size=input_size)
     if detection_profile == 'accuracy':
         from detection_refinement import AccuracyProfileDetector
         detector = AccuracyProfileDetector(detector)
     if tracker_type == 'motion':
         from motion_tracker import MotionTracker
         trackers = MotionTracker(max_lost_seconds=1.5, min_hits=3,
-                                 min_confidence=0.25 if detection_profile == 'accuracy' else 0.27)
+                                 min_confidence=0.25 if detection_profile == 'accuracy' else 0.27,
+                                 confirmed_relative_center_limit=RECORDING_TRACKER_SETTINGS['confirmed_relative_center_limit']
+                                 if tracker_profile == RECORDING_TRACKER_PROFILE else None)
         tracker_name = 'CPU motion tracker'
     else:
         trackers = {label: IouTracker(get_config) for label in CLASSES}
@@ -574,6 +587,7 @@ def run_worker(
     opencv_threads: int = 1,
     pipelined_output: bool = False,
     tracker_type: str = 'motion',
+    tracker_profile: str = 'standard',
     detection_profile: str = 'standard',
     input_size: int = 640,
     cpu_core_type: str = 'any',
@@ -607,11 +621,23 @@ def run_worker(
         raise WorkerError("max-fps and max-frames must be positive")
     if not 0 <= cpu_threads <= 16:
         raise WorkerError("cpu-threads must be between 0 (untuned diagnostic) and 16")
+    if tracker_profile not in {'standard', RECORDING_TRACKER_PROFILE}:
+        raise WorkerError('Unknown tracker profile')
+    repaired_recording = tracker_profile == RECORDING_TRACKER_PROFILE
+    if repaired_recording:
+        if (not offline or (engine, device) not in {('openvino', 'cpu'), ('onnxruntime', 'cuda')}
+                or input_size != 1280 or tracker_type != 'motion' or detection_profile != 'standard'
+                or allow_cpu_fallback):
+            raise WorkerError('The repaired tracker profile requires offline OpenVINO CPU or CUDA ONNX Runtime with '
+                              '1280 input, standard motion detection and fallback disabled')
+        with weights.open('rb') as handle:
+            if hashlib.file_digest(handle, 'sha256').hexdigest() != RECORDING_MODEL_SHA256:
+                raise WorkerError('The repaired tracker profile requires the pinned YOLOv8m-1280 weights')
     if type(inference_requests) is not int or inference_requests not in {1,3}:
         raise WorkerError('inference-requests must be one or three')
-    if inference_requests!=1 and (engine!='openvino' or device!='cpu' or input_size!=640
+    if inference_requests!=1 and (engine!='openvino' or device!='cpu' or input_size!=(1280 if repaired_recording else 640)
             or tracker_type!='motion' or detection_profile!='standard'):
-        raise WorkerError('Three inference requests require OpenVINO CPU, 640 input, standard detection and motion tracking')
+        raise WorkerError('Three inference requests require OpenVINO CPU, the profile input size, standard detection and motion tracking')
     if device not in {'cpu', 'cuda'}:
         raise WorkerError('device must be cpu or cuda')
     if engine not in {'onnxruntime', 'openvino'} or (engine == 'openvino' and device != 'cpu'):
@@ -632,7 +658,8 @@ def run_worker(
         with contextlib.redirect_stdout(sys.stderr):
             detector, trackers, runtime = _load_otvision(weights, cpu_threads=cpu_threads, device=device,
                                                         allow_cpu_fallback=allow_cpu_fallback, engine=engine,
-                                                        tracker_type=tracker_type, detection_profile=detection_profile,
+                                                        tracker_type=tracker_type, tracker_profile=tracker_profile,
+                                                        detection_profile=detection_profile,
                                                         input_size=input_size,cpu_core_type=cpu_core_type,
                                                         inference_requests=inference_requests)
     else:
@@ -642,24 +669,50 @@ def run_worker(
     log.addHandler(logging.StreamHandler(sys.stderr))
     log.setLevel(logging.WARNING)
     from study_classification.protocol import ProtocolWriter,MetadataHandoff
-    from study_classification.pipeline import StudyPipeline, TRACKER_CONFIG as study_tracker_config
+    from study_classification.pipeline import OFFLINE_TRACKER_CONFIG, TRACKER_CONFIG, StudyPipeline
     writer = ProtocolWriter(emit or _write_json_line,
                             emit_line=_write_serialized_line if emit is None else None)
     metadata_handoff=MetadataHandoff(writer)
     output = writer.write
-    compatible_study=(device=='cpu' and engine=='openvino' and tracker_type=='motion'
-        and input_size==640 and detection_profile=='standard'
-        and getattr(trackers,'algorithm',None)==study_tracker_config['algorithm']
-        and getattr(trackers,'min_hits',None)==study_tracker_config['min_hits']
-        and getattr(trackers,'max_lost_seconds',None)==study_tracker_config['max_lost_seconds'])
+    tracker_algorithm = getattr(trackers, 'algorithm', None)
+    offline_motion_v2 = offline and tracker_algorithm == OFFLINE_TRACKER_CONFIG['algorithm']
+    study_tracker_config = OFFLINE_TRACKER_CONFIG if offline_motion_v2 else TRACKER_CONFIG
+    compatible_study = (
+        not repaired_recording and device == 'cpu' and engine == 'openvino' and tracker_type == 'motion'
+        and input_size == study_tracker_config['input_size']
+        and detection_profile == study_tracker_config['detection_profile']
+        and tracker_algorithm == study_tracker_config['algorithm']
+        and getattr(trackers, 'min_hits', None) == study_tracker_config['min_hits']
+        and getattr(trackers, 'max_lost_seconds', None) == study_tracker_config['max_lost_seconds']
+        and (not offline_motion_v2
+             or getattr(trackers, 'min_confidence', None) == study_tracker_config['min_confidence'])
+    )
     study = (study_factory or StudyPipeline)(enabled=study_enabled and compatible_study,
         manifest=study_bundle,camera_id=study_camera_id,session_id=session_id,
-        detector_path=weights,offline=offline,allow_unapproved_shadow=study_allow_unapproved_shadow)
+        detector_path=weights,offline=offline,allow_unapproved_shadow=study_allow_unapproved_shadow,
+        tracker_algorithm=tracker_algorithm)
     if study_enabled and not compatible_study:
         study.close()
         study = StudyPipeline(enabled=False)
         study._health.update(enabled=True,state='error',reason='incompatible_detector_pipeline')
     initial={"type":"ready","session_id":session_id,**runtime}
+    if repaired_recording:
+        if device == 'cuda':
+            if (runtime.get('execution_provider') != 'CUDAExecutionProvider' or runtime.get('device') != 'cuda:0'
+                    or runtime.get('fallback_reason') is not None or runtime.get('use_tf32') != 0):
+                raise WorkerError('Pinned recording CUDA provider and precision were not available')
+            runtime_manifest = os.environ.get('ALAIN_RECORDING_RUNTIME_MANIFEST_SHA256')
+            if runtime_manifest is not None:
+                if re.fullmatch('[a-f0-9]{64}', runtime_manifest) is None:
+                    raise WorkerError('Invalid recording CUDA runtime manifest digest')
+                initial['runtime_manifest_sha256'] = runtime_manifest
+        tracker_config = getattr(trackers, 'config', {})
+        if (any(tracker_config.get(key) != value for key, value in RECORDING_TRACKER_SETTINGS.items())
+                or 'confirmed_recovery' in tracker_config or 'car_truck_continuity' in tracker_config):
+            raise WorkerError('The repaired recording tracker settings did not match the pinned profile')
+        initial['recording_analysis_profile'] = {'tracker_profile': tracker_profile, 'input_size': input_size,
+            'model_sha256': RECORDING_MODEL_SHA256,
+            'tracker': {key: tracker_config[key] for key in RECORDING_TRACKER_SETTINGS}}
     initial['speed']={'status':'experimental' if speed_tracker is not None else 'disabled',
         'test_only':True,'field_accepted':False,
         'calibration_id':speed_tracker.calibration['calibration_id'] if speed_tracker is not None else None}
@@ -818,6 +871,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--device', choices=['cpu', 'cuda'], default='cpu')
     parser.add_argument('--engine', choices=['onnxruntime', 'openvino'], default='onnxruntime')
     parser.add_argument('--tracker', choices=['motion','iou'], default='motion')
+    parser.add_argument('--tracker-profile', choices=['standard', RECORDING_TRACKER_PROFILE], default='standard',
+                        help='Use the pinned offline YOLOv8m-1280 recording tracker profile')
     parser.add_argument('--detection-profile', choices=['standard','accuracy'], default='standard')
     parser.add_argument('--input-size',type=int,choices=[640,1280],default=640)
     parser.add_argument('--opencv-threads', type=int, default=1)
@@ -867,6 +922,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             opencv_threads=args.opencv_threads,
             pipelined_output=args.pipelined_output,
             tracker_type=args.tracker,
+            tracker_profile=args.tracker_profile,
             detection_profile=args.detection_profile,
             input_size=args.input_size,
             cpu_core_type=args.cpu_core_type,

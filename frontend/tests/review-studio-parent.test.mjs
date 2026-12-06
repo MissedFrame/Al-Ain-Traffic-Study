@@ -86,26 +86,68 @@ function nodes(node, predicate, found = []) {
 const depsEqual = (a, b) => a !== undefined && b !== undefined && a.length === b.length && a.every((value, i) => Object.is(value, b[i]))
 
 function mountParent({ pages = [[TRACK1, TRACK2], [TRACK3]], withEvidence = false,
-  evidenceSize = null, evidenceBox = [0.1, 0.2, 0.3, 0.4] } = {}) {
+  evidenceSize = null, evidenceBox = [0.1, 0.2, 0.3, 0.4], dashboard = false, canImport = false,
+  failRunInitially = false, bootstrap = {}, imported = false, labels = {}, recordingReport = false, initialRunStatus = {} } = {}) {
   const instances = new Map(), timers = new Map(), storage = new Map([['prototype.run', JSON.stringify(RUN)]])
+  const session = new Map()
+  if (bootstrap.restoreOperation) {
+    storage.set('prototype.sourceKind', JSON.stringify('recorded'))
+    storage.set('prototype.pending', JSON.stringify({ kind: 'run',
+      request: { operation_id: RUN, input_id: 'previous-recording', expected_config_sha256: HASH } }))
+    storage.set('prototype.jobs', JSON.stringify([{ studyId: STUDY, jobId: TRACK1, revision: 1 }]))
+    storage.set('other.preference', JSON.stringify('keep'))
+  }
   const assignments = [], reviews = [], cohorts = [], media = [], violations = [], created = [], revoked = [], studyWrites = [], studyReads = [], evaluations = []
-  const saved = new Map(), deferredHeads = []
-  let owner = null, dirty = true, mounted = true, tree = null, studioProps = null, uuid = 0, now = 0, nextTimer = 1
+  const imports = [], fileStarts = [], summaryReads = [], packageWrites = [], jobReads = [], runReads = []
+  const recordingReportRequests = []
+  let nextEvaluationError = null, nextSummaryError = null, runStatus = initialRunStatus
+  let availableRuns = null, nextRunList = null
+  const currentRun = () => ({ ...recordedRun(), ...(imported ? { input_id: `import-${'a'.repeat(32)}` } : {}), ...runStatus })
+  const catalogInputs = !bootstrap.emptyCatalog && (canImport || bootstrap.onlyRecording) ? [{ input_id: 'recorded-test', label: 'Existing test input', input_sha256: HASH,
+    model_id: CAMERA, model_sha256: HASH, origin: ORIGIN, origin_kind: 'test', frame_limit: null }] : []
+  const saved = new Map(), deferredHeads = [], queueFailures = new Map()
+  let owner = null, dirty = true, mounted = true, tree = null, studioProps = null, trajectoryProps = null, uuid = 0, now = 0, nextTimer = 1
   const population = pages.flat().length
   const evidenceJpeg = evidenceSize ? syntheticGrayJpeg(...evidenceSize) : JPEG
   let updatesAfterUnmount = 0, headMode = 'automatic', summaryValue = summary(0, population), studyFixture = null, cameraMounts = 0
   const forbidden = (name) => () => { violations.push(name); throw new Error(`Forbidden boundary: ${name}`) }
   const api = new Proxy({
-    catalog: async () => ({ schema_version: 1, config_sha256: HASH, timezone: 'UTC', inputs: [] }),
-    runs: async () => [recordedRun()], studies: async () => [copy(studyFixture)], run: async () => recordedRun(),
+    catalog: async () => ({ schema_version: 1, config_sha256: HASH, timezone: 'UTC', inputs: copy(catalogInputs), can_import: canImport,
+      ...(bootstrap.onlyRecording ? { only_recording: 'recorded-test' } : {}) }),
+    importRecording(file, signal) {
+      const call = { file, signal, ...deferred() }; imports.push(call); return call.promise
+    },
+    start(request, signal) {
+      const call = { request: copy(request), signal, ...deferred() }; fileStarts.push(call); return call.promise
+    },
+    runs: async (signal) => {
+      const held = nextRunList; nextRunList = null
+      if(held){held.signal = signal; return held.promise}
+      return availableRuns ?? (bootstrap.emptyRuns ? [] : [currentRun()])
+    },
+    studies: async () => {
+      if (bootstrap.studiesUnavailable) throw new Error('Studies unavailable')
+      return bootstrap.emptyStudies ? [] : [copy(studyFixture)]
+    },
+    run: async (id, signal) => {
+      runReads.push({ id, signal })
+      if(failRunInitially && runReads.length===1)throw new Error('Run storage temporarily unavailable')
+      return currentRun()
+    },
     cohort(run, cursor, signal) {
       assert.equal(run.run_id, RUN)
       const index = cursor === null ? 0 : Number(cursor)
       assert.ok(Number.isInteger(index) && index >= 0 && index < pages.length)
-      cohorts.push({ cursor, signal })
+      cohorts.push({ cursor, signal, runId: run.run_id, sessionId: run.session_id, manifestSha256: run.run_manifest_sha256 })
+      if (queueFailures.has(cursor)) {
+        const error = queueFailures.get(cursor)
+        queueFailures.delete(cursor)
+        return Promise.reject(error)
+      }
       return Promise.resolve({ run_id: RUN, session_id: SESSION, next_cursor: index + 1 < pages.length ? String(index + 1) : null,
         items: pages[index].map((id) => {
           const item = queueItem(id, saved.get(id) ?? null)
+          item.target.observed_label = labels[id] ?? item.target.observed_label
           if (withEvidence) {
             const evidenceId = createHash('sha256').update(`retained-evidence-${id}`).digest('hex')
             item.target.evidence = { version: 1, evidence_id: evidenceId, run_id: RUN, camera_id: CAMERA, session_id: SESSION,
@@ -123,7 +165,11 @@ function mountParent({ pages = [[TRACK1, TRACK2], [TRACK3]], withEvidence = fals
     review(runId, trackId, signal) {
       assert.equal(runId, RUN)
       const request = { runId, trackId, signal, ...deferred() }; reviews.push(request)
-      if (headMode === 'automatic') request.resolve(head(trackId, saved.get(trackId) ?? null))
+      if (headMode === 'automatic') {
+        const current = head(trackId, saved.get(trackId) ?? null)
+        current.target.observed_label = labels[trackId] ?? current.target.observed_label
+        request.resolve(current)
+      }
       else deferredHeads.push(request)
       return request.promise
     },
@@ -136,11 +182,18 @@ function mountParent({ pages = [[TRACK1, TRACK2], [TRACK3]], withEvidence = fals
     study(id, signal) { assert.equal(id, STUDY); studyReads.push({ id, signal }); return Promise.resolve(copy(studyFixture)) },
     evaluate(document, signal) {
       evaluations.push({ document: copy(document), signal })
+      if (nextEvaluationError) { const error = nextEvaluationError; nextEvaluationError = null; return Promise.reject(error) }
       return Promise.resolve({ schema_version: 1, report_type: 'prototype_evaluation', study_id: document.study_id,
         revision: document.revision, input_sha256: HASH, state: 'prototype_draft', field_acceptance: false,
         snapshot: {}, review_selection_sha256: 'e'.repeat(64), narrative_sha256: 'f'.repeat(64), profile: document.prototype_profile,
         run: recordedRun(), summary: { passages: 2, turning_occurrences: 1, class_counts: { LV: 0, MV: 0, HV: 0, MC: 0, UNKNOWN: 2 } },
         tables: [], turning_diagram_svg: '', limitations: ['Synthetic unit fixture'], blockers: [] })
+    },
+    package(document, jobId, signal) {
+      const call = { document: copy(document), jobId, signal, ...deferred() }; packageWrites.push(call); return call.promise
+    },
+    job(studyId, jobId, signal, expected) {
+      const call = { studyId, jobId, signal, expected: copy(expected), ...deferred() }; jobReads.push(call); return call.promise
     },
     processingFrame: async () => ({ schema_version: 1, run_id: RUN, session_id: SESSION, state: 'completed', drain_state: 'drained',
       accepted_status: { processed_frames: 285, accepted_frames: 285, rejected_frames: 0, journal_pending: 0 },
@@ -180,9 +233,10 @@ function mountParent({ pages = [[TRACK1, TRACK2], [TRACK3]], withEvidence = fals
     setTimeout(fn, delay) { const id = nextTimer++; timers.set(id, { fn, at: now + delay }); return id },
     clearTimeout(id) { timers.delete(id) } }
   const context = vm.createContext({ console, Promise, Error, DOMException, AbortController, Uint8Array, Blob, atob, btoa,
-    TextEncoder, TextDecoder, URL: InertURL, window, performance: { now: () => now },
+    TextEncoder, TextDecoder, URL: InertURL, URLSearchParams, window, performance: { now: () => now },
     crypto: { subtle: webcrypto.subtle, randomUUID: () => `77777777-7777-4777-8777-${String(++uuid).padStart(12, '0')}` },
     localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) },
+    sessionStorage: { getItem: (key) => session.get(key) ?? null, setItem: (key, value) => session.set(key, value), removeItem: (key) => session.delete(key) },
     fetch: forbidden('fetch'), navigator: { mediaDevices: { getUserMedia: forbidden('camera') } },
     Image: class { naturalWidth = 1; naturalHeight = 1; onload = null; onerror = null;
       set src(value) { this.value = value; if (value) Promise.resolve().then(() => this.onload?.()) } get src() { return this.value } },
@@ -208,7 +262,11 @@ function mountParent({ pages = [[TRACK1, TRACK2], [TRACK3]], withEvidence = fals
     const request = { args, ...deferred() }; media.push(request); return request.promise
   } }
   const adapter = compile('reviewStudioApi.ts', { './prototypeApi': prototypeBoundary })
-  const studioApi = { ...adapter, reviewSummary: async () => copy(summaryValue) }
+  const studioApi = { ...adapter, reviewSummary: async (runId, signal) => {
+    summaryReads.push({ runId, signal })
+    if (nextSummaryError) { const error = nextSummaryError; nextSummaryError = null; throw error }
+    return copy(summaryValue)
+  } }
   // Recorded-only compatibility: no active live owner or live network success.
   const idleCapture = Object.freeze({ phase: 'stopped', run: null, result: null, pending: null, skippedSamples: 0, error: null })
   const idleOwner = { getSnapshot: () => idleCapture, dispose() {}, stop: async () => {},
@@ -223,10 +281,20 @@ function mountParent({ pages = [[TRACK1, TRACK2], [TRACK3]], withEvidence = fals
     day_comparison: { schema_version: 1, weekday_iso_days: [1, 2, 3, 4, 5], weekend_iso_days: [6, 7], excluded_local_dates: [] },
     narrative: { version: 1, methodology: 'Synthetic fixture', findings: '', recommendations: '', actor: 'Automated prototype walkthrough', entry_origin: 'automated_walkthrough' },
     prototype_profile: { version: 1, profile: 'review_assisted_prototype', run_id: RUN, run_manifest_sha256: HASH, expected_review_selection_sha256: 'e'.repeat(64) } }
+  const reportsBoundary = recordingReport ? compile('RecordingReportPanel.tsx', {
+    react: hooks, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment }, './RecordingReportPanel.css': {}, './reviewStudioApi': studioApi,
+    './prototypeApi': { ...prototypeBoundary, requestPrototypeJson(path, options, decode) {
+      const request = deferred()
+      recordingReportRequests.push({path, options, resolve: request.resolve, reject: request.reject})
+      return request.promise.then(decode)
+    } },
+  }) : { RecordingReportPanel: () => null, RecordingResultsPanel: () => null }
   const app = compile('PrototypeApp.tsx', { react: hooks, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment },
     './prototypeApi': prototypeBoundary, './reviewStudioApi': studioApi, './ReviewStudio': { ReviewStudio: StudioBoundary },
     './studyApi': studyApi, './BrowserCameraPreview': { BrowserCameraPreview: () => { cameraMounts++; return null } },
     './liveAnalysisApi': liveApi, './liveCaptureOwner': { createLiveCaptureOwner: () => idleOwner },
+    './RecordingReportPanel': reportsBoundary,
+    './RecordingTrajectoryPlayer': { RecordingTrajectoryPlayer: (props) => { trajectoryProps = props; return null }, SavedRecordingMeasurements: () => null },
     './LiveGeometryEditor': { LiveGeometryEditor: () => null,
       emptyLiveGeometry: () => ({ counting_config: {}, turning_config: {} }) } })
   function resolve(node, path, seen) {
@@ -247,7 +315,7 @@ function mountParent({ pages = [[TRACK1, TRACK2], [TRACK3]], withEvidence = fals
     let rounds = 0
     while (dirty && mounted) {
       assert.ok(++rounds < 40, 'Generic hook renderer did not settle'); dirty = false
-      const seen = new Set(); tree = resolve(jsx(app.default, {}), 'root', seen)
+      const seen = new Set(); tree = resolve(jsx(app.default, dashboard ? { Operations: () => null } : {}), 'root', seen)
       for (const [key, instance] of instances) if (!seen.has(key)) {
         instance.alive = false; for (const slot of instance.hooks) if (slot.kind === 'effect') slot.cleanup?.(); instances.delete(key)
       }
@@ -259,7 +327,7 @@ function mountParent({ pages = [[TRACK1, TRACK2], [TRACK3]], withEvidence = fals
   async function flush() { for (let i = 0; i < 60; i++) { await Promise.resolve(); render() } }
   function invoke(fn, ...args) { assert.equal(typeof fn, 'function'); fn(...args); render() }
   function field(label) {
-    const labels = nodes(tree, (node) => node.type === 'label' && text(node).startsWith(label))
+    const labels = nodes(tree, (node) => node.type === 'label' && text(node).trimStart().startsWith(label))
     assert.equal(labels.length, 1, `Expected unique actual field ${label}`)
     const controls = nodes(labels[0], (node) => ['input', 'textarea', 'select'].includes(node.type))
     assert.equal(controls.length, 1); return controls[0]
@@ -272,13 +340,38 @@ function mountParent({ pages = [[TRACK1, TRACK2], [TRACK3]], withEvidence = fals
   }
   function unmount() { mounted = false; for (const instance of instances.values()) { instance.alive = false; for (const slot of instance.hooks) if (slot.kind === 'effect') slot.cleanup?.() } }
   render()
-  return { assignments, reviews, cohorts, media, violations, created, revoked, deferredHeads, storage, prototype, evidenceJpeg, studyWrites, studyReads, evaluations,
+  return { assignments, reviews, cohorts, media, violations, created, revoked, deferredHeads, storage, prototype, evidenceJpeg, studyWrites, studyReads, evaluations, imports, fileStarts, summaryReads, packageWrites, jobReads, runReads, recordingReportRequests,
     get props() { assert.ok(studioProps, 'Production parent must render ReviewStudio'); return studioProps },
+    get trajectory() { return trajectoryProps },
     get updatesAfterUnmount() { return updatesAfterUnmount }, content: () => text(tree),
     get cameraMounts() { return cameraMounts },
     elements: (predicate) => nodes(tree, predicate), flush, invoke, unmount, field, click,
+    makeRecordingAvailable(runId, inputId, label) {
+      const input = catalogInputs.find((item) => item.input_id === inputId)
+      if(input)input.label = label
+      else catalogInputs.push({ ...catalogInputs[0], input_id: inputId, label })
+      availableRuns = [currentRun(), { ...currentRun(), run_id: runId, input_id: inputId }]
+    },
+    holdNextRunList() { nextRunList = deferred(); return nextRunList },
+    completeRun(status = {}) {
+      runStatus = status
+      const poll = [...timers].find(([, timer]) => timer.at === now + 1500)
+      assert.ok(poll, 'Running recording must have a status poll')
+      timers.delete(poll[0]); poll[1].fn()
+    },
+    checkRecordingReport() {
+      const poll = [...timers].find(([, timer]) => timer.at === now + 900)
+      assert.ok(poll, 'A pending report must have an exact status read scheduled')
+      timers.delete(poll[0]); poll[1].fn()
+    },
     change(label, value) { invoke(field(label).props.onChange, { target: { value } }) },
     headMode(value) { headMode = value }, summary(value) { summaryValue = value },
+    failEvaluationOnce() { nextEvaluationError = new Error('Results storage unavailable') },
+    failSummaryOnce() { nextSummaryError = new Error('Review summary temporarily unavailable') },
+    failQueueOnce(cursor) {
+      queueFailures.set(cursor, new prototype.PrototypeApiError(
+        'Prototype request failed (503): run_storage_unavailable', 503, 'run_storage_unavailable', 'rejected'))
+    },
     commit(index = 0, changes = {}) {
       const call = assignments[index], review = savedReview(call.trackId, call.request)
       saved.set(call.trackId, review); summaryValue = summary(saved.size, population)
@@ -287,6 +380,138 @@ function mountParent({ pages = [[TRACK1, TRACK2], [TRACK3]], withEvidence = fals
   }
 }
 
+test('full dashboard adds a selected recording explicitly and starts only its acknowledged input and configuration', async (t) => {
+  const dashboard = mountParent({ dashboard: true, canImport: true }); t.after(dashboard.unmount)
+  await dashboard.flush()
+  dashboard.click('Recordings')
+  const picker = dashboard.field('New recording (MP4)')
+  assert.equal(picker.props.type, 'file')
+  const file = { name: 'Road #2.mp4', size: 4096 }
+  dashboard.invoke(picker.props.onChange, { currentTarget: { files: [file] } })
+  assert.equal(dashboard.imports.length, 0)
+  assert.equal(dashboard.fileStarts.length, 0)
+  assert.equal(dashboard.elements((node) => node.type === 'button' && text(node) === 'Process recording')[0].props.disabled, true)
+  dashboard.click('Add recording')
+  assert.equal(dashboard.imports.length, 1)
+  assert.equal(dashboard.imports[0].file, file)
+  const input = { input_id: `import-${'a'.repeat(32)}`, label: 'Road #2.mp4', input_sha256: HASH,
+    config_sha256: 'e'.repeat(64), model_id: CAMERA, model_sha256: HASH, origin: ORIGIN, origin_kind: 'test', frame_limit: null }
+  dashboard.imports[0].resolve(input)
+  await dashboard.flush()
+  assert.equal(dashboard.field('Recording file').props.value, input.input_id)
+  assert.equal(dashboard.fileStarts.length, 0)
+  dashboard.click('Process recording')
+  assert.equal(dashboard.fileStarts.length, 1)
+  assert.equal(dashboard.fileStarts[0].request.input_id, input.input_id)
+  assert.equal(dashboard.fileStarts[0].request.expected_config_sha256, input.config_sha256)
+})
+
+test('confirmed empty single-recording startup clears stale browser state and leaves processing explicit', async (t) => {
+  const h = mountParent({ dashboard: true,
+    bootstrap: { onlyRecording: true, emptyRuns: true, emptyStudies: true, restoreOperation: true } })
+  t.after(h.unmount); await h.flush()
+  assert.deepEqual([...h.storage.keys()], ['other.preference'])
+  assert.equal(h.runReads.length, 0, 'Do not fetch a deleted restored run before detecting the profile')
+  assert.doesNotMatch(h.content(), /Retained run operation|Run status unavailable/)
+  h.click('Recordings')
+  assert.equal(h.field('Recording file').props.value, 'recorded-test')
+  assert.equal(h.fileStarts.length, 0)
+  h.click('Process recording')
+  assert.equal(h.fileStarts.length, 1)
+  assert.equal(h.fileStarts[0].request.input_id, 'recorded-test')
+})
+
+test('normal, partially unavailable, and nonempty startup keep their retained browser operation', async (t) => {
+  const cases = [
+    { emptyRuns: true, emptyStudies: true },
+    { onlyRecording: true, emptyRuns: true, studiesUnavailable: true },
+    { onlyRecording: true, emptyRuns: true },
+  ]
+  for (const bootstrap of cases) {
+    const h = mountParent({ dashboard: true, bootstrap: { ...bootstrap, restoreOperation: true } })
+    t.after(h.unmount); await h.flush()
+    assert.equal(h.storage.has('prototype.pending'), true)
+    assert.equal(h.storage.has('prototype.jobs'), true)
+    assert.match(h.content(), /Retained run operation/)
+    assert.equal(h.fileStarts.length, 0)
+  }
+})
+
+test('empty import-enabled workspace clears an archived recording selection and allows new uploads', async (t) => {
+  const h = mountParent({ dashboard: true, canImport: true,
+    bootstrap: { emptyCatalog: true, emptyRuns: true, emptyStudies: true, restoreOperation: true } })
+  t.after(h.unmount); await h.flush()
+  assert.deepEqual([...h.storage.keys()], ['other.preference'])
+  assert.equal(h.runReads.length, 0)
+  h.click('Recordings')
+  assert.match(h.content(), /Add recording/)
+  assert.equal(h.fileStarts.length, 0)
+})
+
+test('Review refreshes saved run names without replacing a selected recording or unsaved decision', async (t) => {
+  const h = mountParent({ dashboard: true, canImport: true }); t.after(h.unmount)
+  await ready(h)
+  h.click('Recordings')
+  const newRun = '72222222-2222-4222-8222-222222222222'
+  const newInput = `import-${'5'.repeat(32)}`
+  h.makeRecordingAvailable(newRun, newInput, 'Processed in another tab.mp4')
+  h.click('Review'); await h.flush()
+  const chooser = () => h.elements((node) => node.type === 'select' && node.props['aria-label'] === 'Review studio saved run')[0]
+  assert.equal(chooser().props.value, RUN)
+  assert.match(text(chooser()), /Processed in another tab\.mp4 · completed · 72222222/)
+
+  const target = h.props.review.target.track_id
+  h.invoke(h.props.review.onDraftChange, { study_class: 'MV' })
+  h.makeRecordingAvailable(newRun, newInput, 'Updated recording name.mp4')
+  h.click('Review'); await h.flush()
+  assert.equal(h.props.review.target.track_id, target)
+  assert.equal(h.props.review.draft.study_class, 'MV')
+  assert.equal(chooser().props.value, RUN)
+  assert.match(text(chooser()), /Updated recording name\.mp4 · completed · 72222222/)
+  assert.equal(h.assignments.length, 0)
+})
+
+test('leaving Review aborts a pending catalog refresh before it can replace saved runs', async (t) => {
+  const h = mountParent({ dashboard: true, canImport: true }); t.after(h.unmount)
+  await ready(h)
+  const stale = h.holdNextRunList()
+  h.click('Review'); await h.flush()
+  assert.equal(stale.signal.aborted, false)
+  h.click('Recordings')
+  assert.equal(stale.signal.aborted, true)
+  stale.resolve([{ ...recordedRun(), state: 'running' }]); await h.flush()
+  assert.doesNotMatch(h.content(), /File analysis [a-f0-9]{8}/)
+})
+
+test('an unknown upload keeps the existing selection and prevents processing or another upload before refresh', async (t) => {
+  const dashboard = mountParent({ dashboard: true, canImport: true }); t.after(dashboard.unmount)
+  await dashboard.flush()
+  dashboard.click('Recordings')
+  const picker = dashboard.field('New recording (MP4)')
+  dashboard.invoke(picker.props.onChange, { currentTarget: { files: [{ name: 'Local.mp4', size: 4096 }] } })
+  dashboard.click('Add recording')
+  dashboard.imports[0].reject(new dashboard.prototype.PrototypeApiError('Lost response', null, 'lost_response', 'unknown'))
+  await dashboard.flush()
+  assert.match(dashboard.content(), /upload could not be confirmed/i)
+  assert.equal(dashboard.field('Recording file').props.value, 'recorded-test')
+  assert.ok(dashboard.elements((node) => node.type === 'button' && ['Add recording', 'Process recording'].includes(text(node)))
+    .every((button) => button.props.disabled === true))
+  assert.equal(dashboard.fileStarts.length, 0)
+  dashboard.click('Refresh recordings')
+  await dashboard.flush()
+  assert.equal(dashboard.fileStarts.length, 0)
+  assert.equal(dashboard.imports.length, 1)
+})
+
+test('the add-recording control requires both the full dashboard and an explicit catalog capability', async (t) => {
+  for (const options of [{ dashboard: true }, { canImport: true }]) {
+    const parent = mountParent(options); t.after(parent.unmount)
+    await parent.flush()
+    parent.click('Recordings')
+    assert.equal(parent.elements((node) => node.type === 'input' && node.props.type === 'file').length, 0)
+  }
+})
+
 async function ready(h) {
   await h.flush()
   assert.equal(h.props.activeView, 'review')
@@ -294,10 +519,209 @@ async function ready(h) {
   if (h.props.review.target?.track_id !== TRACK1) { h.invoke(h.props.queue.onSelect, TRACK1); await h.flush() }
   assert.equal(h.props.review.target.track_id, TRACK1)
 }
+
+test('background review loading keeps the operator on recording playback', async (t) => {
+  const h = mountParent()
+  t.after(h.unmount)
+  h.headMode('deferred')
+  await h.flush()
+  assert.equal(h.deferredHeads.length, 1)
+  h.click('Recording playback')
+  h.deferredHeads[0].resolve(head(TRACK1, null))
+  await h.flush()
+  assert.equal(h.props.review.target?.track_id, TRACK1)
+  const playback = h.elements((node) => node.type === 'button' && text(node) === 'Recording playback')[0]
+  assert.equal(playback.props['aria-pressed'], true)
+})
+
+function queueTrackIds(h) {
+  return Array.from(h.props.queue.items, (item) => item.target.track_id)
+}
+
+function queueRequests(h) {
+  return h.cohorts.map(({ signal: _signal, ...identity }) => identity)
+}
+
+function assertNoReviewWrites(h) {
+  assert.equal(h.assignments.length, 0)
+  assert.equal(h.studyWrites.length, 0)
+  assert.equal(h.fileStarts.length, 0)
+  assert.equal(h.imports.length, 0)
+  assert.equal(h.storage.has('prototype.pending'), false)
+  assert.deepEqual(h.violations, [])
+}
+
+test('initial queue failure keeps the independent summary and retries only the same first page', async (t) => {
+  const h = mountParent({ dashboard: true }); t.after(h.unmount)
+  h.failQueueOnce(null)
+  await h.flush()
+  assert.equal(h.props.queue.total_tracks, 3)
+  assert.equal(h.props.metrics.tracks, 3)
+  assert.deepEqual(queueTrackIds(h), [])
+  assert.match(h.content(), /run_storage_unavailable/)
+  assert.doesNotMatch(h.content(), /No queue tracks loaded/)
+  assert.equal(h.reviews.length, 0)
+  const firstRequest = { cursor: null, runId: RUN, sessionId: SESSION, manifestSha256: HASH }
+  assert.deepEqual(queueRequests(h), [firstRequest])
+  assert.deepEqual(h.summaryReads.map((request) => request.runId), [RUN])
+
+  h.click('Retry loading tracks')
+  await h.flush()
+  assert.deepEqual(queueRequests(h), [firstRequest, firstRequest])
+  assert.deepEqual(h.summaryReads.map((request) => request.runId), [RUN])
+  assert.deepEqual(queueTrackIds(h), [TRACK1, TRACK2])
+  assert.equal(h.props.queue.total_tracks, 3)
+  assert.doesNotMatch(h.content(), /run_storage_unavailable/)
+  assertNoReviewWrites(h)
+})
+
+test('later queue failure preserves settled rows and appends the exact retried page once', async (t) => {
+  const h = mountParent({ dashboard: true }); t.after(h.unmount)
+  await ready(h)
+  h.click('Recording playback')
+  h.failQueueOnce('1')
+
+  h.click('Load more tracks')
+  await h.flush()
+  assert.deepEqual(queueTrackIds(h), [TRACK1, TRACK2])
+  assert.equal(h.props.queue.next_cursor, '1')
+  assert.equal(h.props.review.target.track_id, TRACK1)
+  assert.equal(h.elements((node) => node.type === 'button' && text(node) === 'Recording playback')[0].props['aria-pressed'], true)
+  assert.match(h.content(), /run_storage_unavailable/)
+
+  h.click('Retry loading tracks')
+  await h.flush()
+  assert.deepEqual(queueTrackIds(h), [TRACK1, TRACK2, TRACK3])
+  assert.equal(h.props.queue.next_cursor, null)
+  assert.equal(h.props.review.target.track_id, TRACK1)
+  assert.equal(h.elements((node) => node.type === 'button' && text(node) === 'Recording playback')[0].props['aria-pressed'], true)
+  assert.doesNotMatch(h.content(), /run_storage_unavailable/)
+  const request = { cursor: '1', runId: RUN, sessionId: SESSION, manifestSha256: HASH }
+  assert.deepEqual(queueRequests(h).slice(1), [request, request])
+  assertNoReviewWrites(h)
+})
+
+test('late failure of automatic first-track history cannot replace a successful operator selection', async (t) => {
+  const h = mountParent({ dashboard: true }); t.after(h.unmount)
+  h.headMode('deferred')
+  await h.flush()
+  assert.deepEqual(queueTrackIds(h), [TRACK1, TRACK2])
+  assert.equal(h.deferredHeads.length, 1)
+  assert.equal(h.deferredHeads[0].trackId, TRACK1)
+
+  h.headMode('automatic')
+  h.invoke(h.props.queue.onSelect, TRACK2)
+  await h.flush()
+  assert.equal(h.props.review.target.track_id, TRACK2)
+  h.deferredHeads[0].reject(new Error('inert late first-track history failure'))
+  await h.flush()
+
+  assert.equal(h.props.review.target.track_id, TRACK2)
+  assert.deepEqual(queueTrackIds(h), [TRACK1, TRACK2])
+  assert.doesNotMatch(h.content(), /inert late first-track history failure/)
+  assertNoReviewWrites(h)
+})
+
 function draft(h, study_class = null) {
   h.invoke(h.props.review.onDraftChange, { study_class, actor: 'Automated prototype walkthrough',
     entry_origin: 'automated_walkthrough', reason: 'Synthetic test review intent' })
 }
+
+test('definite imported classifications require the current exact video jump and fresh evidence after revision', async (t) => {
+  const h = mountParent({ imported: true, dashboard: true, pages: [[TRACK1]] }); t.after(h.unmount); await ready(h)
+  h.invoke(h.props.review.onDraftChange, { study_class: 'HV', actor: 'Reviewer', reason: 'Visible tanker body' })
+  h.invoke(h.props.review.onSaveNext); await h.flush()
+  assert.equal(h.assignments.length, 0)
+  assert.match(h.props.review.message, /verified image or matched video frame/)
+  h.click('Show track in recording'); await h.flush()
+  const proof = h.trajectory
+  assert.equal(proof.jump.trackId, TRACK1)
+  h.invoke(proof.onTrackPresented, { ...proof.jump }); await h.flush()
+  assert.equal(h.props.review.evidenceRequired, true, 'An old or unrelated jump receipt is ignored')
+  h.invoke(proof.onTrackPresented, proof.jump); await h.flush()
+  assert.equal(h.props.review.evidenceRequired, false)
+  h.invoke(h.props.review.onSaveNext); await h.flush()
+  assert.equal(h.assignments.length, 1)
+  assert.equal(h.assignments[0].request.study_class, 'HV')
+  assert.ok(!Object.hasOwn(h.assignments[0].request, 'decision_made'))
+  h.commit(); await h.flush()
+  assert.equal(h.props.review.saved_class, 'HV')
+  assert.equal(h.props.review.evidenceRequired, true)
+  h.invoke(proof.onTrackPresented, proof.jump); await h.flush()
+  assert.equal(h.props.review.evidenceRequired, true, 'Old revision cannot attest a fresh decision')
+})
+
+test('unresolved is a deliberate decision and needs no unusable image', async (t) => {
+  const h = mountParent({ imported: true, dashboard: true }); t.after(h.unmount); await ready(h)
+  h.invoke(h.props.review.onDraftChange, { actor: 'Reviewer', reason: 'The vehicle is occluded' })
+  h.invoke(h.props.review.onSaveNext); await h.flush()
+  assert.equal(h.assignments.length, 0)
+  h.invoke(h.props.review.onDraftChange, { study_class: null }); await h.flush()
+  h.invoke(h.props.review.onSaveNext); await h.flush()
+  assert.equal(h.assignments.length, 1)
+  assert.equal(h.assignments[0].request.study_class, null)
+})
+
+test('an imported track thumbnail is never enough but the verified selected still unlocks classification', async (t) => {
+  const h = mountParent({ imported: true, dashboard: true, withEvidence: true, pages: [[TRACK1]] }); t.after(h.unmount); await ready(h)
+  const jpeg = new Blob([h.evidenceJpeg], { type: 'image/jpeg' })
+  const load = { currentTarget: { naturalWidth: 1, naturalHeight: 1 } }
+  for (const request of h.media) request.resolve(jpeg)
+  await h.flush()
+  const thumbnail = h.elements((node) => node.props['aria-label'] === 'Actual retained target evidence thumbnail')[0]
+  h.invoke(nodes(thumbnail, (node) => node.type === 'img')[0].props.onLoad, load)
+  await h.flush()
+  assert.equal(h.props.review.evidenceRequired, true)
+  h.click('Vehicle image'); await h.flush()
+  for (const request of h.media) request.resolve(jpeg)
+  await h.flush()
+  const main = h.elements((node) => node.props['aria-label'] === 'Retained vehicle review evidence')[0]
+  h.invoke(nodes(main, (node) => node.type === 'img')[0].props.onLoad, load)
+  await h.flush()
+  assert.equal(h.props.review.evidenceRequired, false)
+})
+
+test('skip checks one more page at a time and keeps detector nonvehicles available for correction', async (t) => {
+  const h = mountParent({ pages: [[TRACK1], [TRACK2], [TRACK3]], labels: { [TRACK1]: 'person', [TRACK2]: 'bicycle' } })
+  t.after(h.unmount); await ready(h)
+  assert.equal(h.props.review.detectorSuggestsNonVehicle, true)
+  h.invoke(h.props.review.onSkip); await h.flush()
+  assert.deepEqual(h.cohorts.map((page) => page.cursor), [null, '1'])
+  assert.equal(h.props.review.target.track_id, TRACK1)
+  assert.ok(h.props.queue.items.some((item) => item.target.track_id === TRACK2))
+  h.invoke(h.props.review.onSkip); await h.flush()
+  assert.deepEqual(h.cohorts.map((page) => page.cursor), [null, '1', '2'])
+  assert.equal(h.props.review.target.track_id, TRACK3)
+  assert.equal(h.assignments.length, 0)
+})
+
+test('a saved decision stays confirmed when loading the next page fails', async (t) => {
+  const h = mountParent({ pages: [[TRACK1], [TRACK2]] }); t.after(h.unmount); await ready(h); draft(h, 'LV')
+  h.failQueueOnce('1')
+  h.invoke(h.props.review.onSaveNext); await h.flush()
+  h.commit(); await h.flush()
+  assert.equal(h.props.review.pending, false)
+  assert.equal(h.props.queue.items[0].current_review.study_class, 'LV')
+  assert.match(h.props.queue.error, /run_storage_unavailable/)
+  assert.equal(h.props.queue.reviewed_count, 1)
+  h.invoke(h.props.queue.onRetry); await h.flush()
+  assert.equal(h.props.queue.items.length, 2)
+  assert.equal(h.assignments.length, 1)
+})
+
+test('a confirmed head advances even when the independent Review summary needs a retry', async (t) => {
+  const h = mountParent(); t.after(h.unmount); await ready(h); draft(h, 'LV')
+  h.failSummaryOnce()
+  h.invoke(h.props.review.onSaveNext); await h.flush()
+  h.commit(); await h.flush()
+  assert.equal(h.props.review.pending, false)
+  assert.equal(h.props.review.target.track_id, TRACK2)
+  assert.equal(h.props.queue.items[0].current_review.study_class, 'LV')
+  assert.equal(h.props.queue.reviewed_count, null)
+  assert.equal(h.assignments.length, 1)
+  h.click('Retry review summary'); await h.flush()
+  assert.equal(h.props.queue.reviewed_count, 1)
+})
 
 test('Save and next commits matching ACK before head read and read failure reconciles without another POST', async (t) => {
   const h = mountParent(); t.after(h.unmount); await ready(h); draft(h)
@@ -400,11 +824,17 @@ test('acknowledged page-end save loads the scoped cursor before advancing and ex
   assert.equal(edit.props.queue.complete, true)
   assert.equal(edit.props.review.locked, false)
   assert.equal(edit.assignments.length, 1)
+  assert.equal(edit.props.review.draft.decision_made, false)
+  assert.equal(edit.props.review.draft.actor, '')
+  assert.equal(edit.props.review.draft.reason, '')
   edit.invoke(edit.props.review.onDraftChange, { study_class: 'LV' }); await edit.flush()
   assert.equal(edit.props.review.draft.study_class, 'LV')
   assert.equal(edit.props.queue.complete, false, 'Explicit final-target draft edit must re-enable Save and next')
   assert.equal(edit.props.review.locked, false)
   assert.equal(edit.assignments.length, 1, 'Editing the final class must not save automatically')
+  edit.invoke(edit.props.review.onSaveNext); await edit.flush()
+  assert.equal(edit.assignments.length, 1, 'Changing a saved class does not reuse the prior attribution')
+  edit.invoke(edit.props.review.onDraftChange, { actor: 'New reviewer', reason: 'Clear passenger car view' }); await edit.flush()
   edit.invoke(edit.props.review.onSaveNext); await edit.flush()
   assert.equal(edit.assignments.length, 2, 'Only an explicit Save and next click may submit the correction')
   assert.equal(edit.assignments[1].request.study_class, 'LV')
@@ -567,7 +997,7 @@ test('integrated parent and actual Studio mount exactly one real view without le
     assert.match(h.content(), /Run completed · accepted 285/)
     assert.equal(h.elements((node) => typeof node.props.className === 'string' && /(^|\s)(shell|panel|page-header|button-row|notice)(\s|$)/.test(node.props.className)).length, 0)
     assert.doesNotMatch(h.content(), /Traffic study prototype|Recording, processing, results, report text and saved packages|1\. File/)
-    assert.equal(h.elements((node) => node.type === 'button' && text(node) === 'Start CPU file processing').length, view === 'recordings' ? 1 : 0)
+    assert.equal(h.elements((node) => node.type === 'button' && text(node) === 'Start file analysis').length, view === 'recordings' ? 1 : 0)
     assert.equal(h.elements((node) => node.type === 'input' && node.props.maxLength === 240).length, view === 'reports' ? 2 : 0)
   }
   h.click('Review'); await h.flush(); h.click('Prepare report'); await h.flush()
@@ -575,6 +1005,218 @@ test('integrated parent and actual Studio mount exactly one real view without le
   assert.equal(h.studyWrites.length, 0); assert.equal(h.evaluations.length, 0); assert.equal(h.assignments.length, 0)
   assert.equal(h.cameraMounts, 0)
   assert.doesNotMatch(readFileSync(new URL('../src/PrototypeApp.tsx', import.meta.url), 'utf8'), /import\s+['"]\.\/App\.css['"]/)
+  assert.deepEqual(h.violations, [])
+})
+
+function recordingPreviewFixture() {
+  return {
+    run_id: RUN, source_label: 'Road recording', facts_mode: 'observed_v1', facts_sha256: HASH, observed_facts_sha256: 'c'.repeat(64),
+    results_sha256: 'e'.repeat(64),
+    scope: {start_us: 0, end_us: 12_000_000, whole: true, partial: false}, jobs: [],
+    automatic_classification: {state: 'exploratory', model_id: 'traffic-pilot-fixture', observed_facts_sha256: 'c'.repeat(64),
+      counts: {LV: 1, MV: 0, HV: 0, MC: 0, UNKNOWN: 1}},
+    summary: {selected_tracks: 3, total_tracks: 3, motor_vehicle_tracks: 2, other_tracks: 1,
+      reviewed_tracks: 1, unreviewed_tracks: 2, operator_assigned_tracks: 1, unresolved_reviews: 0,
+      carry_in_tracks: 0, accepted_frames: 285, rejected_frames: 0, observed_frames: 285, detector_labels: {car: 2, person: 1},
+      study_classes: {LV: 0, MV: 1, HV: 0, MC: 0}},
+  }
+}
+
+test('prepared Review playback opens while exploratory classification runs and Results waits for completion', async (t) => {
+  const h = mountParent({ dashboard: true, imported: true, recordingReport: true, bootstrap: {emptyStudies: true},
+    initialRunStatus: {state: 'draining', recording_completion: {review: 'preparing', classification: 'pending'}} })
+  t.after(h.unmount)
+  await h.flush()
+  assert.match(h.content(), /Preparing track overlays/)
+  assert.equal(h.trajectory, null)
+  assert.equal(h.cohorts.length, 0)
+
+  h.completeRun({state: 'draining', recording_completion: {review: 'ready', classification: 'pending'}})
+  await h.flush()
+  assert.match(h.content(), /Running exploratory vehicle classification/)
+  assert.equal(h.trajectory.run.run_id, RUN)
+  assert.equal(h.trajectory.jump.sourceTrackId, 2)
+  assert.equal(h.props.queue.selected_track_id, TRACK1)
+  const {run: playbackRun, jump} = h.trajectory
+  h.completeRun({state: 'draining', recording_completion: {review: 'ready', classification: 'pending'}})
+  await h.flush()
+  assert.equal(h.trajectory.run, playbackRun)
+  assert.equal(h.trajectory.jump, jump)
+  assert.equal(h.cohorts.length, 1)
+  assert.equal(h.props.reportAction.disabled, true)
+  h.click('Reports'); await h.flush()
+  assert.match(h.content(), /Recording reports will be available after processing finishes/)
+  assert.equal(h.recordingReportRequests.length, 0)
+  h.click('Results'); await h.flush()
+  assert.match(h.content(), /Results will appear when exploratory vehicle classification finishes/)
+  assert.equal(h.recordingReportRequests.length, 0)
+
+  h.completeRun({recording_completion: {review: 'ready', classification: 'exploratory'}})
+  await h.flush()
+  assert.equal(h.recordingReportRequests.length, 1)
+  h.recordingReportRequests[0].resolve(recordingPreviewFixture()); await h.flush()
+  assert.match(h.content(), /Exploratory/)
+})
+
+test('choosing playback during initial track loading keeps the current video position', async (t) => {
+  const h = mountParent({ dashboard: true, imported: true, bootstrap: {emptyStudies: true},
+    initialRunStatus: {recording_completion: {review: 'ready', classification: 'exploratory'}} })
+  t.after(h.unmount)
+  h.headMode('deferred'); await h.flush()
+  assert.equal(h.trajectory.jump, null)
+  h.click('Recording playback')
+  h.deferredHeads[0].resolve(head(TRACK1)); await h.flush()
+  assert.equal(h.props.review.target.track_id, TRACK1)
+  assert.equal(h.trajectory.jump, null)
+})
+
+test('imported recording results load on drain and Reports exports the observed preview with exact range identity', async (t) => {
+  const h = mountParent({ dashboard: true, imported: true, recordingReport: true, bootstrap: {emptyStudies: true},
+    initialRunStatus: {state: 'draining', drain_state: 'pending', journal_pending: 2} })
+  t.after(h.unmount)
+  await h.flush()
+  h.click('Results')
+  assert.match(h.content(), /Results will appear after recording analysis finishes saving/)
+  assert.equal(h.recordingReportRequests.length, 0)
+
+  h.completeRun()
+  await h.flush()
+  assert.match(h.content(), /Loading recording results/)
+  const wholePath = `/api/prototype/runs/${RUN}/recording-report?facts_mode=observed_v1`
+  const fixture = recordingPreviewFixture()
+  const results = h.recordingReportRequests[0]
+  assert.equal(results.path, wholePath)
+  assert.equal(results.options.method, undefined)
+  results.resolve(fixture)
+  await h.flush()
+  assert.match(h.content(), /Road recording/)
+  assert.match(h.content(), /Motor-vehicle-labeled tracks2/)
+  assert.match(h.content(), /Car 2/)
+  assert.match(h.content(), /Observed snapshot cccccccccccc/)
+  assert.match(h.content(), /Results snapshot eeeeeeeeeeee/)
+  assert.match(h.content(), /Automatic classification \(pilot\)/)
+  const [pilot] = h.elements((node) => node.props['aria-label'] === 'Automatic pilot class counts')
+  const [operatorClasses] = h.elements((node) => node.props['aria-label'] === 'Current operator study classes')
+  assert.equal(text(pilot), 'LV1MV0HV0MC0UNKNOWN1')
+  assert.equal(text(operatorClasses), 'LV0MV1HV0MC0')
+  assert.equal(h.studyWrites.length, 0)
+  assert.equal(h.evaluations.length, 0)
+
+  h.click('Export these results')
+  await h.flush()
+  const report = h.recordingReportRequests[1]
+  assert.equal(report.path, wholePath)
+  const saved = {run_id: RUN, job_id: TRACK1, state: 'completed', start_us: 0, end_us: fixture.scope.end_us,
+    facts_mode: fixture.facts_mode, expected_facts_sha256: fixture.facts_sha256, observed_facts_sha256: fixture.observed_facts_sha256,
+    expected_results_sha256: fixture.results_sha256, results_sha256: fixture.results_sha256,
+    files: [{name: 'recording_summary.csv', sha256: HASH, bytes: 500}]}
+  report.resolve({...fixture, jobs: [saved]})
+  await h.flush()
+  assert.match(h.content(), /Motor-vehicle-labeled tracks2/)
+  assert.match(h.content(), /Observed snapshot cccccccccccc/)
+  assert.match(h.content(), /Pinned to the snapshot opened from Results/)
+  assert.match(h.content(), /Results snapshot eeeeeeeeeeee/)
+  assert.match(h.content(), /Automatic classification \(pilot\)/)
+  assert.equal(h.elements((node) => node.type === 'a' && text(node) === 'Go to matching saved report')[0].props.href, `#recording-report-job-${TRACK1}`)
+  assert.equal(h.elements((node) => node.type === 'a' && text(node) === 'Download summary CSV').length, 1)
+  assert.equal(h.recordingReportRequests.length, 2, 'Entering either view only reads the recording')
+  h.click('Choose another range')
+  h.recordingReportRequests[2].resolve({...fixture, jobs: [saved]})
+  await h.flush()
+  h.invoke(h.field('Use a custom elapsed range').props.onChange, {target: {checked: true}})
+  h.change('Start (seconds)', '1')
+  h.change('End, exclusive (seconds)', '8')
+  h.click('Preview range')
+  const trim = h.recordingReportRequests[3]
+  assert.equal(trim.path, `${wholePath}&start_us=1000000&end_us=8000000`)
+  const trimHash = 'f'.repeat(64)
+  const trimResults = '9'.repeat(64)
+  trim.resolve({...fixture, facts_sha256: trimHash, observed_facts_sha256: 'd'.repeat(64), results_sha256: trimResults,
+    automatic_classification: {state: 'unavailable'},
+    scope: {start_us: 1_000_000, end_us: 8_000_000, whole: false, partial: true},
+    summary: {...fixture.summary, observed_frames: 0, selected_tracks: 0, motor_vehicle_tracks: 0, other_tracks: 0,
+      reviewed_tracks: 0, unreviewed_tracks: 0, operator_assigned_tracks: 0, detector_labels: {},
+      study_classes: {LV: 0, MV: 0, HV: 0, MC: 0}}})
+  await h.flush()
+  assert.match(h.content(), /Observed snapshot dddddddddddd/)
+  assert.match(h.content(), /Track counts are unavailable/)
+  assert.match(h.content(), /Automatic class results are unavailable for this recording/)
+  h.click('Generate PDF, Excel and CSV')
+  const exportRequest = h.recordingReportRequests[4]
+  assert.equal(exportRequest.path, `/api/prototype/runs/${RUN}/recording-report/jobs`)
+  assert.equal(exportRequest.options.method, 'POST')
+  assert.deepEqual(copy(exportRequest.options.body), {start_us: 1_000_000, end_us: 8_000_000,
+    operation_id: exportRequest.options.body.operation_id, facts_mode: 'observed_v1', expected_facts_sha256: trimHash,
+    expected_results_sha256: trimResults, measurements: null})
+  exportRequest.resolve({job: {run_id: RUN, job_id: exportRequest.options.body.operation_id, state: 'completed',
+    start_us: 1_000_000, end_us: 8_000_000, facts_mode: 'observed_v1', expected_facts_sha256: trimHash,
+    observed_facts_sha256: 'd'.repeat(64), expected_results_sha256: trimResults, results_sha256: trimResults,
+    files: [{name: 'report.pdf', sha256: HASH, bytes: 500}]}})
+  await h.flush()
+  assert.match(h.content(), /Report ready/)
+  assert.equal(h.elements((node) => node.type === 'a' && text(node) === 'Download PDF').length, 1)
+  h.click('Results')
+  h.recordingReportRequests[5].resolve({...fixture, results_sha256: 'f'.repeat(64), automatic_classification: {state: 'unavailable'}})
+  await h.flush()
+  assert.match(h.content(), /Automatic class results are unavailable for this recording/)
+  assert.match(h.content(), /Motor-vehicle-labeled tracks2/)
+  assert.equal(h.elements((node) => node.props['aria-label'] === 'Automatic pilot class counts').length, 0)
+  assert.deepEqual(h.violations, [])
+})
+
+test('recording export rejects unverified or changed snapshots and retries an unknown write with the original digest', async (t) => {
+  const h = mountParent({dashboard: true, imported: true, recordingReport: true, bootstrap: {emptyStudies: true}})
+  t.after(h.unmount)
+  await h.flush()
+  const requests = h.recordingReportRequests
+  const fixture = recordingPreviewFixture()
+  const changed = {...fixture, results_sha256: 'f'.repeat(64), automatic_classification: {state: 'unavailable'}}
+  const controls = (label) => h.elements((node) => node.type === 'button' && text(node) === label)
+  h.click('Results')
+  requests[0].resolve({...fixture, automatic_classification: {...fixture.automatic_classification,
+    counts: {...fixture.automatic_classification.counts, UNKNOWN: 0}}})
+  await h.flush()
+  assert.match(h.content(), /Motor-vehicle-labeled tracks2/)
+  assert.match(h.content(), /The automatic class results could not be verified/)
+  assert.equal(controls('Export these results').length, 0)
+
+  h.click('Refresh recording results')
+  requests[1].resolve(fixture)
+  await h.flush()
+  h.click('Export these results')
+  requests[2].resolve(changed)
+  await h.flush()
+  assert.match(h.content(), /The results for this export changed/)
+  assert.equal(controls('Generate PDF, Excel and CSV')[0].props.disabled, true)
+  assert.equal(requests.filter(({options}) => options.method === 'POST').length, 0)
+  assert.doesNotMatch(h.content(), /Results snapshot ffffffffffff/)
+
+  h.click('Refresh report preview')
+  requests[3].resolve(changed)
+  await h.flush()
+  assert.match(h.content(), /Results snapshot ffffffffffff/)
+  h.click('Generate PDF, Excel and CSV')
+  const first = requests[4]
+  assert.equal(first.options.body.expected_results_sha256, changed.results_sha256)
+  assert.equal(first.options.body.expected_facts_sha256, changed.facts_sha256)
+  first.reject(new h.prototype.PrototypeApiError('Lost acknowledgement', null, 'test_lost_reply', 'unknown'))
+  await h.flush()
+  assert.match(h.content(), /The report request could not be confirmed/)
+  h.checkRecordingReport()
+  assert.equal(requests[5].path, `${first.path}/${first.options.body.operation_id}`)
+  requests[5].reject(new h.prototype.PrototypeApiError('No job', 404, 'recording_report_job_not_found', 'rejected'))
+  await h.flush()
+  assert.match(h.content(), /No saved job was found for this request/)
+  h.click('Retry same request')
+  assert.deepEqual(copy(requests[6].options.body), copy(first.options.body))
+  requests[6].resolve({job: {run_id: RUN, job_id: first.options.body.operation_id, state: 'failed', start_us: null, end_us: null,
+    facts_mode: 'observed_v1', expected_facts_sha256: changed.facts_sha256, expected_results_sha256: changed.results_sha256,
+    error: 'recording_report_results_changed', files: []}})
+  await h.flush()
+  assert.match(h.content(), /The recording results or pilot classification changed/)
+  assert.equal(controls('Generate PDF, Excel and CSV')[0].props.disabled, true)
+  assert.equal(h.elements((node) => node.type === 'a' && text(node) === 'Download summary CSV').length, 0)
+  assert.equal(controls('Refresh report preview').length, 1)
   assert.deepEqual(h.violations, [])
 })
 
@@ -642,4 +1284,63 @@ test('Results reads the chosen saved cut and requires an explicit unfrozen save 
   assert.equal(h.evaluations.length, 1); assert.equal(h.evaluations[0].document.revision, 2)
   assert.equal(h.studyWrites.length, 1, 'Evaluation must not perform a hidden save')
   assert.deepEqual(h.violations, [])
+})
+
+test('failed frozen refresh retains the last verified result but blocks a new export until exact evaluation succeeds', async (t) => {
+  const h = mountParent({ dashboard: true }); t.after(h.unmount); await ready(h)
+  h.click('Results'); await h.flush(); h.change('Saved study for this run', STUDY); await h.flush()
+  h.click('Load confirmed results'); await h.flush()
+  assert.match(h.content(), /2 vehicle passages/)
+  h.failEvaluationOnce()
+  h.click('Load confirmed results'); await h.flush()
+  assert.match(h.content(), /Results unavailable.*last verified results.*2 vehicle passages/)
+  h.click('Reports'); await h.flush()
+  const generate = () => h.elements((node) => node.type === 'button' && text(node) === 'Generate PDF / Excel / CSV')[0]
+  assert.equal(generate().props.disabled, true)
+  h.click('Results'); await h.flush(); h.click('Retry loading confirmed results'); await h.flush()
+  assert.doesNotMatch(h.content(), /Results unavailable/)
+  assert.deepEqual(h.evaluations.map(({ document }) => [document.study_id, document.revision,
+    document.prototype_profile.run_id, document.prototype_profile.expected_review_selection_sha256]),
+  Array.from({ length: 3 }, () => [STUDY, 1, RUN, 'e'.repeat(64)]))
+  h.click('Reports'); await h.flush(); assert.equal(generate().props.disabled, false)
+  assert.equal(h.studyWrites.length, 0)
+  assert.equal(h.packageWrites.length, 0)
+})
+
+test('a restored run status failure can be retried in Review without a second status fetch or a write', async (t) => {
+  const h = mountParent({ dashboard: true, failRunInitially: true }); t.after(h.unmount); await h.flush()
+  assert.match(h.content(), /Run status unavailable: Run storage temporarily unavailable/)
+  assert.equal(h.cohorts.length, 0)
+  h.click('Retry selected run status'); await h.flush()
+  assert.deepEqual(h.runReads.map(({ id }) => id), [RUN, RUN])
+  assert.doesNotMatch(h.content(), /Run status unavailable/)
+  assert.equal(h.props.queue.items.length, 2)
+  assert.equal(h.fileStarts.length, 0)
+  assert.equal(h.assignments.length, 0)
+})
+
+test('export status retry reads the exact submitted job, revision and digest without repeating creation', async (t) => {
+  const h = mountParent({ dashboard: true }); t.after(h.unmount); await ready(h)
+  h.click('Results'); await h.flush(); h.change('Saved study for this run', STUDY); await h.flush()
+  h.click('Load confirmed results'); await h.flush(); h.click('Reports'); await h.flush()
+  h.click('Generate PDF / Excel / CSV'); await h.flush()
+  const submitted = h.packageWrites[0], revision = submitted.document.revision
+  const job = { job_id: submitted.jobId, package_id: submitted.jobId, study_id: STUDY,
+    revision, input_sha256: HASH, state: 'queued', manifest: null, error: null }
+  submitted.resolve(job); await h.flush()
+  assert.equal(h.jobReads.length, 1)
+  h.jobReads[0].reject(new Error('Temporary status read failure')); await h.flush()
+  assert.match(h.content(), /Export status unavailable: Temporary status read failure/)
+  h.click('Retry export status'); await h.flush()
+  assert.equal(h.jobReads.length, 2)
+  const retry = h.jobReads[1]
+  assert.equal(retry.studyId, STUDY)
+  assert.equal(retry.jobId, submitted.jobId)
+  assert.equal(retry.expected.revision, revision)
+  assert.equal(retry.expected.inputSha256, HASH)
+  retry.resolve({ ...job, state: 'failed', error: 'Demonstration job ended' }); await h.flush()
+  assert.match(h.content(), /Export failed.*Demonstration job ended/)
+  assert.doesNotMatch(h.content(), /Export status unavailable/)
+  assert.equal(h.packageWrites.length, 1)
+  assert.equal(h.studyWrites.length, 0)
 })

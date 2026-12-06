@@ -2,7 +2,9 @@
 
 Local camera capture, CPU OpenTrafficCam detection/tracking, site/camera registration and PostgreSQL track storage for the Al Ain traffic study.
 
-The current **Review Studio prototype** adds recorded-video tracking overlays, explicitly started browser-camera CPU analysis, operator-drawn counting and turning geometry, review-assisted LV/MV/HV/MC assignments, and reports from saved recordings or eligible stopped live segments. Start with the [current system overview](docs/SYSTEM_OVERVIEW.md) for the architecture, operator workflow, storage and verification limits. Vehicle speed and standalone travel direction are excluded from this prototype; the experimental speed modules documented below remain separate. The configured local prototype uses `http://127.0.0.1:18086/prototype`; its private runtime assembly is not a one-command fresh-checkout installer.
+Run **Start Al Ain Dashboard** in VS Code and open `http://127.0.0.1:8000/`. The full dashboard combines the redesigned Recordings, Review, Results, and Reports pages with Live operations for the host camera, site setup, passage and turning counts, and the capture study workbench. [Visitor camera recording](docs/REMOTE_CAMERA.md) uses a dedicated forwardable port.
+
+The **Review Studio** features in the full dashboard include recorded-video tracking overlays, explicitly started browser-camera CPU analysis, operator-drawn counting and turning geometry, review-assisted LV/MV/HV/MC assignments, and reports from saved recordings or eligible stopped live segments. A provisioned recording profile can run YOLO detection on an NVIDIA GPU and publish exploratory automatic classes and exports from the same saved Results snapshot. These features use the configured private Studio service on port `18086`. See the [Version 1.0.1 release notes](docs/releases/Version-1.0.1.md) and [system overview](docs/SYSTEM_OVERVIEW.md).
 
 Experimental [CPU section-speed tracking](docs/LIVE_SPEED.md) now connects source video timestamps, two explicit measurement gates, immutable PostgreSQL evidence, and live per-track speed plus saved N/mean/P85. It is disabled until a calibration is configured. The reviewed [implementation summary](docs/evidence/SPEED_TRACKER_IMPLEMENTATION_2026_11_12.md) documents the supplied Short test. Its synthetic distance cannot establish actual road speeds or field acceptance. Raw videos, annotated frames and the embedded-video review remain local and are not redistributed here.
 
@@ -14,7 +16,7 @@ The detailed progress report covers the presentation requirements, architecture 
 
 This repository contains application source, tests, dependency locks, configuration examples, documentation and pinned upstream source. Machine-local secrets, databases, study records, footage, generated diagnostics, downloaded runtimes, model weights and executable binaries are excluded and preserved on the development PC. Start with [fresh-checkout prerequisites and publication boundaries](docs/SOURCE_CHECKOUT.md). Clone with `--recurse-submodules` to retrieve the pinned OTVision source.
 
-This PC uses **CPU-only OpenVINO inference** with **YOLOv8n FP32 at 640 input**. Serial inference with six performance-core threads remains the local default. The new three-request CPU pipeline is implemented and tested as an **experimental opt-in**, with ordered tracking and owned buffers. The [November 9 CPU follow-up](docs/CPU_30FPS_FOLLOWUP_2026_11_09.md) records 201 passing tests and the activation gate: sustained 30 analysed FPS under combined load and live identity quality are not established. The [earlier 20 FPS implementation](docs/CPU_20FPS_IMPLEMENTATION_2026_11_09.md) is historical evidence. The smaller model retains its known recall/classification trade-off against the available YOLOv8m checkpoint. CUDA/GPU inference and study classification remain disabled.
+The local live camera profile uses **OpenVINO CPU inference** with **YOLOv8n FP32 at 640 input**. The experimental three-request CPU pipeline supports ordered tracking with owned buffers. The [November 9 CPU follow-up](docs/CPU_30FPS_FOLLOWUP_2026_11_09.md) and [earlier 20 FPS implementation](docs/CPU_20FPS_IMPLEMENTATION_2026_11_09.md) document that live performance work. Imported recording analysis has a separate 1280-pixel YOLOv8m profile with CPU or CUDA detection. Live study-class prediction still requires an approved classifier bundle and representative validation.
 
 The [LV/MV/HV/MC execution plans](docs/training-plans/README.md) cover the next
 classification work: dataset and taxonomy, annotation, CPU training, live
@@ -55,7 +57,13 @@ required. Training outputs remain private and exploratory.
 
 ## Run locally
 
-This section describes the original RTSP application and its launchers. Review Studio uses a separate private prototype assembly described in the [system overview](docs/SYSTEM_OVERVIEW.md); these commands do not recreate that assembly.
+Use **Tasks: Run Task → Start Al Ain Dashboard** in VS Code and open [the full dashboard](http://127.0.0.1:8000/). It starts the local API, PostgreSQL, and the MediaMTX relay. On an installation with a pinned local Studio profile, it also starts Studio for recording and report access. Old `/prototype` bookmarks on port 8000 open the full dashboard. [Studio setup](docs/SYSTEM_OVERVIEW.md)
+
+In **Recordings**, choose a local **MP4** (H.264 or AV1, up to 5 GB), click **Add recording**, then click **Process recording**. **Review** becomes available after tracking and drainage. Once exploratory classification settles, **Results → Export these results** passes the saved whole-recording snapshot to Reports for PDF, Excel, and CSV. **Reports → Recording analysis report** also supports an explicit elapsed trim for observed tracking results.
+
+Use **Set up video measurements** in the same report to draw directional counting lines and mapped turning gates on the recording. A speed section also needs a measured lane distance and its reference. The CPU worker verifies and replays the retained trajectory evidence, then saves a separate exploratory report package. Field-study exports remain available under **Existing study reports**. Start the private Studio using the versioned `StartStudioImports.cmd` launcher for the current installation.
+
+Imported recordings can take longer to process than their playback duration. The recording worker times out after 30 minutes without an accepted frame. Each accepted frame resets that timer.
 
 The [phase-4 live classifier foundation](docs/LIVE_CLASSIFICATION_TOOLS.md) is
 implemented behind a disabled feature flag: bounded CPU inference, separate
@@ -69,16 +77,7 @@ ports. It does not use Docker Desktop or execute the unsigned Windows binary,
 which Smart App Control blocked again on November 11. Windows security stays
 enabled. See [relay operation and verification](docs/MEDIA_RELAY.md).
 
-From separate PowerShell terminals in this folder:
-
-```powershell
-.\scripts\start-postgres.ps1
-.\scripts\start-mediamtx.ps1
-.\scripts\start-api.ps1
-.\scripts\start-dashboard.ps1
-```
-
-Open [the dashboard](http://127.0.0.1:5173/). API startup and health polling keep capture and inference **stopped**. Register/select the active camera in **Sites and cameras**, then select **Start capture + analysis** when ready. Registration and activation do not start capture. See [PostgreSQL track storage](docs/POSTGRES_TRACKING.md). **Stop all** cancels retries, clears analysis images, and releases both owned processes. **Restart pipeline** creates a fresh tracking session. The API returns to stopped after a restart or development reload.
+API startup keeps capture and inference **stopped**. Under **Live operations**, register or select the camera in **Sites and cameras**, then use **Start capture + analysis** in **Live camera** when ready. **Stop all** cancels retries, clears analysis images, and releases both owned processes. **Restart pipeline** creates a fresh tracking session. See [PostgreSQL track storage](docs/POSTGRES_TRACKING.md).
 
 The Razer Kiyo X uses the DirectShow name `USB Video Device`, 1280×720 MJPEG at 30 fps, and H.264 publishing through loopback MediaMTX. Audio and recording are disabled. The API owns FFmpeg and the separate vision worker; Windows Job Objects release each child if the parent exits.
 

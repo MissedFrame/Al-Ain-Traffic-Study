@@ -122,6 +122,11 @@ function mountParent({ autoDecode = true } = {}) {
       instance.hooks[i] ??= { kind: 'effect', deps: undefined, cleanup: null }
       if (!depsEqual(instance.hooks[i].deps, dependencies)) instance.pending.push({ i, effect, dependencies })
     },
+    useMemo(factory, dependencies) {
+      const i = owner.cursor++
+      if (!owner.hooks[i] || !depsEqual(owner.hooks[i].deps, dependencies)) owner.hooks[i] = { kind: 'memo', deps: dependencies, value: factory() }
+      return owner.hooks[i].value
+    },
   }
   const Fragment = Symbol('Fragment'), jsx = (type, props, key) => ({ type, props: props ?? {}, key })
   const window = {
@@ -155,6 +160,7 @@ function mountParent({ autoDecode = true } = {}) {
       if (name === 'react') return hooks
       if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment }
       if (name === './prototypeApi') return { api, isObject: (x) => x !== null && typeof x === 'object',
+        isImportedRecording: () => false,
         isUuid: (x) => typeof x === 'string' && /^[0-9a-f-]{36}$/.test(x), PrototypeApiError: StubApiError,
         PROTOTYPE_CLASSES: ['LV', 'MV', 'HV', 'MC'], AUTOMATED_PROTOTYPE_ACTOR: 'Automated prototype walkthrough' }
       if (name === './studyApi') return { newStudy: forbidden('newStudy') }
@@ -180,6 +186,8 @@ function mountParent({ autoDecode = true } = {}) {
       }) }
       if (name === './LiveGeometryEditor') return { LiveGeometryEditor: () => null,
         emptyLiveGeometry: () => ({ counting_config: {}, turning_config: {} }) }
+      if (name === './RecordingReportPanel') return { RecordingReportPanel: () => null }
+      if (name === './RecordingTrajectoryPlayer') return { RecordingTrajectoryPlayer: () => null, SavedRecordingMeasurements: () => null }
       throw new Error(`Unexpected production import: ${name}`)
     },
   })

@@ -201,6 +201,8 @@ async def _payload(request):
 
 def create_prototype_run_router(*, controller, require_read, require_control):
     router = APIRouter(prefix='/api/prototype', tags=['prototype file runs'], route_class=_RunRoute)
+    # Large scans queue here without occupying the shared worker slots used by Review.
+    recording_verification = anyio.CapacityLimiter(1)
 
     @router.get('/catalog', dependencies=[Depends(require_read)])
     async def catalog():
@@ -226,7 +228,7 @@ def create_prototype_run_router(*, controller, require_read, require_control):
 
     @router.api_route('/runs/{run_id}/recording', methods=['GET', 'HEAD'], dependencies=[Depends(require_read)])
     async def recording(run_id: UUID, request: Request):
-        owned = await run_in_threadpool(controller.open_recording, str(run_id))
+        owned = await anyio.to_thread.run_sync(controller.open_recording, str(run_id), limiter=recording_verification)
         try:
             return RecordingResponse(owned, request)
         except BaseException:

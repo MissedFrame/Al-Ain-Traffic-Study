@@ -9,7 +9,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from study_classification.bundle import ASSETS, load_bundle, load_pointer, select_pointer
+from study_classification.bundle import (
+    ASSETS, OFFLINE_TRACKER_CONFIG, load_bundle, load_pointer, select_pointer, tracker_config_sha256,
+)
 from study_classification.contracts import (
     HASH_FIELDS, MAX_ASSESSMENT_BYTES, JobToken, make_assessment,
     validate_assessment, validate_provenance,
@@ -357,6 +359,32 @@ class BundleTests(unittest.TestCase):
         self.assertEqual(bundle.provenance, {**expected, 'engine': 'openvino',
             'device': 'CPU', 'precision': 'float32'})
         validate_provenance(bundle.provenance)
+
+    def test_offline_motion_v2_requires_matching_runtime_and_validation_context(self):
+        tracker = self.path.parent / self.manifest['assets']['tracker']['path']
+        tracker.write_bytes((json.dumps(OFFLINE_TRACKER_CONFIG, sort_keys=True, separators=(',', ':'))
+                             + '\n').encode('utf-8'))
+        tracker_hash = tracker_config_sha256(OFFLINE_TRACKER_CONFIG)
+        self.assertEqual(self.digest(tracker), tracker_hash)
+        self.manifest['assets']['tracker']['sha256'] = tracker_hash
+        detector_hash = self.manifest['assets']['detector']['sha256']
+        self.write_manifest(self.manifest)
+
+        with self.assertRaisesRegex(ValueError, 'tracker configuration differs'):
+            load_bundle(self.path, allow_shadow=True)
+        with self.assertRaisesRegex(ValueError, 'active detector and exact tracker hashes'):
+            load_bundle(self.path, allow_offline_motion_v2=True)
+        bindings = {'allow_offline_motion_v2': True, 'expected_detector_sha256': detector_hash,
+                    'expected_tracker_sha256': tracker_hash}
+        with self.assertRaisesRegex(ValueError, 'validation_context_hash_mismatch'):
+            load_bundle(self.path, **bindings)
+        self.assertFalse(load_bundle(self.path, allow_shadow=True, **bindings).release_ready)
+
+        self.change_asset('validation', {'detector_sha256': detector_hash, 'tracker_sha256': tracker_hash})
+        self.assertTrue(load_bundle(self.path, **bindings).release_ready)
+        for change in ({'expected_detector_sha256': '1' * 64}, {'expected_tracker_sha256': '2' * 64}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                load_bundle(self.path, **{**bindings, **change})
 
     def test_each_asset_is_hash_bound_and_tampering_fails_even_in_shadow(self):
         for name in ASSETS:

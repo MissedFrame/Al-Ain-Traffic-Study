@@ -12,7 +12,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
-from threading import RLock
+from threading import Lock, RLock
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -62,6 +62,8 @@ class RetainedFixture:
         self.controller.private_root = self.root
         self.controller._runs = self.root/'runs'
         self.controller._lock = RLock()
+        self.controller._recording_verification_lock = Lock()
+        self.controller._recording_verified_tag = None
         self.controller._sessions = lambda: (_ for _ in ()).throw(AssertionError('No SQL is permitted'))
 
     def write_status(self):

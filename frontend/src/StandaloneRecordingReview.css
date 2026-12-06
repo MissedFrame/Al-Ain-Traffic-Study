@@ -1,0 +1,11 @@
+.review-studio.recording-playback-page {
+  display: block;
+  width: min(100%, 1280px);
+  margin: 0 auto;
+  padding: 20px clamp(12px, 3vw, 36px);
+}
+
+.recording-playback-page h1 { margin: 0; }
+.recording-playback-page .review-studio__playback-stage { max-width: none; }
+.recording-playback-page__controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 16px 0; }
+.recording-playback-page__controls input { width: 9rem; }

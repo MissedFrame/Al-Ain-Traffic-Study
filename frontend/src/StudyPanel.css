@@ -12,8 +12,8 @@
 .study-panel .study-error { color: #9f251e; background: #fff0ee; padding: 12px; border-radius: 8px; }
 .study-actions { margin-top: 16px; justify-content: flex-start; }
 .study-recovery { border-left: 4px solid #b78325; padding: 0 15px 12px; background: #fff8ed; }
-.study-results ol { padding: 0; list-style: none; display: grid; gap: 8px; }
-.study-results ol li { display: flex; flex-wrap: wrap; gap: 6px 18px; justify-content: space-between; border-bottom: 1px solid #e5eded; padding: 10px 0; font-size: .83rem; }
+.study-results > ul { padding: 0; list-style: none; display: grid; gap: 8px; }
+.study-results > ul > li { display: flex; flex-wrap: wrap; gap: 6px 18px; justify-content: space-between; border-bottom: 1px solid #e5eded; padding: 10px 0; font-size: .83rem; }
 .study-results li span { color: #6b7981; }
 .study-panel a { color: #087f72; }
 .study-panel input:focus-visible, .study-panel select:focus-visible, .study-panel textarea:focus-visible, .study-panel summary:focus-visible { outline: 3px solid #55aa9c; outline-offset: 2px; }

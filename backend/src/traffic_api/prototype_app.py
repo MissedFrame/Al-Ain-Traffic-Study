@@ -14,14 +14,14 @@ from starlette.concurrency import run_in_threadpool
 from traffic_api.operator_review_api import create_operator_review_router
 from traffic_api.operator_reviews import ReviewError, ReviewScope
 from traffic_api.prototype_run_api import create_prototype_run_router
-from traffic_api.prototype_run_controller import PrototypeRunError
+from traffic_api.prototype_run_controller import PrototypeRunController, PrototypeRunError
 from traffic_api.study_api import create_study_router
 
 
 def create_prototype_app(*, controller, session_factory, project_root: Path,
                          frontend_dist: Path, origin='http://127.0.0.1:18086',
                          live_controller=None, review_scope_resolver=None,
-                         prototype_run_resolver=None):
+                         prototype_run_resolver=None, recording_pilot_runner=None):
     """All mutable/runtime dependencies are supplied by trusted private setup."""
     if origin != 'http://127.0.0.1:18086':
         raise ValueError('Prototype requires its declared same-origin API')
@@ -36,6 +36,8 @@ def create_prototype_app(*, controller, session_factory, project_root: Path,
     def check_local(request: Request):
         if not request.client or request.client.host not in ('127.0.0.1', '::1'):
             raise PrototypeRunError(403, 'prototype_loopback_required')
+        if getattr(controller, 'recording_imports', None) is not None and request.headers.getlist('host') != ['127.0.0.1:18086']:
+            raise PrototypeRunError(403, 'prototype_origin_mismatch')
         if request.headers.get('origin') not in (None, origin):
             raise PrototypeRunError(403, 'prototype_origin_mismatch')
 
@@ -86,12 +88,35 @@ def create_prototype_app(*, controller, session_factory, project_root: Path,
     study_router = create_study_router(project_root=project, require_control=require_control,
         session_factory=session_factory, allowed_origins=[origin], prototype_only=True,
         prototype_run_resolver=report_resolver)
+    recording_report_jobs = None
+    recording_review = None
+    if getattr(controller, 'recording_imports', None) is not None:
+        from traffic_api.recording_report_api import RecordingReportJobs, create_recording_report_router
+        from traffic_api.recording_review import RecordingReview, create_recording_review_router
+        recording_report_jobs = RecordingReportJobs(project_root=project, controller=controller,
+                                                    session_factory=session_factory)
+        recording_review = RecordingReview(controller=controller, session_factory=session_factory, project_root=project)
+        if isinstance(controller, PrototypeRunController):
+            def complete_recording(run_id, cancelled, playback_ready):
+                def prepare_review(selected_id):
+                    recording_review.prepare(selected_id, cancelled=cancelled)
+                    playback_ready()
+
+                return recording_report_jobs.prepare_recording(run_id, cancelled=cancelled,
+                    prepare_review=prepare_review, pilot_runner=recording_pilot_runner)
+
+            controller.configure_recording_completion(complete_recording)
 
     @asynccontextmanager
     async def lifespan(application):
         try:
+            if recording_review is not None and isinstance(controller, PrototypeRunController):
+                await run_in_threadpool(controller.resume_recording_completion)
             yield
         finally:
+            report_close = None
+            if recording_report_jobs is not None:
+                report_close = asyncio.create_task(run_in_threadpool(recording_report_jobs.close))
             if live_controller is None:
                 application.state.controller_shutdown = await run_in_threadpool(controller.close, timeout=30)
             else:
@@ -113,11 +138,14 @@ def create_prototype_app(*, controller, session_factory, project_root: Path,
                     'file': file_result, 'live': live_result}
             application.state.package_shutdown = await run_in_threadpool(
                 study_router.study_package_jobs.close, cancel=True, timeout=10)
+            if report_close is not None:
+                application.state.recording_report_shutdown = await report_close
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.controller = controller
     app.state.live_controller = live_controller
     app.state.study_router = study_router
+    app.state.recording_report_jobs = recording_report_jobs
 
     @app.middleware('http')
     async def private_boundary(request: Request, call_next):
@@ -153,6 +181,15 @@ def create_prototype_app(*, controller, session_factory, project_root: Path,
 
     app.include_router(create_prototype_run_router(controller=controller,
         require_read=require_read, require_control=require_control))
+    if getattr(controller, 'recording_imports', None) is not None and getattr(controller, 'only_recording', None) is None:
+        from traffic_api.recording_import import create_recording_import_router
+        app.include_router(create_recording_import_router(
+            controller.recording_imports, require_read, input_view=controller.import_view))
+    if recording_report_jobs is not None:
+        app.include_router(create_recording_report_router(jobs=recording_report_jobs,
+            require_read=require_read, require_control=require_control))
+        app.include_router(create_recording_review_router(controller=controller, session_factory=session_factory,
+            project_root=project, require_read=require_read, review=recording_review))
     if live_controller is not None:
         from traffic_api.live_run_api import create_live_run_router, create_live_segment_router
         app.include_router(create_live_run_router(controller=live_controller,

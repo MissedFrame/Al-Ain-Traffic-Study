@@ -139,7 +139,8 @@ class ProtocolSerializationTests(unittest.TestCase):
                  patch.object(worker, 'encode_analyzed_frame', side_effect=lambda item: {'type': 'frame', 'frame_id': 1, 'image_jpeg_base64': 'AAAA'}), \
                  patch.object(worker, '_JSON_STDOUT', wire), \
                  patch('study_classification.protocol.ProtocolWriter', wraps=ProtocolWriter) as constructor:
-                self.assertEqual(worker.run_worker(__file__, offline=True, weights=Path('unused.onnx'),
+                self.assertEqual(worker.run_worker(__file__, offline=True,
+                    offline_origin='2026-01-01T00:00:00+00:00', weights=Path('unused.onnx'),
                     session_id='synthetic-session', detector=object(), trackers={}, max_frames=1, max_fps=30,
                     study_factory=factory, emit=callback), 0)
                 expected_sink = worker._write_serialized_line if callback is None else None

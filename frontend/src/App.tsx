@@ -12,6 +12,20 @@ import './App.css'
 
 const pollIntervalMs = 2_000
 
+const operationSections = [
+  ['live', 'Live camera'],
+  ['registry', 'Sites and cameras'],
+  ['counts', 'Counts and movements'],
+  ['reports', 'Capture reports'],
+] as const
+
+export type OperationsSection = typeof operationSections[number][0]
+export type DashboardOperationsProps = {
+  visible: boolean
+  section: OperationsSection
+  onSectionChange(section: OperationsSection): void
+}
+
 function formatTime(value: string | null | undefined) {
   if (!value) return 'Not reported'
   const date = new Date(value)
@@ -25,7 +39,7 @@ function healthLabel(value: HealthStatus | undefined, unavailable: boolean) {
   return value?.status ?? 'Unknown'
 }
 
-function App() {
+export function DashboardOperations({ visible, section, onSectionChange }: DashboardOperationsProps) {
   const [system, setSystem] = useState<SystemStatus | null>(null)
   const [apiUnavailable, setApiUnavailable] = useState(false)
   const [apiError, setApiError] = useState<string | null>(null)
@@ -101,17 +115,18 @@ function App() {
 
   const camera = system?.camera ?? null
   const analysis = system?.analysis ?? null
+  const visitorActive = system?.remote_capture_active === true
   const sessionClose = analysis?.session_close ?? system?.persistence?.session_close
   const captureStartBlocked = analysis?.capture_start_blocked ?? system?.persistence?.capture_start_blocked
     ?? (sessionClose?.state === 'pending' || sessionClose?.state === 'error')
   const pipelineStopped = Boolean(
-    camera && analysis
+    !visitorActive && camera && analysis
     && camera.state === 'stopped' && !camera.desired_running
     && analysis.state === 'stopped' && !analysis.desired_running,
   )
 
   const runCameraAction = useCallback(async (requestedAction: CameraAction) => {
-    if (action !== null || passageConfigBusy || turningConfigBusy || apiUnavailable
+    if (visitorActive || action !== null || passageConfigBusy || turningConfigBusy || apiUnavailable
       || (requestedAction !== 'stop' && captureStartBlocked)
       || (requestedAction === 'start' && (!registryCanStart || !pipelineStopped))) return
     statusGenerationRef.current += 1
@@ -127,11 +142,12 @@ function App() {
       setAction(null)
       void refreshRef.current?.()
     }
-  }, [action, passageConfigBusy, turningConfigBusy, apiUnavailable, pipelineStopped, registryCanStart, captureStartBlocked])
+  }, [action, passageConfigBusy, turningConfigBusy, apiUnavailable, pipelineStopped, registryCanStart, captureStartBlocked, visitorActive])
 
-  const canControl = system !== null && !apiUnavailable && action === null && !passageConfigBusy && !turningConfigBusy
+  const canControl = system !== null && !apiUnavailable && action === null && !passageConfigBusy && !turningConfigBusy && !visitorActive
   const cameraDesired = camera?.desired_running === true
-  const previewDesired = cameraDesired && action !== 'stop' && action !== 'restart'
+  const liveViewVisible = visible && section === 'live'
+  const previewDesired = liveViewVisible && cameraDesired && action !== 'stop' && action !== 'restart'
   const cameraStarting = camera?.state === 'starting'
   const lastChecked = system?.checked_at ? formatTime(system.checked_at) : 'Never'
   const publisherStatus = camera
@@ -161,30 +177,16 @@ function App() {
       ].filter(Boolean).join(' · ')
     : 'Waiting for analysis status'
 
-  return (
-    <main className="shell">
-      <header className="page-header">
-        <div>
-          <p className="eyebrow">Al Ain · Traffic study</p>
-          <h1>Traffic data collection</h1>
-          <p className="lead">Local camera operations and live preview</p>
-        </div>
-        <div className={`connection-indicator ${apiUnavailable ? 'connection-indicator--error' : ''}`} role="status">
-          <span className="status-dot" />
-          {apiUnavailable ? 'API unavailable' : polling ? 'Checking system…' : 'Status polling · 2 sec'}
-        </div>
-      </header>
-
-      <RegistryPanel
+  const registry = <RegistryPanel
+        surveyOnly
         apiAvailable={system !== null && !apiUnavailable}
         pipelineStopped={pipelineStopped}
         onStartEligibilityChange={setRegistryCanStart}
       />
 
-      <section className="panel system-panel" aria-labelledby="system-heading">
+  const health = <section className="panel system-panel" aria-labelledby="system-heading">
         <div className="panel-heading">
           <div>
-            <p className="eyebrow">Operations</p>
             <h2 id="system-heading">System health</h2>
           </div>
           <p className="checked-at">Last checked <strong>{lastChecked}</strong></p>
@@ -229,7 +231,7 @@ function App() {
         <div className="camera-controls" aria-label="Camera controls">
           <div>
             <h3>Capture and analysis lifecycle</h3>
-            <p className="subtle-copy">Start runs capture and detection together; Stop ends both. Nothing starts automatically.</p>
+            {visitorActive && <p className="subtle-copy" role="status">Host controls are locked while the visitor capture is active.</p>}
           </div>
           <div className="button-row">
             <button type="button" onClick={() => void runCameraAction('start')} disabled={!canControl || !registryCanStart || !pipelineStopped || captureStartBlocked || cameraDesired || cameraStarting}>
@@ -245,13 +247,15 @@ function App() {
         </div>
       </section>
 
-      <AnalysisPanel
+  const liveAnalysis = <AnalysisPanel
+        surveyOnly
         apiAvailable={system !== null && !apiUnavailable}
         cameraDesired={previewDesired}
         analysis={analysis}
       />
 
-      <PassagePanel
+  const counts = <>
+      <PassagePanel surveyOnly
         apiAvailable={system !== null && !apiUnavailable}
         pipelineStopped={pipelineStopped}
         controlPending={action !== null || turningConfigBusy}
@@ -259,26 +263,47 @@ function App() {
         onConfigurationBusyChange={setPassageConfigBusy}
       />
 
-      <TurningPanel
+      <TurningPanel surveyOnly
         apiAvailable={system !== null && !apiUnavailable}
         pipelineStopped={pipelineStopped}
         controlPending={action !== null || passageConfigBusy}
         sessionId={analysis?.session_id ?? null}
         onConfigurationBusyChange={setTurningConfigBusy}
       />
+  </>
 
-      <StudyPanel apiAvailable={system !== null && !apiUnavailable} />
+  const studies = <StudyPanel apiAvailable={system !== null && !apiUnavailable} surveyOnly />
 
-      <LiveCameraPlayer
+  const playback = <LiveCameraPlayer
         camera={camera ? { ...camera, desired_running: previewDesired } : null}
         stream={system?.stream ?? null}
         apiAvailable={system !== null && !apiUnavailable}
         onPlaybackState={setPlaybackState}
         onPlaybackFpsChange={setBrowserPlaybackFps}
       />
-      <footer className="page-footer">Live monitoring and provisional passage/turning counts · draft study preparation and finite file-recording tests · live recording inactive · generic classes unvalidated</footer>
-    </main>
-  )
+
+  const connection = <div className={`connection-indicator ${apiUnavailable ? 'connection-indicator--error' : ''}`} role="status">
+    <span className="status-dot" />
+    {apiUnavailable ? 'API unavailable' : polling && !system ? 'Checking system…' : 'API connected'}
+  </div>
+
+  return <div className="dashboard-operations">
+    <header className="review-studio__header">
+      <div className="review-studio__title-group"><h1>Live operations</h1></div>
+      {connection}
+    </header>
+    <nav className="dashboard-operations__navigation" aria-label="Live operations sections">
+      {operationSections.map(([value, label]) => <button key={value} type="button"
+        className="review-studio__secondary" aria-current={section === value ? 'page' : undefined}
+        onClick={() => onSectionChange(value)}>{label}</button>)}
+    </nav>
+    <div className="dashboard-operations__content">
+      <div hidden={section !== 'live'}>{health}{liveAnalysis}{playback}</div>
+      <div hidden={section !== 'registry'}>{registry}</div>
+      <div hidden={section !== 'counts'}>{counts}</div>
+      <div hidden={section !== 'reports'}>{studies}</div>
+    </div>
+  </div>
 }
 
 type HealthCardProps = {
@@ -287,7 +312,6 @@ type HealthCardProps = {
   detail: string
   unavailable?: boolean
 }
-
 function HealthCard({ name, status, detail, unavailable = false }: HealthCardProps) {
   const normalizedStatus = status.toLowerCase()
   const stateClass = normalizedStatus.includes('ok') || normalizedStatus === 'live' || normalizedStatus.includes('streaming') || normalizedStatus.includes('running')
@@ -306,6 +330,3 @@ function HealthCard({ name, status, detail, unavailable = false }: HealthCardPro
     </article>
   )
 }
-
-export default App
-

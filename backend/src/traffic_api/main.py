@@ -5,6 +5,7 @@ import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -28,12 +29,16 @@ ALLOWED_ORIGINS = [
 ]
 
 
-def require_camera_control(request: Request) -> None:
+def require_local_camera_origin(request: Request) -> None:
     if not request.client or request.client.host not in {"127.0.0.1", "::1"}:
         raise HTTPException(status_code=403, detail="Camera controls are local to this PC")
     origin = request.headers.get("origin")
     if origin is not None and origin not in ALLOWED_ORIGINS:
         raise HTTPException(status_code=403, detail="Origin not allowed for camera controls")
+
+
+def require_camera_control(request: Request) -> None:
+    require_local_camera_origin(request)
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
         raise HTTPException(status_code=415, detail="Camera controls require application/json")
 
@@ -50,7 +55,9 @@ def configure_logging() -> None:
 
 
 def create_app(supervisor=None, database_probe=None, relay_probe=None, analysis_supervisor=None,
-               persistence=None, session_factory=SessionLocal) -> FastAPI:
+               persistence=None, session_factory=SessionLocal, *, enable_remote=False,
+               remote_root: Path | None = None, remote_worker_factory=None,
+               remote_clock=None, remote_recording_probe=None) -> FastAPI:
     database_probe = database_probe or check_database
     relay_probe = relay_probe or check_relay
     persistence = persistence if persistence is not None else TrackPersistence(settings, session_factory)
@@ -92,6 +99,36 @@ def create_app(supervisor=None, database_probe=None, relay_probe=None, analysis_
     )
     action_lock = threading.RLock()
 
+    def host_stopped():
+        snapshots = (camera.snapshot(), analysis.snapshot())
+        return all(not state.get('desired_running') and state.get('state') == 'stopped'
+                   and not state.get('pid') for state in snapshots) and not (
+            persistence.snapshot().get('capture_start_blocked')
+            or snapshots[1].get('capture_start_blocked')
+        )
+
+    remote = None
+    if enable_remote:
+        from traffic_api.remote_capture import RemoteCapture, create_remote_routers
+        if remote_worker_factory is None:
+            from traffic_api.remote_worker import make_remote_worker_factory
+            remote_worker_factory = make_remote_worker_factory(settings)
+        options = {}
+        if remote_clock is not None:
+            options['clock'] = remote_clock
+        if remote_recording_probe is not None:
+            options['recording_probe'] = remote_recording_probe
+        remote = RemoteCapture(
+            action_lock=action_lock, host_stopped=host_stopped, sessions=session_factory,
+            persistence=persistence, worker_factory=remote_worker_factory,
+            root=remote_root if remote_root is not None else PROJECT_ROOT / 'data' / 'remote-recordings',
+            **options,
+        )
+
+    def pipeline_running():
+        return bool((remote is not None and remote.active())
+                    or camera.snapshot()['desired_running'] or analysis.snapshot()['desired_running'])
+
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         configure_logging()
@@ -99,18 +136,24 @@ def create_app(supervisor=None, database_probe=None, relay_probe=None, analysis_
         camera.open()
         analysis.open()  # Monitoring only. Neither open() requests capture/inference.
         try:
+            if remote is not None:
+                remote.open()
             yield
         finally:
             try:
-                await asyncio.to_thread(study_router.study_package_jobs.close, cancel=True, timeout=10)
+                if remote is not None:
+                    await asyncio.to_thread(remote.close)
             finally:
                 try:
-                    await asyncio.to_thread(analysis.close)
+                    await asyncio.to_thread(study_router.study_package_jobs.close, cancel=True, timeout=10)
                 finally:
                     try:
-                        await asyncio.to_thread(camera.close)
+                        await asyncio.to_thread(analysis.close)
                     finally:
-                        await asyncio.to_thread(persistence.close)
+                        try:
+                            await asyncio.to_thread(camera.close)
+                        finally:
+                            await asyncio.to_thread(persistence.close)
 
     application = FastAPI(
         title="Al Ain Traffic Data Collection API", version="0.4.0",
@@ -120,6 +163,10 @@ def create_app(supervisor=None, database_probe=None, relay_probe=None, analysis_
     application.state.camera = camera
     application.state.analysis = analysis
     application.state.persistence = persistence
+    if remote is not None:
+        application.state.remote_capture = remote
+        for router in create_remote_routers(remote, require_local_camera_origin):
+            application.include_router(router)
 
     @application.exception_handler(CaptureStartBlocked)
     async def capture_start_blocked_handler(request, error):
@@ -127,22 +174,23 @@ def create_app(supervisor=None, database_probe=None, relay_probe=None, analysis_
             'code': error.code, 'message': str(error)}}, headers={'Cache-Control': 'no-store'})
     application.add_middleware(
         CORSMiddleware, allow_origins=ALLOWED_ORIGINS,
-        allow_methods=["GET", "POST", "PUT"], allow_headers=["Content-Type"],
+        allow_methods=["GET", "POST", "PUT", "DELETE"] if enable_remote else ["GET", "POST", "PUT"],
+        allow_headers=["Content-Type"],
     )
     application.include_router(create_registry_router(
         session_factory=session_factory, require_control=require_camera_control,
         action_lock=action_lock,
-        pipeline_running=lambda: bool(camera.snapshot()['desired_running'] or analysis.snapshot()['desired_running']),
+        pipeline_running=pipeline_running,
         stream_path=settings.camera_stream_path, persistence_status=persistence.snapshot,
     ))
     application.include_router(create_passage_router(
         session_factory=session_factory, require_control=require_camera_control, action_lock=action_lock,
-        pipeline_running=lambda: bool(camera.snapshot()['desired_running'] or analysis.snapshot()['desired_running']),
+        pipeline_running=pipeline_running,
     ))
 
     application.include_router(create_turning_router(
         session_factory=session_factory, require_control=require_camera_control, action_lock=action_lock,
-        pipeline_running=lambda: bool(camera.snapshot()['desired_running'] or analysis.snapshot()['desired_running']),
+        pipeline_running=pipeline_running,
     ))
 
     study_router = create_study_router(
@@ -158,6 +206,9 @@ def create_app(supervisor=None, database_probe=None, relay_probe=None, analysis_
     application.include_router(create_live_speed_router(session_factory))
 
     def require_capture_admission():
+        if remote is not None and remote.active():
+            raise HTTPException(status_code=409, detail={
+                'code': 'capture_busy', 'message': 'A guest capture is active or still closing'})
         if (persistence.snapshot().get('capture_start_blocked')
                 or analysis.snapshot().get('capture_start_blocked')):
             raise HTTPException(status_code=409, detail={
@@ -199,6 +250,7 @@ def create_app(supervisor=None, database_probe=None, relay_probe=None, analysis_
             "relay": {"status": relay["status"], "detail": relay["detail"]},
             "camera": snapshot, "analysis": analysis.snapshot(),
             "persistence": persistence.snapshot(),
+            "remote_capture_active": remote is not None and remote.active(),
             "stream": {"hls_url": settings.camera_hls_url,
                        "ready": bool(snapshot["desired_running"] and relay.get("stream_ready", False))},
         }

@@ -141,6 +141,26 @@ class WorkerTests(unittest.TestCase):
                  max_fps=30,max_frames=1,detection_profile='accuracy',
                  detector=object(),trackers={})
 
+  def test_repaired_profile_rejects_live_input_and_unpinned_model(self):
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    settings = dict(input_size=1280, tracker_profile='confirmed-relative-center',
+                    session_id='test-repaired-admission', max_fps=30, max_frames=1)
+    for engine, device in (('openvino', 'cpu'), ('onnxruntime', 'cuda')):
+      with self.subTest(engine=engine), self.assertRaisesRegex(WorkerError, 'requires offline OpenVINO CPU'):
+        run_worker('rtsp://127.0.0.1:8554/alain-camera-01', offline=False,
+                   weights=Path('unused.onnx'), engine=engine, device=device, **settings)
+    with TemporaryDirectory() as directory:
+      path = Path(directory) / 'wrong-model.onnx'
+      path.write_bytes(b'unpinned fixture weights')
+      with self.assertRaisesRegex(WorkerError, 'pinned YOLOv8m-1280'):
+        run_worker(str(path), offline=True, offline_origin='2026-01-01T00:00:00Z',
+                   weights=path, engine='openvino', **settings)
+      with self.assertRaisesRegex(WorkerError, 'fallback disabled'):
+        run_worker(str(path), offline=True, offline_origin='2026-01-01T00:00:00Z', weights=path,
+                   engine='onnxruntime', device='cuda', allow_cpu_fallback=True, **settings)
+
   def test_crowded_frame_retains_more_than_100_objects_with_a_300_object_bound(self):
     from motion_tracker import MotionTracker
     image = np.zeros((720,1280,3),dtype=np.uint8)
@@ -549,6 +569,29 @@ class WorkerTests(unittest.TestCase):
         # Throughput needs two completed results; the first is not a rate sample.
         self.assertEqual(frames[0]["inference_fps"], 0)
         self.assertTrue(all(payload["inference_fps"] > 0 for payload in frames[1:]))
+
+        from hashlib import sha256
+        from unittest.mock import patch
+        from motion_tracker import MotionTracker
+
+        model = Path(directory) / 'fixture-model.onnx'
+        model.write_bytes(b'synthetic model injection')
+        model_sha = sha256(model.read_bytes()).hexdigest()
+        payloads.clear()
+        tracker = MotionTracker(confirmed_relative_center_limit=.75)
+        detector = FakeDetector([Detection("car", 0.9, 10, 10, 15, 15)])
+        with patch('worker.RECORDING_MODEL_SHA256', model_sha), patch('worker._load_otvision',
+                   return_value=(detector, tracker, {'device': 'cpu'})) as load:
+            code = run_worker(str(path), offline=True, offline_origin='2026-01-01T00:00:00Z', weights=model,
+                session_id='repaired-session', max_fps=1000, max_frames=None, engine='openvino', input_size=1280,
+                tracker_profile='confirmed-relative-center', emit=payloads.append)
+        self.assertEqual(code, 0)
+        self.assertEqual(load.call_args.kwargs['tracker_profile'], 'confirmed-relative-center')
+        self.assertEqual(load.call_args.kwargs['input_size'], 1280)
+        self.assertEqual(payloads[0]['recording_analysis_profile'], {'tracker_profile': 'confirmed-relative-center',
+            'input_size': 1280, 'model_sha256': model_sha, 'tracker': {'algorithm': 'motion_v2',
+                'min_confidence': .27, 'min_hits': 3, 'max_lost_seconds': 1.5, 'confirmed_relative_center_limit': .75}})
+        self.assertEqual([payload['frame_id'] for payload in payloads if payload['type'] == 'frame'], list(range(1, 9)))
 
 
 if __name__ == "__main__":

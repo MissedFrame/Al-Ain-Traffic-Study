@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,14 @@ from . import CLASS_ORDER
 from .contracts import bounded_slug, canonical_uuid, sha256_hex, utc_time
 
 ASSETS = ('detector', 'tracker', 'classifier', 'taxonomy', 'preprocessing', 'calibration', 'model_card', 'validation')
+TRACKER_CONFIG = {'algorithm': 'motion_v1', 'max_lost_seconds': 1.5, 'min_hits': 3,
+                  'input_size': 640, 'detection_profile': 'standard'}
+OFFLINE_TRACKER_CONFIG = {**TRACKER_CONFIG, 'algorithm': 'motion_v2', 'min_confidence': 0.27}
+
+
+def tracker_config_sha256(config):
+    encoded = json.dumps(config, sort_keys=True, separators=(',', ':')) + '\n'
+    return sha256(encoded.encode('utf-8')).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -38,7 +47,11 @@ class Bundle:
 
 
 def load_bundle(path: Path, *, expected_detector_sha256=None, expected_tracker_sha256=None,
-                allow_shadow=False) -> Bundle:
+                allow_shadow=False, allow_offline_motion_v2=False) -> Bundle:
+    tracker_config = OFFLINE_TRACKER_CONFIG if allow_offline_motion_v2 else TRACKER_CONFIG
+    if allow_offline_motion_v2 and (expected_detector_sha256 is None
+            or expected_tracker_sha256 != tracker_config_sha256(tracker_config)):
+        raise ValueError('Offline motion_v2 requires the active detector and exact tracker hashes')
     path = Path(path)
     root = _absolute_path_without_reparse(path.parent)
     path = safe_file(root, path.name)
@@ -91,7 +104,7 @@ def load_bundle(path: Path, *, expected_detector_sha256=None, expected_tracker_s
     if policy['retention_seconds'] < policy['deadline_seconds']:
         raise ValueError('Retention must cover the classifier deadline')
     tracker = strict_json_object(files['tracker'])
-    if tracker != {'algorithm':'motion_v1','max_lost_seconds':1.5,'min_hits':3,'input_size':640,'detection_profile':'standard'}:
+    if tracker != tracker_config:
         raise ValueError('Bundle tracker configuration differs from the supported current pipeline')
     taxonomy = strict_json_object(files['taxonomy'])
     if taxonomy.get('version') != manifest['taxonomy_version'] or [item.get('code') for item in taxonomy.get('classes', [])] != list(CLASS_ORDER):
@@ -127,8 +140,10 @@ def load_bundle(path: Path, *, expected_detector_sha256=None, expected_tracker_s
                 raise ValueError('Future approval')
         except (ValueError,TypeError):
             reasons.append('approval_record_invalid')
-    if any(validation.get(name+'_sha256')!=asset_hashes[name] for name in
-           ('classifier','preprocessing','taxonomy','calibration')):
+    validation_context = ('classifier', 'preprocessing', 'taxonomy', 'calibration')
+    if allow_offline_motion_v2:
+        validation_context += ('detector', 'tracker')
+    if any(validation.get(name+'_sha256') != asset_hashes[name] for name in validation_context):
         reasons.append('validation_context_hash_mismatch')
     for name in ASSETS:
         if file_sha256(files[name]) != manifest['assets'][name]['sha256']:

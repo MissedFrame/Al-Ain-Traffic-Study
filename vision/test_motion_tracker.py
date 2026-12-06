@@ -104,6 +104,53 @@ class MotionTrackerTests(unittest.TestCase):
     def update(self, frame: int, seconds: float, detections: list[dict]):
         return self.tracker.update(detections, frame, T0 + timedelta(seconds=seconds), self.ids)
 
+    def test_opt_in_recovery_is_anchored_to_recent_primary_confirmed_evidence(self):
+        self.tracker = MotionTracker(recovery_min_confidence=.10)
+        for frame_id in range(1, 4):
+            self.update(frame_id, (frame_id - 1) * .04, [detection('car', .30)])
+
+        for frame_id, elapsed in ((4, .12), (5, .16), (6, .20)):
+            objects = self.update(frame_id, elapsed, [detection('car', .30, confidence=.14),
+                                                      detection('car', .81, confidence=.20)])['objects']
+            self.assertEqual([(item['track_id'], item['confidence']) for item in objects], [(1, .14)])
+            self.assertTrue(objects[0]['confirmed'])
+        self.assertEqual(self.update(7, .24, [detection('car', .30, confidence=.14)])['objects'], [])
+        objects = self.update(8, .28, [detection('car', .30), detection('car', .81)])['objects']
+        self.assertEqual([item['track_id'] for item in objects], [1, 2])
+
+    def test_opt_in_recovery_skips_low_ambiguity_and_primary_duplicates(self):
+        self.tracker = MotionTracker(recovery_min_confidence=.10)
+        for frame_id in range(1, 4):
+            self.update(frame_id, (frame_id - 1) * .04, [detection('car', .50), detection('car', .52)])
+
+        objects = self.update(4, .12, [detection('car', .50), detection('car', .52, confidence=.14)])['objects']
+        self.assertEqual([item['track_id'] for item in objects], [1])
+        ambiguous = [detection('car', .505, confidence=.15), detection('car', .518, confidence=.16)]
+        self.assertEqual(self.update(5, .16, ambiguous)['objects'], [])
+
+    def test_opt_in_relative_center_gate_rejects_a_close_but_off_scale_identity_jump(self):
+        self.tracker = MotionTracker(confirmed_relative_center_limit=.75)
+        small = lambda x: detection('car', x, width=.025, height=.04)
+        for frame_id in range(1, 4):
+            self.update(frame_id, (frame_id - 1) * .04, [small(.50)])
+
+        jump = self.update(4, .12, [small(.54)])['objects']
+        self.assertEqual([(item['track_id'], item['confirmed']) for item in jump], [(2, False)])
+        reacquired = self.update(5, .16, [small(.50)])['objects']
+        self.assertEqual([(item['track_id'], item['confirmed']) for item in reacquired], [(1, True)])
+
+    def test_opt_in_car_truck_continuity_preserves_detector_label_and_motorcycle_boundary(self):
+        self.tracker = MotionTracker(confirmed_relative_center_limit=.75, car_truck_continuity=True)
+        for frame_id in range(1, 4):
+            self.update(frame_id, (frame_id - 1) * .04, [detection('car', .52)])
+
+        flicker = self.update(4, .12, [detection('truck', .521)])['objects']
+        self.assertEqual([(item['track_id'], item['label'], item['detector_label']) for item in flicker],
+                         [(1, 'car', 'truck')])
+        motorcycle = self.update(5, .16, [detection('motorcycle', .521)])['objects']
+        self.assertEqual([(item['track_id'], item['label'], item['detector_label']) for item in motorcycle],
+                         [(2, 'motorcycle', 'motorcycle')])
+
     @staticmethod
     def parsed(detections: list[dict]):
         parsed = []

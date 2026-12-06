@@ -7,6 +7,7 @@ import type { PassageWriteIntent, PassageWriteRecovery } from './configurationWr
 import './PassagePanel.css'
 
 type Props = {
+  surveyOnly?: boolean
   apiAvailable: boolean
   pipelineStopped: boolean
   controlPending: boolean
@@ -23,7 +24,7 @@ const emptyForm = {
 }
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : 'Request failed. Please retry.'
 
-export function PassagePanel({ apiAvailable, pipelineStopped, controlPending, sessionId, onConfigurationBusyChange }: Props) {
+export function PassagePanel({ surveyOnly = false, apiAvailable, pipelineStopped, controlPending, sessionId, onConfigurationBusyChange }: Props) {
   const [catalog, setCatalog] = useState<Catalog | null>(null)
   const [catalogError, setCatalogError] = useState<string | null>(null)
   const [catalogFresh, setCatalogFresh] = useState(false)
@@ -293,7 +294,7 @@ export function PassagePanel({ apiAvailable, pipelineStopped, controlPending, se
                     <LineSchematic start={selectedLine.config.start} end={selectedLine.config.end} />
                     <div><h3>{selectedLine.name} · version {selectedLine.version}</h3>
                       <p>Negative → positive: <strong>{selectedLine.config.positive_label}</strong><br />Positive → negative: <strong>{selectedLine.config.negative_label}</strong></p>
-                      <p>Bottom-center anchor · {selectedLine.config.stable_observations} stable observations · deadband {selectedLine.config.deadband} · maximum observation gap {selectedLine.config.max_gap_seconds} s. Revision timezone: {selectedLine.config.timezone_name}.</p>
+                      {!surveyOnly && <p>Bottom-center anchor · {selectedLine.config.stable_observations} stable observations · deadband {selectedLine.config.deadband} · maximum observation gap {selectedLine.config.max_gap_seconds} s. Revision timezone: {selectedLine.config.timezone_name}.</p>}
                       <p>{selectedLine.enabled ? 'Enabled for future sessions.' : 'Disabled for future sessions; historical counts remain scoped to this revision.'}</p>
                       <button className="button button--secondary" type="button" disabled={!canConfigure || mutation !== null} onClick={() => void mutate('Updating enabled state…', { cameraId: cameraId!, kind: 'enabled', lineId: selectedLine.id, enabled: !selectedLine.enabled }, async (signal) => {
                         await setCountingLineEnabled(selectedLine.id, !selectedLine.enabled, signal)
@@ -312,12 +313,12 @@ export function PassagePanel({ apiAvailable, pipelineStopped, controlPending, se
                     <details><summary>15-minute passages</summary><PassageTable title="15-minute passages" buckets={shownTotals.intervals_15m} line={shownTotals.line} /></details>
                   </div>}
                 </>}
-                <details className="passage-config"><summary>Configure a new immutable line revision</summary>
+                <details className="passage-config"><summary>{surveyOnly ? 'Set counting line' : 'Configure a new immutable line revision'}</summary>
                   <p className="passage-note">Saving the same name creates a new version and replaces its enabled revision. Existing sessions and counts retain their original version. At most eight lines can be enabled. Saving never starts capture.</p>
                   {!canConfigure && <p role="status">Configuration is locked. Capture and analysis must be stopped, with no control action pending, and the server must allow configuration.</p>}
                   <form onSubmit={saveLine} aria-describedby={formError ? 'passage-form-error' : 'passage-coordinate-help'}>
                     <fieldset disabled={!canConfigure || mutation !== null}>
-                      <legend>Directed line geometry and stability</legend>
+                      <legend>{surveyOnly ? 'Counting line and directions' : 'Directed line geometry and stability'}</legend>
                       {selectedLine && <button className="button button--secondary" type="button" onClick={copySelected}>Copy selected revision into form</button>}
                       <label>Line name<input required maxLength={120} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
                       <p id="passage-coordinate-help" className="passage-note">Normalized coordinates: x runs left (0) to right (1); y runs top (0) to bottom (1). A → B sets the line orientation; a counted crossing moves between the labelled sides. The line must be at least 0.01 units long. This schematic is not a camera image; choose geometry for the actual camera view.</p>
@@ -326,9 +327,9 @@ export function PassagePanel({ apiAvailable, pipelineStopped, controlPending, se
                       <div className="passage-controls">
                         <label>Negative → positive label<input required maxLength={80} value={form.positive} onChange={(event) => setForm({ ...form, positive: event.target.value })} /></label>
                         <label>Positive → negative label<input required maxLength={80} value={form.negative} onChange={(event) => setForm({ ...form, negative: event.target.value })} /></label>
-                        <label>Deadband (normalized)<input type="number" required min="0.0001" max="0.1" step="any" value={form.deadband} onChange={(event) => setForm({ ...form, deadband: event.target.value })} /></label>
+                        {!surveyOnly && <><label>Deadband (normalized)<input type="number" required min="0.0001" max="0.1" step="any" value={form.deadband} onChange={(event) => setForm({ ...form, deadband: event.target.value })} /></label>
                         <label>Stable observations<input type="number" required min="2" max="10" step="1" value={form.stable} onChange={(event) => setForm({ ...form, stable: event.target.value })} /></label>
-                        <label>Maximum observation gap (seconds)<input type="number" required min="0.05" max="5" step="any" value={form.gap} onChange={(event) => setForm({ ...form, gap: event.target.value })} /></label>
+                        <label>Maximum observation gap (seconds)<input type="number" required min="0.05" max="5" step="any" value={form.gap} onChange={(event) => setForm({ ...form, gap: event.target.value })} /></label></>}
                       </div>
                       <p className="passage-note">Eligible generic labels: car, motorcycle, bus, truck. Every stable repeat crossing counts. No LV/MV/HV mapping is applied.</p>
                       <button type="submit">{mutation ?? 'Save new revision'}</button>
