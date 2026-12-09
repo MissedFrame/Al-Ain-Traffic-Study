@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import test from 'node:test'
 import vm from 'node:vm'
+import { uiModules } from './uiModules.mjs'
 
 const ts = createRequire(import.meta.url)('typescript')
 const path = new URL('../src/RecordingReportPanel.tsx', import.meta.url)
@@ -15,11 +16,13 @@ const module = { exports: {} }
 const isUuid = (value) => typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value)
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 let retainedIntent = null
+const ui = uiModules({})
 vm.runInNewContext(compiled.outputText, {
   exports: module.exports,
   sessionStorage: {getItem: () => retainedIntent},
   require(name) {
     if (name === './prototypeApi') return { isObject, isUuid }
+    if (Object.hasOwn(ui, name)) return ui[name]
     if (['react', 'react/jsx-runtime', './reviewStudioApi', './RecordingReportPanel.css'].includes(name)) return {}
     throw new Error('Unexpected import ' + name)
   },

@@ -492,7 +492,7 @@ class PrototypeRunController:
                  imported_command_factory=None, imported_retention_adapter=None, imported_executor=None,
                  imported_command_validator=None, only_recording=None, excluded_input_ids=(),
                  imported_cpu_profile=(6, 640, 1), imported_model=None, imported_analysis_profile=None,
-                 import_execution_profile=None):
+                 import_execution_profile=None, classification_policy: str | None = None):
         self.private_root = Path(private_root).resolve()
         self.private_root.mkdir(parents=True, exist_ok=True)
         self._runs, self._operations = self.private_root / 'runs', self.private_root / 'operations'
@@ -505,6 +505,10 @@ class PrototypeRunController:
         self._import_model = None
         self._import_analysis_profile = None
         self._import_execution_profile = None
+        _require(classification_policy in (None, 'uvh26', 'uvh26_query_aware') and
+                 (classification_policy is None or recording_imports is not None),
+                 'invalid_recording_classification_policy')
+        self._classification_policy = classification_policy
         self._lock, self._live, self._closing = threading.RLock(), {}, False
         self._recording_completion = None
         self._recordings_completing = set()
@@ -533,7 +537,9 @@ class PrototypeRunController:
                  and run_config.schema_version == 1, 'invalid_run_configuration')
         counting = validate_counting_context(run_config.counting_context)
         turning = validate_turning_context(run_config.turning_context)
-        _require(counting['lines'] and turning is not None, 'configured_passage_and_turn_contexts_required')
+        import_only = not self._inputs and recording_imports is not None and imported_model is not None
+        _require(import_only or counting['lines'] and turning is not None,
+                 'configured_passage_and_turn_contexts_required')
         _require(all(type(value) is int for value in (run_config.cpu_threads, run_config.input_size, run_config.inference_requests))
                  and (run_config.cpu_threads, run_config.input_size, run_config.inference_requests) == (6, 640, 1)
                  and run_config.recording_execution_profile is None,
@@ -546,7 +552,7 @@ class PrototypeRunController:
                                  expected, run_config.cpu_threads, run_config.input_size, run_config.inference_requests)
         _require(import_execution_profile is None or recording_imports is not None, 'invalid_imported_execution_profile')
         if recording_imports is not None:
-            _require(bool(self._inputs) and imported_camera_id is not None and imported_executor is not None
+            _require((bool(self._inputs) or import_only) and imported_camera_id is not None and imported_executor is not None
                      and all(callable(fn) for fn in (self._import_factory, self._import_retain, self._import_validate)),
                      'invalid_recording_import_configuration', 503)
             camera = str(_uuid(str(imported_camera_id)))
@@ -554,19 +560,21 @@ class PrototypeRunController:
             _require(type(imported_cpu_profile) is tuple and all(type(value) is int for value in imported_cpu_profile)
                      and imported_cpu_profile in _IMPORTED_CPU_PROFILES, 'unsupported_imported_CPU_configuration')
             cpu_threads, input_size, inference_requests = imported_cpu_profile
-            if input_size == 1280:
+            if imported_model is not None:
                 _require(type(imported_model) is tuple and len(imported_model) == 3 and
                          isinstance(imported_model[2], str) and _SHA.fullmatch(imported_model[2]),
                          'invalid_imported_model_configuration')
                 model_id, model_path, model_sha256 = imported_model
                 self._import_model = str(_uuid(str(model_id))), self._owned(model_path), model_sha256
+            if input_size == 1280:
+                _require(self._import_model is not None, 'invalid_imported_model_configuration')
                 expected_profile = {'tracker_profile': 'confirmed-relative-center', 'input_size': 1280,
                     'model_sha256': model_sha256, 'tracker': {'algorithm': 'motion_v2', 'min_confidence': 0.27,
                         'min_hits': 3, 'max_lost_seconds': 1.5, 'confirmed_relative_center_limit': 0.75}}
                 _require(imported_analysis_profile == expected_profile, 'invalid_imported_analysis_profile')
                 self._import_analysis_profile = expected_profile
             else:
-                _require(imported_model is None and imported_analysis_profile is None, 'invalid_imported_analysis_profile')
+                _require(imported_analysis_profile is None, 'invalid_imported_analysis_profile')
             if import_execution_profile is not None:
                 _require(self._import_analysis_profile is not None and _cuda_recording_execution(import_execution_profile),
                          'invalid_imported_execution_profile')
@@ -790,7 +798,7 @@ class PrototypeRunController:
         catalog = {'schema_version': 1, 'config_sha256': self._config.config_sha256,
             'inputs': [self._input_view(item) for item in self._inputs.values()
                        if item.input_id not in self._excluded_input_ids],
-            'timezone': self._config.turning_context['config']['timezone_name']}
+            'timezone': self._config.turning_context['config']['timezone_name'] if self._config.turning_context else 'UTC'}
         if self.only_recording is not None:
             recording = self.recording_imports.get(self.only_recording)
             _require(recording is not None, 'configured_recording_unavailable', 503)
@@ -931,8 +939,11 @@ class PrototypeRunController:
             'model_sha256': item.model_sha256, 'origin': _stamp(item.origin), 'origin_kind': item.origin_kind,
             'frame_limit': item.frame_limit, 'config_sha256': config.config_sha256,
             'counting_context': config.counting_context, 'turning_context': config.turning_context}
-        if self._is_imported(item) and self._import_analysis_profile is not None:
-            manifest['recording_pilot_policy'] = 'adaptive'
+        if self._is_imported(item):
+            if self._classification_policy is not None:
+                manifest['recording_pilot_policy'] = self._classification_policy
+            elif self._import_analysis_profile is not None:
+                manifest['recording_pilot_policy'] = 'adaptive'
         if config.recording_execution_profile is not None:
             manifest['recording_execution_profile'] = config.recording_execution_profile
         _atomic(directory / 'manifest.json', manifest)
@@ -1119,7 +1130,7 @@ class PrototypeRunController:
         value, manifest = _read(status_path), _read(manifest_path)
         digest = value.get('run_manifest_sha256')
         identity = ('run_id', 'session_id', 'camera_id', 'input_id', 'input_sha256', 'model_id',
-                    'model_sha256', 'config_sha256', 'origin', 'origin_kind')
+                    'model_sha256', 'config_sha256', 'origin', 'origin_kind', 'recording_pilot_policy')
         _require(isinstance(digest, str) and _SHA.fullmatch(digest) and
                  _file_hash(manifest_path) == digest and manifest.get('run_id') == run_id and
                  all(value.get(key) == manifest.get(key) for key in identity) and
@@ -1480,7 +1491,7 @@ class PrototypeRunController:
             _require(_file_hash(directory / 'manifest.json') == manifest_sha256 == value['run_manifest_sha256'],
                      'run_manifest_conflict', 409)
             identity = ('run_id', 'session_id', 'camera_id', 'input_id', 'input_sha256', 'model_id',
-                        'model_sha256', 'config_sha256', 'origin', 'origin_kind')
+                        'model_sha256', 'config_sha256', 'origin', 'origin_kind', 'recording_pilot_policy')
             _require(manifest.get('run_id') == run_id and all(value.get(key) == manifest.get(key) for key in identity)
                      and _recording_execution_matches(value, manifest),
                      'run_manifest_conflict', 409)
@@ -1497,8 +1508,9 @@ class PrototypeRunController:
                 'processed_frames', 'accepted_frames', 'rejected_frames', 'persisted_passages',
                 'persisted_turns', 'state', 'drain_state', 'retention', 'test_only', 'field_accepted')
         result = {'version': 1, 'final_status_sha256': _file_hash(path), **{key: value[key] for key in keys}}
-        if 'recording_execution_profile' in value:
-            result['recording_execution_profile'] = value['recording_execution_profile']
+        for key in ('recording_execution_profile', 'recording_pilot_policy'):
+            if key in value:
+                result[key] = value[key]
         return deepcopy(result)
 
     def resolve_recording_report(self, run_id: str) -> dict:

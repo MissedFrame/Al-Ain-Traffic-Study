@@ -55,6 +55,20 @@ class DashboardIngressTests(unittest.TestCase):
         self.assertEqual(visitor.get('/recording-review').status_code, 404)
         self.assertEqual(self.calls, [])
 
+    def test_local_operations_marks_only_owner_pages_without_routing_to_studio(self):
+        self.ingress.index.write_text('<html><head></head><body>Dashboard</body></html>', encoding='utf-8')
+        ingress = DashboardIngress(self.ingress.app, self.ingress.dist, owner_port=8000, guest_port=5180,
+                                   local_operations=True)
+        owner = TestClient(ingress, base_url='http://127.0.0.1:8000', client=('127.0.0.1', 40200))
+        visitor = TestClient(ingress, base_url='http://127.0.0.1:5180', client=('127.0.0.1', 40200))
+        for path in ('/', '/recording-review'):
+            response = owner.get(path)
+            self.assertIn('al-ain-local-operations', response.text)
+            self.assertNotIn('al-ain-studio-gateway', response.text)
+        self.assertNotIn('al-ain-local-operations', visitor.get('/guest').text)
+        self.assertEqual(owner.get('/api/system/status').status_code, 200)
+        self.assertEqual(self.calls, [('GET', '/api/system/status')])
+
     def test_public_port_cannot_reach_private_routes_even_with_forged_proxy_headers(self):
         headers = {'Host': 'localhost:8000', 'X-Forwarded-Port': '8000', 'X-Forwarded-For': '127.0.0.1'}
         for method, path in [('GET', '/api/studies'), ('POST', '/api/camera/start'),

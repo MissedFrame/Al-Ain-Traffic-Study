@@ -11,6 +11,10 @@ from traffic_api.recording_report import MOTOR_LABELS, STUDY_CLASSES
 
 PILOT_RECEIPT = 'automatic-classification-v1.json'
 ADAPTIVE_PILOT_RECEIPT = 'automatic-classification-v2.json'
+UVH26_PILOT_RECEIPT = 'automatic-classification-v3.json'
+UVH26_QUERY_RECEIPT = 'automatic-classification-v4.json'
+_RECEIPTS = (PILOT_RECEIPT, ADAPTIVE_PILOT_RECEIPT, UVH26_PILOT_RECEIPT, UVH26_QUERY_RECEIPT)
+_UVH26_VERSIONS = {'uvh26': 3, 'uvh26_query_aware': 4}
 MAX_PILOT_TRACKS = 4096
 MAX_PILOT_BYTES = 1024 * 1024
 _CLASSES = (*STUDY_CLASSES, 'UNKNOWN')
@@ -72,11 +76,12 @@ def _read_pilot(directory, filename):
     return payload, payload_sha
 
 
-def _classification_counts(payload, run, facts, cohort, *, adaptive):
+def _classification_counts(payload, run, facts, cohort, *, version):
     fields = {'schema_version', *_RUN_FIELDS, 'observed_facts_sha256', 'scope', 'model', 'rows'}
-    if adaptive:
+    if version >= 2:
         fields.update(('policy', 'evidence'))
-    version = 2 if adaptive else 1
+    if version == 4:
+        fields.add('processing')
     if (type(payload) is not dict or set(payload) != fields
             or type(payload['schema_version']) is not int or payload['schema_version'] != version
             or any(payload[key] != run[key] for key in _RUN_FIELDS)
@@ -87,17 +92,45 @@ def _classification_counts(payload, run, facts, cohort, *, adaptive):
             or any(type(value) is not int or value != facts['scope'][key] for key, value in scope.items())):
         raise ValueError('Classification receipt does not bind to the observed range')
     model = payload['model']
-    if model != (_ADAPTIVE_MODEL if adaptive else _PILOT_MODEL):
-        raise ValueError('Invalid exploratory model provenance')
-    if adaptive:
+    if version >= 2:
         policy = payload['policy']
-        if (policy != _ADAPTIVE_POLICY or type(policy['band_us']) is not int
-                or type(policy['max_crops_per_track']) is not int):
-            raise ValueError('Invalid adaptive pilot policy provenance')
         evidence = payload['evidence']
         if type(evidence) is not dict or evidence != facts.get('classification_evidence'):
-            raise ValueError('Adaptive pilot evidence does not bind to the observed recording')
-    reasons = _ADAPTIVE_REASONS if adaptive else _LEGACY_REASONS
+            raise ValueError('Classification evidence does not bind to the observed recording')
+    if version >= 3:
+        from study_classification.recording_uvh26 import UVH26_MODEL, UVH26_REASONS, uvh26_policy, uvh26_review_flag
+
+        if (type(model) is not dict or model.get('device') not in ('cpu', 'cuda')
+                or model != {**UVH26_MODEL, 'device': model['device']}):
+            raise ValueError('Invalid UVH-26 model provenance')
+        if version == 4:
+            from study_classification.uvh26_shadow import query_aware_policy
+
+            expected_policy = query_aware_policy(production=True)
+            processing = payload['processing']
+            if (type(processing) is not dict or set(processing) != {'first_frames', 'recovery_frames', 'recovery_tracks',
+                    'model_load_ms', 'first_ms', 'recovery_ms'}
+                    or any(type(value) is not int or not 0 <= value <= 2**31 - 1 for value in processing.values())
+                    or processing['first_frames'] + processing['recovery_frames'] > facts['summary']['observed_frames']
+                    or processing['recovery_frames'] > expected_policy['recovery_frame_limit']
+                    or processing['recovery_tracks'] > len(cohort)
+                    or processing['recovery_frames'] > expected_policy['recovery_views_per_track'] * processing['recovery_tracks']
+                    or bool(processing['recovery_frames']) != bool(processing['recovery_tracks'])):
+                raise ValueError('Invalid UVH-26 processing evidence')
+        else:
+            expected_policy = uvh26_policy()
+        if json.dumps(policy, sort_keys=True) != json.dumps(expected_policy, sort_keys=True):
+            raise ValueError('Invalid UVH-26 matching policy provenance')
+        model_id = f"{model['model_id']}/{model['checkpoint']}"
+        reasons = UVH26_REASONS
+    else:
+        if model != (_ADAPTIVE_MODEL if version == 2 else _PILOT_MODEL):
+            raise ValueError('Invalid exploratory model provenance')
+        if version == 2 and (policy != _ADAPTIVE_POLICY or type(policy['band_us']) is not int
+                             or type(policy['max_crops_per_track']) is not int):
+            raise ValueError('Invalid adaptive pilot policy provenance')
+        model_id = model['model_id']
+        reasons = _ADAPTIVE_REASONS if version == 2 else _LEGACY_REASONS
     rows = payload['rows']
     if type(rows) is not list or len(rows) != len(cohort):
         raise ValueError('Classification receipt does not cover the observed motor cohort')
@@ -106,15 +139,23 @@ def _classification_counts(payload, run, facts, cohort, *, adaptive):
     for row in rows:
         if (type(row) is not dict or set(row) != {'track_id', 'source_track_id', 'study_class', 'reason'}
                 or type(row['source_track_id']) is not int or type(row['track_id']) is not str
-                or remaining.pop(row['source_track_id'], None) != row['track_id']
                 or row['study_class'] not in _CLASSES
                 or row['reason'] not in reasons[row['study_class']]):
             raise ValueError('Invalid classification row for the observed motor cohort')
-        counts[row['study_class']] += 1
-    result = {'state': 'exploratory', 'model_id': model['model_id'], 'counts': counts,
+        identity = remaining.pop(row['source_track_id'], None)
+        if identity is None or identity[0] != row['track_id']:
+            raise ValueError('Invalid classification row for the observed motor cohort')
+        study_class, reason, observed_label = row['study_class'], row['reason'], identity[1]
+        if version >= 3 and (uvh26_review_flag(observed_label, study_class)
+                             or (reason == 'car_to_heavy_vehicle' and observed_label != 'car')):
+            raise ValueError('UVH-26 classification violates the vehicle family guard')
+        counts[study_class] += 1
+    result = {'state': 'exploratory', 'model_id': model_id, 'counts': counts,
               'observed_facts_sha256': facts['observed_facts_sha256']}
-    if adaptive:
+    if version >= 2:
         result['policy_id'] = policy['policy_id']
+    if version == 4:
+        result['processing'] = processing
     return result
 
 
@@ -124,16 +165,20 @@ def classification_snapshot(directory, run, facts):
     count = facts['summary']['motor_vehicle_tracks']
     if not facts['scope']['whole'] or not 0 < count <= MAX_PILOT_TRACKS:
         return unavailable
-    cohort = {row['source_track_id']: row['track_id'] for row in facts['tracks']
+    cohort = {row['source_track_id']: (row['track_id'], row['observed_label']) for row in facts['tracks']
               if row['observed_label'] in MOTOR_LABELS}
     if len(cohort) != count:
         return unavailable
     try:
-        adaptive = os.path.lexists(directory / ADAPTIVE_PILOT_RECEIPT)
-        if adaptive and os.path.lexists(directory / PILOT_RECEIPT):
-            raise ValueError('Conflicting recording pilot receipts')
-        payload, payload_sha = _read_pilot(directory, ADAPTIVE_PILOT_RECEIPT if adaptive else PILOT_RECEIPT)
-        return _classification_counts(payload, run, facts, cohort, adaptive=adaptive), payload_sha
+        available = [(version, name) for version, name in enumerate(_RECEIPTS, start=1)
+                     if os.path.lexists(directory / name)]
+        if len(available) != 1:
+            return unavailable
+        version, filename = available[0]
+        if (version if version >= 3 else None) != _UVH26_VERSIONS.get(run.get('recording_pilot_policy')):
+            return unavailable
+        payload, payload_sha = _read_pilot(directory, filename)
+        return _classification_counts(payload, run, facts, cohort, version=version), payload_sha
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
         return unavailable
 

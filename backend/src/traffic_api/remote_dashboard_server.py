@@ -2,7 +2,7 @@
 
 import argparse
 import asyncio
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 import re
 import signal
@@ -11,7 +11,7 @@ import socket
 from starlette.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
 from starlette.exceptions import HTTPException
 
-from traffic_api.studio_gateway import StudioGateway
+from traffic_api.studio_gateway import PRIVATE_PORT, StudioGateway
 
 
 GUEST_API = {
@@ -24,6 +24,7 @@ RUN_PATH = re.compile(
 ASSET_NAME = re.compile(r"[A-Za-z0-9_-]+\.(?:js|css|svg|woff2|png)\Z")
 RETIRED_OWNER_PAGES = {"/prototype", "/prototype/"}
 STUDIO_MARKER = '<meta name="al-ain-studio-gateway" content="1">'
+LOCAL_OPERATIONS_MARKER = '<meta name="al-ain-local-operations" content="1">'
 
 
 def guest_api_allowed(method: str, path: str) -> bool:
@@ -37,7 +38,7 @@ def guest_api_allowed(method: str, path: str) -> bool:
 
 class DashboardIngress:
     def __init__(self, app, frontend_dist: Path, *, owner_port: int, guest_port: int,
-                 studio_gateway: StudioGateway | None = None):
+                 studio_gateway: StudioGateway | None = None, local_operations: bool = False):
         self.app = app
         self.dist = frontend_dist.resolve(strict=True)
         self.index = self.dist / "index.html"
@@ -47,11 +48,13 @@ class DashboardIngress:
         self.guest_port = guest_port
         self.guest_requests = 0
         self.studio_gateway = studio_gateway
-        if studio_gateway is not None:
+        self.owner_index = None
+        if studio_gateway is not None or local_operations:
             head, end, body = self.index.read_text(encoding="utf-8").partition("</head>")
             if not end:
                 raise ValueError("The built dashboard must have an HTML head")
-            self.studio_index = head + STUDIO_MARKER + end + body
+            marker = STUDIO_MARKER if studio_gateway is not None else LOCAL_OPERATIONS_MARKER
+            self.owner_index = head + marker + end + body
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "lifespan":
@@ -109,19 +112,19 @@ class DashboardIngress:
             await response(scope, receive, self.visitor_headers(send))
             return
 
-        if self.studio_gateway is not None:
+        if self.owner_index is not None:
             if method in {"GET", "HEAD"} and path in RETIRED_OWNER_PAGES:
                 await RedirectResponse("/", 308, headers={"Cache-Control": "no-store"})(scope, receive, send)
                 return
             if method == "GET" and path in {"/", "/recording-review"}:
-                await HTMLResponse(self.studio_index, headers={
+                await HTMLResponse(self.owner_index, headers={
                     "Cache-Control": "no-store",
                     "Content-Security-Policy": "frame-ancestors 'none'",
                 })(scope, receive, send)
                 return
-            if self.studio_gateway.handles(path):
-                await self.studio_gateway(scope, receive, send)
-                return
+        if self.studio_gateway is not None and self.studio_gateway.handles(path):
+            await self.studio_gateway(scope, receive, send)
+            return
         if method == "GET" and (path in {"/", "/guest"} or path.startswith("/assets/")):
             await self.frontend(method, path, pages={"/", "/guest"})(scope, receive, send)
             return
@@ -161,13 +164,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--owner-port", type=int, default=8000)
     parser.add_argument("--guest-port", type=int, default=5180)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--local-operations", action="store_true", help="Serve Live operations without Studio")
+    mode.add_argument("--local-studio", action="store_true", help="Use the source checkout's separate Review Studio database")
     args = parser.parse_args()
     if args.owner_port == args.guest_port or any(not 1024 <= port <= 65535
                                                 for port in (args.owner_port, args.guest_port)):
         parser.error("Choose two distinct unprivileged ports")
     # Claim both addresses before starting the API or the persistence writer.
-    with socket.socket() as owner, socket.socket() as guest:
-        for listener, port in ((owner, args.owner_port), (guest, args.guest_port)):
+    with ExitStack() as stack:
+        owner, guest = (stack.enter_context(socket.socket()) for _ in range(2))
+        studio_socket = stack.enter_context(socket.socket()) if args.local_studio else None
+        listeners = [(owner, args.owner_port), (guest, args.guest_port)]
+        if studio_socket is not None:
+            listeners.append((studio_socket, PRIVATE_PORT))
+        for listener, port in listeners:
             if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
                 listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             try:
@@ -182,16 +193,22 @@ def main():
         if settings.analysis_device != "cpu":
             parser.error("The dashboard requires CPU analysis")
         root = Path(__file__).resolve().parents[3]
+        studio = None
+        if studio_socket is not None:
+            from traffic_api.local_studio import create_local_studio
+            studio = (create_local_studio(root), studio_socket)
+            print("Local Review Studio uses the separate database in data/studio.", flush=True)
         ingress = DashboardIngress(create_app(enable_remote=True), root / "frontend" / "dist",
                                    owner_port=args.owner_port, guest_port=args.guest_port,
-                                   studio_gateway=StudioGateway())
+                                   studio_gateway=None if args.local_operations else StudioGateway(),
+                                   local_operations=args.local_operations)
         print(f"Full dashboard: http://127.0.0.1:{args.owner_port}/", flush=True)
         print(f"Visitor ingress: http://127.0.0.1:{args.guest_port}/guest (forward only port {args.guest_port})", flush=True)
-        if not asyncio.run(serve_dashboard(ingress, owner, guest)):
+        if not asyncio.run(serve_dashboard(ingress, owner, guest, studio=studio)):
             raise SystemExit(1)
 
 
-async def serve_dashboard(ingress, owner, guest, *, stop=None):
+async def serve_dashboard(ingress, owner, guest, *, stop=None, studio=None):
     """Isolate listener capacity while sharing application state and one lifespan."""
     import uvicorn
 
@@ -210,28 +227,39 @@ async def serve_dashboard(ingress, owner, guest, *, stop=None):
         loop = asyncio.get_running_loop()
         for item in filter(None, (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGBREAK", None))):
             old_handlers[item] = signal.signal(item, lambda *_: loop.call_soon_threadsafe(stop.set))
-    admin_task = asyncio.create_task(admin.serve(sockets=[owner]))
     stop_task = asyncio.create_task(stop.wait())
-    visitor_task = None
+    server_tasks = []
     try:
+        if studio is not None:
+            studio_app, studio_socket = studio
+            studio_server = Listener(uvicorn.Config(studio_app, lifespan="on", **common))
+            studio_task = asyncio.create_task(studio_server.serve(sockets=[studio_socket]))
+            server_tasks.append((studio_server, studio_task))
+            while not (studio_server.started or studio_task.done() or stop.is_set()):
+                await asyncio.sleep(.025)
+            if not studio_server.started or stop.is_set():
+                return False
+        admin_task = asyncio.create_task(admin.serve(sockets=[owner]))
+        server_tasks.append((admin, admin_task))
         while not (admin.started or admin_task.done() or stop.is_set()):
             await asyncio.sleep(.025)
         if not admin.started or stop.is_set():
             return False
         visitor_task = asyncio.create_task(visitor.serve(sockets=[guest]))
-        await asyncio.wait((admin_task, visitor_task, stop_task), return_when=asyncio.FIRST_COMPLETED)
-        return admin.started and visitor.started
+        server_tasks.append((visitor, visitor_task))
+        done, _ = await asyncio.wait([stop_task, *(task for _, task in server_tasks)],
+                                     return_when=asyncio.FIRST_COMPLETED)
+        return stop_task in done and admin.started and visitor.started
     finally:
         try:
-            if visitor_task is not None:
-                visitor.should_exit = True
-                await visitor_task
+            for server, task in reversed(server_tasks):
+                server.should_exit = True
+                await task
         finally:
-            admin.should_exit = True
             stop_task.cancel()
+            await asyncio.gather(stop_task, return_exceptions=True)
             for item, handler in old_handlers.items():
                 signal.signal(item, handler)
-            await admin_task
 
 
 if __name__ == "__main__":

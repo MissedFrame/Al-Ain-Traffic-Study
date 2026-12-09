@@ -63,7 +63,7 @@ class StudioDashboardStartTests(unittest.TestCase):
 
     def test_reuses_only_matching_healthy_instance(self):
         with patch.object(studio, 'identity', return_value=self.healthy), patch.object(studio.subprocess, 'run') as run:
-            studio.ensure_studio(self.root)
+            self.assertTrue(studio.ensure_studio(self.root))
             run.assert_not_called()
         with patch.object(studio, 'identity', return_value={**self.healthy, 'contract_sha256': 'different'}):
             with self.assertRaisesRegex(studio.StudioStartError, 'different Studio profile'):
@@ -72,9 +72,15 @@ class StudioDashboardStartTests(unittest.TestCase):
     def test_launches_exact_pinned_profile_and_confirms_readiness(self):
         with patch.object(studio, 'identity', side_effect=[None, self.healthy]), \
                 patch.object(studio.subprocess, 'run', return_value=CompletedProcess([], 0, '', '')) as run:
-            studio.ensure_studio(self.root)
+            self.assertTrue(studio.ensure_studio(self.root))
         self.assertEqual(run.call_args.args[0][-4:], ['start', '--contract', str(self.profile_path),
                                                      '--root-execution-go'])
+
+    def test_fresh_checkout_uses_local_operations_without_contacting_studio(self):
+        (self.root / studio.LOCAL_CONFIG).unlink()
+        with patch.object(studio, 'identity') as identity:
+            self.assertFalse(studio.ensure_studio(self.root))
+        identity.assert_not_called()
 
     def test_changed_profile_fails_before_contacting_any_service(self):
         self.profile_path.write_bytes(b'changed')

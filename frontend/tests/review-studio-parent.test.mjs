@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { webcrypto, createHash } from 'node:crypto'
 import vm from 'node:vm'
+import { uiModules } from './uiModules.mjs'
 
 const ts = createRequire(import.meta.url)('typescript')
 const RUN = '11111111-1111-4111-8111-111111111111'
@@ -273,7 +274,8 @@ function mountParent({ pages = [[TRACK1, TRACK2], [TRACK3]], withEvidence = fals
     start: forbidden('live.start'), saveGeometry: forbidden('live.geometry'), reconcilePending: forbidden('live.reconcile') }
   const liveApi = new Proxy({ listClosedSegments: async () => ({ schema_version: 1, items: [], next_cursor: null }) },
     { get(value, key) { return key in value ? value[key] : forbidden(`liveApi.${String(key)}`) } })
-  const actualStudio = compile('ReviewStudio.tsx', { react: hooks, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment }, './ReviewStudio.css': {} })
+  const ui = uiModules({ jsx, jsxs: jsx, Fragment })
+  const actualStudio = compile('ReviewStudio.tsx', { react: hooks, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment }, './ReviewStudio.css': {}, ...ui })
   const StudioBoundary = (props) => { studioProps = props; return jsx(actualStudio.ReviewStudio, props) }
   const studyApi = compile('studyApi.ts', {})
   studyFixture = { ...studyApi.newStudy('Saved synthetic fixture', 'Fixture site', 'UTC', STUDY), schema_version: 3,
@@ -282,14 +284,14 @@ function mountParent({ pages = [[TRACK1, TRACK2], [TRACK3]], withEvidence = fals
     narrative: { version: 1, methodology: 'Synthetic fixture', findings: '', recommendations: '', actor: 'Automated prototype walkthrough', entry_origin: 'automated_walkthrough' },
     prototype_profile: { version: 1, profile: 'review_assisted_prototype', run_id: RUN, run_manifest_sha256: HASH, expected_review_selection_sha256: 'e'.repeat(64) } }
   const reportsBoundary = recordingReport ? compile('RecordingReportPanel.tsx', {
-    react: hooks, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment }, './RecordingReportPanel.css': {}, './reviewStudioApi': studioApi,
+    react: hooks, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment }, './RecordingReportPanel.css': {}, './reviewStudioApi': studioApi, ...ui,
     './prototypeApi': { ...prototypeBoundary, requestPrototypeJson(path, options, decode) {
       const request = deferred()
       recordingReportRequests.push({path, options, resolve: request.resolve, reject: request.reject})
       return request.promise.then(decode)
     } },
   }) : { RecordingReportPanel: () => null, RecordingResultsPanel: () => null }
-  const app = compile('PrototypeApp.tsx', { react: hooks, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment },
+  const app = compile('PrototypeApp.tsx', { react: hooks, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment }, ...ui,
     './prototypeApi': prototypeBoundary, './reviewStudioApi': studioApi, './ReviewStudio': { ReviewStudio: StudioBoundary },
     './studyApi': studyApi, './BrowserCameraPreview': { BrowserCameraPreview: () => { cameraMounts++; return null } },
     './liveAnalysisApi': liveApi, './liveCaptureOwner': { createLiveCaptureOwner: () => idleOwner },
@@ -1091,14 +1093,14 @@ test('imported recording results load on drain and Reports exports the observed 
   await h.flush()
   assert.match(h.content(), /Road recording/)
   assert.match(h.content(), /Motor-vehicle-labeled tracks2/)
-  assert.match(h.content(), /Car 2/)
+  assert.match(h.content(), /Car2 100%/)
   assert.match(h.content(), /Observed snapshot cccccccccccc/)
   assert.match(h.content(), /Results snapshot eeeeeeeeeeee/)
-  assert.match(h.content(), /Automatic classification \(pilot\)/)
-  const [pilot] = h.elements((node) => node.props['aria-label'] === 'Automatic pilot class counts')
+  assert.match(h.content(), /Automatic vehicle classification · model estimate/)
+  const [pilot] = h.elements((node) => node.props['aria-label'] === 'Automatic vehicle class counts')
   const [operatorClasses] = h.elements((node) => node.props['aria-label'] === 'Current operator study classes')
-  assert.equal(text(pilot), 'LV1MV0HV0MC0UNKNOWN1')
-  assert.equal(text(operatorClasses), 'LV0MV1HV0MC0')
+  assert.equal(text(pilot), 'LV Light vehicle1 50%MV Medium vehicle0 0%HV Heavy vehicle0 0%MC Motorcycle0 0%UNKNOWN No class1 50%')
+  assert.equal(text(operatorClasses), 'LV Light vehicle0 0%MV Medium vehicle1 100%HV Heavy vehicle0 0%MC Motorcycle0 0%')
   assert.equal(h.studyWrites.length, 0)
   assert.equal(h.evaluations.length, 0)
 
@@ -1116,7 +1118,7 @@ test('imported recording results load on drain and Reports exports the observed 
   assert.match(h.content(), /Observed snapshot cccccccccccc/)
   assert.match(h.content(), /Pinned to the snapshot opened from Results/)
   assert.match(h.content(), /Results snapshot eeeeeeeeeeee/)
-  assert.match(h.content(), /Automatic classification \(pilot\)/)
+  assert.match(h.content(), /Automatic vehicle classification · model estimate/)
   assert.equal(h.elements((node) => node.type === 'a' && text(node) === 'Go to matching saved report')[0].props.href, `#recording-report-job-${TRACK1}`)
   assert.equal(h.elements((node) => node.type === 'a' && text(node) === 'Download summary CSV').length, 1)
   assert.equal(h.recordingReportRequests.length, 2, 'Entering either view only reads the recording')
@@ -1160,7 +1162,7 @@ test('imported recording results load on drain and Reports exports the observed 
   await h.flush()
   assert.match(h.content(), /Automatic class results are unavailable for this recording/)
   assert.match(h.content(), /Motor-vehicle-labeled tracks2/)
-  assert.equal(h.elements((node) => node.props['aria-label'] === 'Automatic pilot class counts').length, 0)
+  assert.equal(h.elements((node) => node.props['aria-label'] === 'Automatic vehicle class counts').length, 0)
   assert.deepEqual(h.violations, [])
 })
 

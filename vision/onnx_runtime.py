@@ -28,9 +28,12 @@ def prepare_dll_search_path(ort_module: Any) -> None:
 
 
 def create_session(weights: Path, threads: int, device: str, *, allow_cpu_fallback: bool = False,
-                   ort_module: Any = None, profile_prefix: str | None = None):
+                   ort_module: Any = None, profile_prefix: str | None = None,
+                   use_tf32: int = _CUDA_TF32):
     if device not in {'cpu', 'cuda'} or not 1 <= threads <= 16:
         raise ValueError('Expected cpu/cuda device and 1..16 CPU threads')
+    if type(use_tf32) is not int or use_tf32 not in (0, 1) or (use_tf32 and device != 'cuda'):
+        raise ValueError('TF32 requires CUDA and an explicit 0 or 1 option')
     if ort_module is None:
         import onnxruntime as ort_module
     ort = ort_module
@@ -53,7 +56,7 @@ def create_session(weights: Path, threads: int, device: str, *, allow_cpu_fallba
             if 'CUDAExecutionProvider' not in ort.get_available_providers():
                 raise RuntimeError('CUDAExecutionProvider is unavailable in this runtime')
             session = ort.InferenceSession(str(weights), sess_options=options, providers=[
-                ('CUDAExecutionProvider', {'device_id': 0, 'use_tf32': _CUDA_TF32,
+                ('CUDAExecutionProvider', {'device_id': 0, 'use_tf32': use_tf32,
                   'gpu_mem_limit': 2 * 1024**3, 'arena_extend_strategy': 'kSameAsRequested',
                   'cudnn_conv_algo_search': 'HEURISTIC', 'do_copy_in_default_stream': 1}),
                 'CPUExecutionProvider',
@@ -74,12 +77,12 @@ def create_session(weights: Path, threads: int, device: str, *, allow_cpu_fallba
                'execution_provider': session.get_providers()[0],
                'device': 'cuda:0' if actual == 'cuda' else 'cpu', 'fallback_reason': reason}
     if actual == 'cuda':
-        runtime['use_tf32'] = _CUDA_TF32
+        runtime['use_tf32'] = use_tf32
     return session, runtime
 
 
 def configure_onnx(detector, weights: Path, threads: int, device: str, *, input_size: int = 640,
-                   allow_cpu_fallback: bool = False):
+                   allow_cpu_fallback: bool = False, use_tf32: int = _CUDA_TF32):
     if type(input_size) is not int or input_size not in {640, 1280}:
         raise ValueError('Expected a validated static 640 or 1280 input size')
     input_shape = (1, 3, input_size, input_size)
@@ -97,7 +100,7 @@ def configure_onnx(detector, weights: Path, threads: int, device: str, *, input_
             if device == 'cuda':
                 os.environ['CUDA_VISIBLE_DEVICES'] = '0'
             session, self.runtime_info = create_session(weights, threads, device,
-                                                        allow_cpu_fallback=allow_cpu_fallback)
+                                                        allow_cpu_fallback=allow_cpu_fallback, use_tf32=use_tf32)
             def install(session):
                 inputs = session.get_inputs()
                 if (len(inputs) != 1 or inputs[0].type != 'tensor(float)' or

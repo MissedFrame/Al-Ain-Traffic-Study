@@ -10,7 +10,18 @@ import {
   getRegistryTracks,
 } from './api'
 import type { RegistryCamera, RegistrySite, RegistryStatus, RegistryTrack } from './api'
+import { StatusChip } from './ui/StatusChip'
+import { Icon, VehicleIcon } from './ui/icons'
 import './RegistryPanel.css'
+
+/** Read-only view of what the registry already loaded, for the Live setup checklist. */
+export type RegistrySummary = {
+  sitesLoaded: boolean
+  siteCount: number
+  cameras: RegistryCamera[]
+  status: RegistryStatus | null
+  activeUsable: boolean
+}
 
 type Props = {
   surveyOnly?: boolean
@@ -18,6 +29,7 @@ type Props = {
   pipelineStopped: boolean
   onStartEligibilityChange: (eligible: boolean) => void
   onCamerasChange?: (cameras: RegistryCamera[]) => void
+  onSummaryChange?: (summary: RegistrySummary) => void
 }
 
 const refreshIntervalMs = 2_500
@@ -67,7 +79,7 @@ function activeCameraIsUsable(status: RegistryStatus | null) {
   )
 }
 
-export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilityChange, onCamerasChange, surveyOnly = false }: Props) {
+export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilityChange, onCamerasChange, onSummaryChange, surveyOnly = false }: Props) {
   const [sites, setSites] = useState<RegistrySite[]>([])
   const [cameras, setCameras] = useState<RegistryCamera[]>([])
   const [registryStatus, setRegistryStatus] = useState<RegistryStatus | null>(null)
@@ -97,6 +109,16 @@ export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilit
   }, [canStart, onStartEligibilityChange])
 
   useEffect(() => { onCamerasChange?.(cameras) }, [cameras, onCamerasChange])
+
+  useEffect(() => {
+    onSummaryChange?.({
+      sitesLoaded: catalogLoaded,
+      siteCount: sites.length,
+      cameras,
+      status: registryStatus,
+      activeUsable: apiAvailable && activeCameraIsUsable(registryStatus),
+    })
+  }, [apiAvailable, cameras, catalogLoaded, onSummaryChange, registryStatus, sites.length])
 
   useEffect(() => {
     const firstSite = sites[0]
@@ -292,10 +314,12 @@ export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilit
         </div>
         <div className="registry-heading-actions">
           <span className={`registry-pill registry-pill--${persistence?.status ?? 'unknown'}`} role="status">
-            Persistence {persistenceLabel}
+            <StatusChip
+              state={persistence?.status === 'ok' ? 'ok' : persistence?.status === 'pending' ? 'warning' : persistence?.status === 'error' ? 'critical' : 'off'}
+              label={`Persistence ${persistenceLabel}`}/>
           </span>
           <button className="button button--secondary registry-refresh" type="button" onClick={() => refreshRef.current?.(true)} disabled={refreshing || !apiAvailable}>
-            {refreshing ? 'Refreshing…' : 'Refresh registry'}
+            <Icon name="refresh" size={16}/>{refreshing ? 'Refreshing…' : 'Refresh registry'}
           </button>
         </div>
       </div>
@@ -342,7 +366,7 @@ export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilit
             Time zone
             <input value={siteTimezone} onChange={(event) => setSiteTimezone(event.target.value)} required maxLength={64} disabled={!apiAvailable || !catalogLoaded || registryError !== null || mutation !== null} />
           </label>
-          <button type="submit" disabled={!apiAvailable || !catalogLoaded || registryError !== null || mutation !== null}>{mutation === 'site' ? 'Saving site…' : 'Save site'}</button>
+          <button type="submit" className="ns-btn--primary" disabled={!apiAvailable || !catalogLoaded || registryError !== null || mutation !== null}>{mutation === 'site' ? 'Saving site…' : 'Save site'}</button>
         </form>
 
         <form className="registry-form" onSubmit={(event) => void submitCamera(event)}>
@@ -362,7 +386,7 @@ export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilit
             <input value={cameraMediaPath} onChange={(event) => setCameraMediaPath(event.target.value)} required maxLength={160} disabled={!apiAvailable || !catalogLoaded || registryError !== null || mutation !== null || sites.length === 0} />
           </label>
           <p className="registry-form-note">Use <code>{expectedMediaPath}</code> for the host USB camera.</p>
-          <button type="submit" disabled={!apiAvailable || !catalogLoaded || registryError !== null || mutation !== null || sites.length === 0}>{mutation === 'camera' ? 'Saving camera…' : 'Save camera'}</button>
+          <button type="submit" className="ns-btn--primary" disabled={!apiAvailable || !catalogLoaded || registryError !== null || mutation !== null || sites.length === 0}>{mutation === 'camera' ? 'Saving camera…' : 'Save camera'}</button>
         </form>
       </div>
 
@@ -371,7 +395,7 @@ export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilit
           <div><h3>Registered cameras</h3><p>Activation is explicit and only allowed while capture and analysis are stopped.</p></div>
           <span>{cameras.length} registered</span>
         </div>
-        {cameras.length === 0 ? <p className="registry-empty">No registered cameras yet.</p> : (
+        {cameras.length === 0 ? <p className="registry-empty"><Icon name="nocamera" size={20}/>No registered cameras yet. Register a site, then the camera, using the forms above.</p> : (
           <ul className="registry-camera-list">
             {cameras.map((camera) => {
               const isActive = registryStatus?.active_camera_id === camera.id
@@ -386,14 +410,15 @@ export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilit
                       ? 'The registry has not marked this camera eligible yet.'
                     : null
               return (
-                <li key={camera.id} className="registry-camera-row">
+                <li key={camera.id} className="registry-camera-row" data-active={isActive || undefined}>
+                  <Icon name="camera" size={20} className="registry-camera-icon"/>
                   <div>
                     <strong>{camera.name}</strong>
                     <span>{camera.site_name} · {camera.media_path} · {camera.is_enabled ? 'Enabled' : 'Disabled'}</span>
                     {isActive && <span className="registry-active-badge">Active selection</span>}
                     {!isActive && cameraReason && <small>{cameraReason}</small>}
                   </div>
-                  <button className={isActive ? 'button button--secondary' : ''} type="button" onClick={() => void activateCamera(camera)} disabled={!canActivate}>
+                  <button className={isActive ? 'button button--secondary' : canActivate ? 'ns-btn--primary' : ''} type="button" onClick={() => void activateCamera(camera)} disabled={!canActivate}>
                     {mutation === `activate:${camera.id}` ? 'Activating…' : isActive ? 'Active' : 'Activate for live capture'}
                   </button>
                 </li>
@@ -423,7 +448,7 @@ export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilit
           </p>
         )}
         <ul className="registry-label-counts" aria-label="Saved records by observed model label">
-          {savedByLabel.map(([label, count]) => <li key={label}><span>{label}</span><strong>{count}</strong></li>)}
+          {savedByLabel.map(([label, count]) => <li key={label}><span><VehicleIcon kind={label} size={20}/>{label}</span><strong>{count.toLocaleString()}</strong></li>)}
         </ul>
       </div>
 

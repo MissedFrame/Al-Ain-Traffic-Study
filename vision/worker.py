@@ -167,7 +167,8 @@ class LatestFrameReader:
             else:
                 av_module = self.av
             options = {"rtsp_transport": "tcp", "fflags": "nobuffer", "flags": "low_delay",
-                       "probesize": "32768", "analyzeduration": "100000", "max_delay": "0"} if not self.offline else {}
+                       "probesize": "32768", "analyzeduration": "100000", "max_delay": "0"} if not self.offline else {
+                           "protocol_whitelist": "file", "enable_drefs": "0"}
             with av_module.open(self.source, mode="r", options=options, timeout=(5.0, 5.0)) as container:
                 if not container.streams.video:
                     raise WorkerError("Input contains no video stream")
@@ -236,6 +237,7 @@ def _load_otvision(weights: Path, *, cpu_threads: int = 4, device: str = 'cpu', 
                    input_size: int = 640,
                    cpu_core_type: str = 'any',
                    inference_requests: int = 1,
+                   onnx_use_tf32: int = 0,
                    model_factory: Callable[..., Any] | None = None) -> tuple[Any, Any, dict[str, Any]]:
     """Build real OTVision detection/tracking with an explicit inference provider."""
     if not weights.is_file():
@@ -309,7 +311,8 @@ def _load_otvision(weights: Path, *, cpu_threads: int = 4, device: str = 'cpu', 
 
         with contextlib.redirect_stdout(sys.stderr):
             runtime = configure_onnx(detector, weights, cpu_threads or 4, device,
-                                     allow_cpu_fallback=allow_cpu_fallback, input_size=input_size)
+                                     allow_cpu_fallback=allow_cpu_fallback, input_size=input_size,
+                                     use_tf32=onnx_use_tf32)
     if detection_profile == 'accuracy':
         from detection_refinement import AccuracyProfileDetector
         detector = AccuracyProfileDetector(detector)
@@ -606,6 +609,7 @@ def run_worker(
     offline_realtime: bool = False,
     speed_calibration: Path | None = None,
     speed_camera_id: str | None = None,
+    recording_model_sha256: str | None = None,
 ) -> int:
     _validate_source(source, offline=offline)
     if offline:
@@ -624,6 +628,11 @@ def run_worker(
     if tracker_profile not in {'standard', RECORDING_TRACKER_PROFILE}:
         raise WorkerError('Unknown tracker profile')
     repaired_recording = tracker_profile == RECORDING_TRACKER_PROFILE
+    expected_model_sha256 = RECORDING_MODEL_SHA256
+    if recording_model_sha256 is not None:
+        if not repaired_recording or re.fullmatch(r'[0-9a-f]{64}', recording_model_sha256) is None:
+            raise WorkerError('A local recording model digest requires the repaired tracker profile')
+        expected_model_sha256 = recording_model_sha256
     if repaired_recording:
         if (not offline or (engine, device) not in {('openvino', 'cpu'), ('onnxruntime', 'cuda')}
                 or input_size != 1280 or tracker_type != 'motion' or detection_profile != 'standard'
@@ -631,7 +640,7 @@ def run_worker(
             raise WorkerError('The repaired tracker profile requires offline OpenVINO CPU or CUDA ONNX Runtime with '
                               '1280 input, standard motion detection and fallback disabled')
         with weights.open('rb') as handle:
-            if hashlib.file_digest(handle, 'sha256').hexdigest() != RECORDING_MODEL_SHA256:
+            if hashlib.file_digest(handle, 'sha256').hexdigest() != expected_model_sha256:
                 raise WorkerError('The repaired tracker profile requires the pinned YOLOv8m-1280 weights')
     if type(inference_requests) is not int or inference_requests not in {1,3}:
         raise WorkerError('inference-requests must be one or three')
@@ -655,6 +664,10 @@ def run_worker(
     if cpu_core_type not in {'any','performance'} or (cpu_core_type != 'any' and (engine != 'openvino' or device != 'cpu')):
         raise WorkerError('Performance-core selection requires OpenVINO CPU')
     if detector is None or trackers is None:
+        # Load PyAV's native extensions on the main thread before the model runtime
+        # starts its native worker threads.
+        if av_module is None:
+            import av as av_module
         with contextlib.redirect_stdout(sys.stderr):
             detector, trackers, runtime = _load_otvision(weights, cpu_threads=cpu_threads, device=device,
                                                         allow_cpu_fallback=allow_cpu_fallback, engine=engine,
@@ -711,7 +724,7 @@ def run_worker(
                 or 'confirmed_recovery' in tracker_config or 'car_truck_continuity' in tracker_config):
             raise WorkerError('The repaired recording tracker settings did not match the pinned profile')
         initial['recording_analysis_profile'] = {'tracker_profile': tracker_profile, 'input_size': input_size,
-            'model_sha256': RECORDING_MODEL_SHA256,
+            'model_sha256': expected_model_sha256,
             'tracker': {key: tracker_config[key] for key in RECORDING_TRACKER_SETTINGS}}
     initial['speed']={'status':'experimental' if speed_tracker is not None else 'disabled',
         'test_only':True,'field_accepted':False,
@@ -873,6 +886,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--tracker', choices=['motion','iou'], default='motion')
     parser.add_argument('--tracker-profile', choices=['standard', RECORDING_TRACKER_PROFILE], default='standard',
                         help='Use the pinned offline YOLOv8m-1280 recording tracker profile')
+    parser.add_argument('--recording-model-sha256', help='Verified digest of a locally exported YOLOv8m-1280 recording model')
     parser.add_argument('--detection-profile', choices=['standard','accuracy'], default='standard')
     parser.add_argument('--input-size',type=int,choices=[640,1280],default=640)
     parser.add_argument('--opencv-threads', type=int, default=1)
@@ -923,6 +937,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             pipelined_output=args.pipelined_output,
             tracker_type=args.tracker,
             tracker_profile=args.tracker_profile,
+            recording_model_sha256=args.recording_model_sha256,
             detection_profile=args.detection_profile,
             input_size=args.input_size,
             cpu_core_type=args.cpu_core_type,

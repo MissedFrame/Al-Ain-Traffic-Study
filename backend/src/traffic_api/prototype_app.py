@@ -21,7 +21,7 @@ from traffic_api.study_api import create_study_router
 def create_prototype_app(*, controller, session_factory, project_root: Path,
                          frontend_dist: Path, origin='http://127.0.0.1:18086',
                          live_controller=None, review_scope_resolver=None,
-                         prototype_run_resolver=None, recording_pilot_runner=None):
+                         prototype_run_resolver=None, recording_pilot_runner=None, recording_shadow=None):
     """All mutable/runtime dependencies are supplied by trusted private setup."""
     if origin != 'http://127.0.0.1:18086':
         raise ValueError('Prototype requires its declared same-origin API')
@@ -90,11 +90,15 @@ def create_prototype_app(*, controller, session_factory, project_root: Path,
         prototype_run_resolver=report_resolver)
     recording_report_jobs = None
     recording_review = None
+    shadow_jobs = None
     if getattr(controller, 'recording_imports', None) is not None:
         from traffic_api.recording_report_api import RecordingReportJobs, create_recording_report_router
         from traffic_api.recording_review import RecordingReview, create_recording_review_router
         recording_report_jobs = RecordingReportJobs(project_root=project, controller=controller,
                                                     session_factory=session_factory)
+        if recording_shadow is not None:
+            from traffic_api.recording_shadow_api import RecordingShadowJobs
+            shadow_jobs = RecordingShadowJobs(reports=recording_report_jobs, **recording_shadow)
         recording_review = RecordingReview(controller=controller, session_factory=session_factory, project_root=project)
         if isinstance(controller, PrototypeRunController):
             def complete_recording(run_id, cancelled, playback_ready):
@@ -114,6 +118,8 @@ def create_prototype_app(*, controller, session_factory, project_root: Path,
                 await run_in_threadpool(controller.resume_recording_completion)
             yield
         finally:
+            if shadow_jobs is not None:
+                await run_in_threadpool(shadow_jobs.close)
             report_close = None
             if recording_report_jobs is not None:
                 report_close = asyncio.create_task(run_in_threadpool(recording_report_jobs.close))
@@ -190,6 +196,9 @@ def create_prototype_app(*, controller, session_factory, project_root: Path,
             require_read=require_read, require_control=require_control))
         app.include_router(create_recording_review_router(controller=controller, session_factory=session_factory,
             project_root=project, require_read=require_read, review=recording_review))
+    if shadow_jobs is not None:
+        from traffic_api.recording_shadow_api import create_recording_shadow_router
+        app.include_router(create_recording_shadow_router(shadow_jobs, require_read, require_control))
     if live_controller is not None:
         from traffic_api.live_run_api import create_live_run_router, create_live_segment_router
         app.include_router(create_live_run_router(controller=live_controller,

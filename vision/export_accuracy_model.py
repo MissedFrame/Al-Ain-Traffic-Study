@@ -15,6 +15,7 @@ def sha256(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--model', choices=['yolov8s','yolov8m','yolov8m-1280'], required=True)
+    parser.add_argument('--local-manifest', type=Path, help='Save regenerated provenance outside the source manifest')
     args = parser.parse_args()
     manifest_path = ROOT / 'models' / f'model-manifest-{args.model}.json'
     manifest = json.loads(manifest_path.read_text(encoding='utf-8-sig'))
@@ -27,7 +28,7 @@ def main():
         raise SystemExit('Unsupported export input size')
     if sha256(source) != manifest['weights']['sha256']:
         raise SystemExit('Checkpoint hash mismatch; refusing export')
-    if artifact.is_file() and sha256(artifact) == manifest['onnx_export']['sha256']:
+    if artifact.is_file() and sha256(artifact) == manifest['onnx_export']['sha256'] and args.local_manifest is None:
         print('Verified existing CPU ONNX:', artifact)
         return
     import torch
@@ -53,7 +54,8 @@ def main():
     # may have a new binary hash. Record that derivative explicitly.
     manifest['onnx_export'].update(sha256=sha256(artifact),bytes=artifact.stat().st_size,
         regenerated_at=datetime.now(timezone.utc).isoformat())
-    manifest_path.write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8')
+    receipt = args.local_manifest or manifest_path
+    receipt.write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8')
     print('Validated CPU FP32 ONNX export:', artifact)
 
 if __name__ == '__main__':

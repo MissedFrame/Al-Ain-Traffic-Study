@@ -365,13 +365,49 @@ class StudioProcessPolicyTests(unittest.TestCase):
         check_policy = PILOT['recording_policy']
         save(None)
         self.assertIsNone(check_policy(run, 'adaptive'))
+        self.assertIsNone(check_policy(run, 'uvh26'))
         save('adaptive')
         self.assertEqual(check_policy(run, 'adaptive'), 'adaptive')
+        self.assertEqual(check_policy(run, 'uvh26'), 'adaptive')
         with self.assertRaisesRegex(ValueError, 'unavailable in this runtime'):
             check_policy(run, None)
+        save('uvh26')
+        self.assertEqual(check_policy(run, 'uvh26'), 'uvh26')
+        with self.assertRaisesRegex(ValueError, 'UVH-26 recording classification is unavailable'):
+            check_policy(run, 'adaptive')
         manifest.write_text('{}', encoding='utf-8')
         with self.assertRaisesRegex(ValueError, 'does not match the sealed run'):
             check_policy(run, 'adaptive')
+
+    def test_uvh26_child_selects_cuda_before_loading_the_detector(self):
+        project = self.workspace
+        runtime = project / 'scripts/studio_recording_pilot.py'
+        run_id = '10000000-0000-4000-8000-000000000001'
+        request_id = '20000000-0000-4000-8000-000000000002'
+        run = project / 'data/studio/runs' / run_id
+        run.mkdir(parents=True)
+        manifest = b'{"recording_pilot_policy":"uvh26"}'
+        (run / 'manifest.json').write_bytes(manifest)
+        (run / 'status.json').write_text(json.dumps({'recording_pilot_policy': 'uvh26',
+            'run_manifest_sha256': sha256(manifest).hexdigest()}), encoding='utf-8')
+        (run / f'.pilot-request-{request_id}.json').write_text('{"fixture": true}', encoding='utf-8')
+
+        def classify(run_path, trajectory, facts, repo_root, *, device):
+            self.assertEqual((run_path, repo_root, device), (run, project, 'cuda'))
+            self.assertEqual(trajectory.stem, 'a' * 64)
+            self.assertEqual(facts, {'fixture': True})
+            self.assertEqual(PILOT['os'].environ['CUDA_VISIBLE_DEVICES'], '0')
+            return {'payload': {'rows': [{'study_class': 'LV'}]}}
+
+        entry = PILOT['main']
+        with (patch.dict(entry.__globals__, {'__file__': str(runtime)}),
+              patch.dict(PILOT['os'].environ, {'CUDA_VISIBLE_DEVICES': '', 'ALAIN_UVH26_DEVICE': 'cuda'}),
+              patch.object(sys, 'argv', [str(runtime), '--source-checkout', run_id, 'a' * 64, request_id]),
+              patch.object(sys, 'prefix', str(project / '.toolchain/uvh26/.venv')),
+              patch.object(sys, 'dont_write_bytecode', True), patch.object(sys, 'addaudithook'),
+              patch('study_classification.recording_uvh26.run_observed_uvh26', side_effect=classify) as score):
+            self.assertEqual(entry(), 0)
+            score.assert_called_once()
 
     def test_decoder_accepts_only_receipt_file_and_cpu_vector(self):
         worker, env = self.receipt()

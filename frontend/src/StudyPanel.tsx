@@ -4,6 +4,7 @@ import { getRegistryCameras } from './api'
 import type { RegistryCamera } from './api'
 import { createStudy, evaluateStudy, getStudy, getStudyPackageJob, importRecordingManifest, importSpeedObservations, listStudies, mergeStudies, metric, newStudy, parseStudy, readPendingPackageRequest, recordStudyFile, rehearseStudyRecovery, saveStudy, startStudyPackageJob, StudyApiError, studyFileUrl } from './studyApi'
 import type { PendingPackageRequest, StudyDocument, StudyEvaluation, StudyPackage, StudyPackageJob } from './studyApi'
+import { Icon } from './ui/icons'
 import './StudyPanel.css'
 
 const pretty = (value: unknown) => JSON.stringify(value, null, 2)
@@ -192,10 +193,9 @@ function StudyPanel({ apiAvailable, surveyOnly = false }: { apiAvailable: boolea
       <label>Study name<input required maxLength={240} value={name} onChange={(e) => setName(e.target.value)} /></label>
       <label>Site name<input required maxLength={240} value={site} onChange={(e) => setSite(e.target.value)} /></label>
       <label>Site timezone<input required value={zone} onChange={(e) => setZone(e.target.value)} /></label>
-      <button className="button button--secondary" disabled={disabled || uncertain || dirty} type="submit">Create study draft</button>
+      <button className="button ns-btn--primary" disabled={disabled || uncertain || dirty} type="submit"><Icon name="plus" size={16}/>Create study draft</button>
     </form>
-    <div className="study-form">
-      <button className="button button--secondary" disabled={disabled} type="button" onClick={() => void run('Refreshing studies and cameras', false, refreshCatalogs)}>Refresh studies and cameras</button>
+    <div className="study-form study-form--saved">
       <label>Saved study<select disabled={disabled || dirty || uncertain} value={study?.study_id ?? ''} onChange={(event) => {
         const id = event.target.value
         if (id) void run('Loading study', false, async (signal) => { const result = await getStudy(id, signal); if (mounted.current) accept(result.study) })
@@ -217,6 +217,7 @@ function StudyPanel({ apiAvailable, surveyOnly = false }: { apiAvailable: boolea
           } else throw reason
         }
       })}>Reload saved (discard edits)</button>
+      <button className="button button--secondary" disabled={disabled} type="button" onClick={() => void run('Refreshing studies and cameras', false, refreshCatalogs)}><Icon name="refresh" size={16}/>Refresh studies and cameras</button>
     </div>
     {uncertain && <div className="study-recovery"><p>A previous write has an unknown outcome. Further writes are locked. Recovery target: {uncertainWrite.id}</p><button className="button button--secondary" disabled={disabled || !reviewed} onClick={() => { setUncertainWrite(null); setReviewed(false); setNotice('You confirmed review of the requested study. No request was retried automatically.') }}>I reviewed saved state; unlock writes</button></div>}
     {study && <>
@@ -255,7 +256,7 @@ function StudyPanel({ apiAvailable, surveyOnly = false }: { apiAvailable: boolea
         </form>
       </details>
       <div className="button-row study-actions">
-        <button className="button" disabled={disabled || uncertain || !dirty} onClick={() => {
+        <button className="button ns-btn--primary" disabled={disabled || uncertain || !dirty} onClick={() => {
           let document: StudyDocument
           try { document = parseStudy(draft, study) } catch (reason) { setError(String((reason as Error).message)); return }
           void run('Saving study evidence', true, async (signal) => { const result = await saveStudy(document, study.revision, signal); if (mounted.current) { accept(result.study); setNotice('Evidence saved as a new revision.') } })

@@ -1,8 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
-import type { PointerEvent, ReactNode } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
+import type { CSSProperties, PointerEvent, ReactNode } from 'react'
 import { isObject, isUuid, PrototypeApiError, requestPrototypeJson } from './prototypeApi'
 import type { FileRun } from './prototypeApi'
 import { recordingUrl } from './reviewStudioApi'
+import { ShortHash } from './ui/CopyButton'
+import { Icon, VehicleIcon } from './ui/icons'
+import type { StatusState } from './ui/icons'
+import { StatusChip } from './ui/StatusChip'
 import './RecordingReportPanel.css'
 
 type Point = [number, number]
@@ -48,8 +52,10 @@ type Job = {
 type Movement = {line_or_route: string; direction: string; count: number | null; status: string}
 type SpeedMetric = {line_or_route: string; direction: string; n: number; mean_kmh: number | null; p85_kmh: number | null}
 type Metrics = {passages: Movement[]; turns: Movement[]; speeds: SpeedMetric[]}
+type ClassificationProcessing = {frames: number; recoveryFrames: number; milliseconds: number}
 type AutomaticClassification = {state: 'unavailable' | 'unverified'} | {
   state: 'exploratory'; model_id: string; policy_id?: string; classes: Array<{name: AutomaticClass; count: number}>
+  processing?: ClassificationProcessing
 }
 type Preview = {
   source_label: string; facts_mode: typeof observedFactsMode; facts_sha256: string; observed_facts_sha256: string; results_sha256: string | null
@@ -64,10 +70,15 @@ type StudyClass = typeof studyClasses[number]
 const automaticClasses = [...studyClasses, 'UNKNOWN'] as const
 type AutomaticClass = typeof automaticClasses[number]
 const vehicleLabels: Record<string, string> = {car:'Car', truck:'Truck', bus:'Bus', motorcycle:'Motorcycle'}
+const vehiclePlurals: Record<string, string> = {car:'Cars', truck:'Trucks', bus:'Buses', motorcycle:'Motorcycles'}
+const classNames: Record<AutomaticClass, string> = {LV:'Light vehicle', MV:'Medium vehicle', HV:'Heavy vehicle', MC:'Motorcycle', UNKNOWN:'No class'}
 const active = (job: Job) => job.state === 'queued' || job.state === 'running'
+const jobState = (job: Job): StatusState => job.state === 'completed' ? 'ok' : job.state === 'failed' ? 'critical' : job.state === 'interrupted' ? 'warning' : 'off'
 const inRange = (range: Range, scope: Scope) => range.start_us === null && range.end_us === null
   ? scope.whole : range.start_us === scope.start_us && range.end_us === scope.end_us
 const formatNumber = (value: number) => value.toLocaleString('en')
+const percent = (part: number, whole: number) => whole > 0 ? Math.round(part / whole * 100) : 0
+const fill = (part: number, whole: number) => ({'--ns-fill': whole > 0 ? Math.min(1, part / whole) : 0}) as CSSProperties
 const newGate = (): GateDraft => ({ id: crypto.randomUUID(), start: [null, null], end: [null, null] })
 const isPoint = (value: DraftPoint): value is Point => value[0] !== null && value[1] !== null
 const isDigest = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
@@ -194,8 +205,19 @@ function decodeAutomaticClassification(value: unknown, observedDigest: string, s
     classes.push({name, count})
   }
   if (classes.reduce((total, row) => total + row.count, 0) !== summary.motor_vehicle_tracks) return unverified
+  let processing: ClassificationProcessing | undefined
+  if (value.policy_id === 'uvh26_query_aware_v1') {
+    if (!isObject(value.processing)) return unverified
+    const {first_frames, recovery_frames, first_ms, recovery_ms} = value.processing
+    if (typeof first_frames !== 'number' || typeof recovery_frames !== 'number'
+        || typeof first_ms !== 'number' || typeof recovery_ms !== 'number'
+        || ![first_frames, recovery_frames, first_ms, recovery_ms].every((part) => Number.isSafeInteger(part) && part >= 0)
+        || first_frames + recovery_frames > summary.observed_frames) return unverified
+    processing = {frames: first_frames + recovery_frames, recoveryFrames: recovery_frames,
+      milliseconds: first_ms + recovery_ms}
+  }
   return {state: 'exploratory', model_id: value.model_id, classes,
-    ...(typeof value.policy_id === 'string' ? {policy_id: value.policy_id} : {})}
+    ...(typeof value.policy_id === 'string' ? {policy_id: value.policy_id} : {}), ...(processing ? {processing} : {})}
 }
 
 function decodePreview(value: unknown, runId: string, range: Range): Preview {
@@ -451,9 +473,9 @@ function MeasurementEditor({run, scopeKey, disabled, onMeasure}: {
           <label>Positive to negative label<input maxLength={80} value={line.negative_label} onChange={(e) => edit(setLines, replaceRow(lines, i, (row) => ({ ...row, negative_label:e.target.value })))}/></label>
         </div>
         {controls(position(line.gate, `line ${i + 1}`, (gate) => setLines(replaceRow(lines, i, (row) => ({ ...row, gate })))))}
-        <button type="button" className="review-studio__secondary" onClick={() => edit(setLines, lines.filter((_, at) => at !== i))}>Remove counting line {i + 1}</button>
+        <button type="button" className="ns-btn--danger-quiet ns-btn--sm" onClick={() => edit(setLines, lines.filter((_, at) => at !== i))}>Remove counting line {i + 1}</button>
       </fieldset>)}
-      <button type="button" className="review-studio__secondary" disabled={lines.length >= 8} onClick={() => edit(setLines, [...lines, {name:'',positive_label:'',negative_label:'',gate:newGate()}])}>Add counting line</button>
+      <button type="button" className="review-studio__secondary" disabled={lines.length >= 8} onClick={() => edit(setLines, [...lines, {name:'',positive_label:'',negative_label:'',gate:newGate()}])}><Icon name="plus" size={16}/>Add counting line</button>
     </fieldset>
     <fieldset disabled={disabled}>
       <legend>Turning movements</legend>
@@ -475,26 +497,26 @@ function MeasurementEditor({run, scopeKey, disabled, onMeasure}: {
           }}><option value="">Select direction</option><option value="negative_to_positive">Negative to positive</option><option value="positive_to_negative">Positive to negative</option></select></label>
         </div>
         {controls(position(approach.gate, `turning gate ${i + 1}`, (gate) => setApproaches(replaceRow(approaches, i, (row) => ({ ...row, gate })))))}
-        <button type="button" className="review-studio__secondary" onClick={() => {
+        <button type="button" className="ns-btn--danger-quiet ns-btn--sm" onClick={() => {
           setRoutes(routes.filter((route) => route.from_approach !== approach.key && route.to_approach !== approach.key))
           edit(setApproaches, approaches.filter((_, at) => at !== i))
         }}>Remove turning gate {i + 1}</button>
       </fieldset>)}
       <button type="button" className="review-studio__secondary" disabled={!availableApproach} onClick={() => {
         if (availableApproach) edit(setApproaches, [...approaches, {key: availableApproach, label: '', enter_direction: '', gate: newGate()}])
-      }}>Add turning gate</button>
+      }}><Icon name="plus" size={16}/>Add turning gate</button>
       {routes.map((route, i) => <fieldset className="recording-report__gate" key={route.id}>
         <legend>Turning route {i + 1}</legend>
         <div className="recording-report__fields">
           <label>Entry gate<select value={route.from_approach} onChange={(e) => edit(setRoutes, replaceRow(routes, i, (row) => ({...row, from_approach: e.target.value as ApproachKey})))}>{routePlaces}</select></label>
           <label>Exit gate<select value={route.to_approach} onChange={(e) => edit(setRoutes, replaceRow(routes, i, (row) => ({...row, to_approach: e.target.value as ApproachKey})))}>{routePlaces}</select></label>
           <label>Movement<select value={route.turn} onChange={(e) => edit(setRoutes, replaceRow(routes, i, (row) => ({...row, turn:e.target.value as Route['turn']})))}><option value="">Select movement</option>{turnKinds.map((turn) => <option key={turn}>{turn}</option>)}</select></label>
-          <button type="button" className="review-studio__secondary" onClick={() => edit(setRoutes, routes.filter((_, at) => at !== i))}>Remove turning route {i + 1}</button>
+          <button type="button" className="ns-btn--danger-quiet ns-btn--sm" onClick={() => edit(setRoutes, routes.filter((_, at) => at !== i))}>Remove turning route {i + 1}</button>
         </div>
       </fieldset>)}
       {approaches.length >= 2 && <button type="button" className="review-studio__secondary" disabled={routes.length >= 12} onClick={() => edit(setRoutes, [...routes, {
         id: crypto.randomUUID(), from_approach: approaches[0]!.key, to_approach: approaches[1]!.key, turn: '',
-      }])}>Add turning route</button>}
+      }])}><Icon name="plus" size={16}/>Add turning route</button>}
     </fieldset>
     <fieldset disabled={disabled}>
       <legend>Calibrated section speed</legend>
@@ -507,11 +529,11 @@ function MeasurementEditor({run, scopeKey, disabled, onMeasure}: {
         </div>
         {controls(position(speed.gate_a, `speed section ${i + 1} gate A`, (gate_a) => setSpeeds(replaceRow(speeds, i, (row) => ({ ...row, gate_a })))))}
         {controls(position(speed.gate_b, `speed section ${i + 1} gate B`, (gate_b) => setSpeeds(replaceRow(speeds, i, (row) => ({ ...row, gate_b })))))}
-        <button type="button" className="review-studio__secondary" onClick={() => edit(setSpeeds, speeds.filter((_, at) => at !== i))}>Remove speed section {i + 1}</button>
+        <button type="button" className="ns-btn--danger-quiet ns-btn--sm" onClick={() => edit(setSpeeds, speeds.filter((_, at) => at !== i))}>Remove speed section {i + 1}</button>
       </fieldset>)}
       <button type="button" className="review-studio__secondary" disabled={speeds.length >= 8} onClick={() => edit(setSpeeds, [...speeds, {
         id: crypto.randomUUID(), name:'', gate_a:newGate(), gate_b:newGate(), distance:'', reference:'',
-      }])}>Add speed section</button>
+      }])}><Icon name="plus" size={16}/>Add speed section</button>
     </fieldset>
   </>
   const target = positions.find((item) => item.id === drawing?.id)
@@ -562,7 +584,7 @@ function MeasurementEditor({run, scopeKey, disabled, onMeasure}: {
       I checked that the configured paths are visible in the selected recording range.
     </label>
     {error && <p className="review-studio__feedback review-studio__feedback--error" role="alert">{error}</p>}
-    <button type="button" disabled={disabled || !confirmed} onClick={() => {
+    <button type="button" className="ns-btn--primary" disabled={disabled || !confirmed} onClick={() => {
       try {
         const value = measurementConfig(lines, approaches, routes, speeds)
         setError('')
@@ -572,72 +594,283 @@ function MeasurementEditor({run, scopeKey, disabled, onMeasure}: {
   </details>
 }
 
-const fileLabels: Record<string, string> = {'report.pdf': 'Download PDF', 'study.xlsx': 'Download Excel', 'recording_summary.csv': 'Download summary CSV', 'tracks.csv': 'Download track CSV', 'recording_tracks.csv': 'Download track CSV', 'measurement_classes.csv': 'Download measurement class CSV'}
+const fileLabels: Record<string, string> = {'report.pdf': 'Download PDF', 'study.xlsx': 'Download Excel', 'recording_summary.csv': 'Download summary CSV', 'tracks.csv': 'Download track CSV', 'recording_tracks.csv': 'Download track CSV', 'measurement_classes.csv': 'Download measurement class CSV', 'line_counts_by_minute.csv': 'Download per-minute count CSV'}
 
 function MeasurementResults({value}: {value: Metrics}) {
   function section(rows: Movement[], label:string) {
-    return rows.length > 0 && <div><h4>{label}</h4><ul>{rows.map((item) => <li key={JSON.stringify([item.line_or_route,item.direction])}>
-      {item.line_or_route} · {item.direction}: {item.count === null ? 'No covered observation' : formatNumber(item.count)}
-      {item.status === 'partial_observation' && ' · partial coverage'}
-    </li>)}</ul></div>
+    return rows.length > 0 && <div className="recording-report__table-wrap"><table className="recording-report__table">
+      <caption>{label}</caption>
+      <thead><tr><th scope="col">Line or route</th><th scope="col">Direction</th><th scope="col" className="recording-report__num">Count</th><th scope="col">Coverage</th></tr></thead>
+      <tbody>{rows.map((item) => <tr key={JSON.stringify([item.line_or_route,item.direction])}>
+        <th scope="row">{item.line_or_route}</th><td>{item.direction}</td>
+        <td className="recording-report__num">{item.count === null ? 'No covered observation' : formatNumber(item.count)}</td>
+        <td>{item.status === 'partial_observation' ? <StatusChip state="warning" label="Partial coverage"/>
+          : item.status === 'no_observation' ? <StatusChip state="off" label="No observation"/> : <StatusChip state="ok" label="Observed"/>}</td>
+      </tr>)}</tbody>
+    </table></div>
   }
   function kmh(speed: number | null) { return speed === null ? '—' : speed.toFixed(1) + ' km/h' }
   return <details className="recording-report__results" open>
     <summary>Recorded measurements</summary>
     {section(value.passages, 'Directional passages')}
     {section(value.turns, 'Turning movements')}
-    {value.speeds.length > 0 && <div><h4>Exploratory section speed</h4><ul>{value.speeds.map((item) => <li key={JSON.stringify([item.line_or_route,item.direction])}>
-      {item.line_or_route} · {item.direction === 'a_to_b' ? 'A to B' : 'B to A'}: {formatNumber(item.n)} samples
-      {item.n > 0 && ` · mean ${kmh(item.mean_kmh)} · P85 ${kmh(item.p85_kmh)}`}
-    </li>)}</ul></div>}
+    {value.speeds.length > 0 && <div className="recording-report__table-wrap"><table className="recording-report__table">
+      <caption>Exploratory section speed</caption>
+      <thead><tr><th scope="col">Section</th><th scope="col">Direction</th><th scope="col" className="recording-report__num">Samples</th>
+        <th scope="col" className="recording-report__num">Mean</th><th scope="col" className="recording-report__num">P85</th></tr></thead>
+      <tbody>{value.speeds.map((item) => <tr key={JSON.stringify([item.line_or_route,item.direction])}>
+        <th scope="row">{item.line_or_route}</th><td>{item.direction === 'a_to_b' ? 'A to B' : 'B to A'}</td>
+        <td className="recording-report__num">{formatNumber(item.n)}</td>
+        <td className="recording-report__num">{item.n > 0 ? kmh(item.mean_kmh) : '—'}</td>
+        <td className="recording-report__num">{item.n > 0 ? kmh(item.p85_kmh) : '—'}</td>
+      </tr>)}</tbody>
+    </table></div>}
   </details>
 }
 
 function SnapshotDigest({digest, label}: {digest: string; label: string}) {
-  return <p className="review-studio__subtle">{label} <code title={digest}>{digest.slice(0, 12)}</code></p>
+  return <p className="recording-report__digest"><span>{label}</span> <ShortHash value={digest} label={label.toLowerCase()} chars={12}/></p>
+}
+
+type BarRow = {key: string; label: ReactNode; text: string; value: number; icon?: ReactNode}
+/** Single-series horizontal bars: zero baseline, direct value labels, hover detail. */
+function BarRows({rows, total, unit, hatched = false, label}: {rows: BarRow[]; total: number; unit: string; hatched?: boolean; label: string}) {
+  const max = Math.max(1, ...rows.map((row) => row.value))
+  return <ul className="recording-results__bars" aria-label={label}>
+    {rows.map((row) => <li key={row.key} className="recording-results__bar-row">
+      <span className="recording-results__bar-label">{row.icon}{row.label}</span>
+      <span className="recording-results__bar-track" aria-hidden="true"
+        data-tip={`${row.text}: ${formatNumber(row.value)} of ${formatNumber(total)} ${unit} (${percent(row.value, total)}%)`}>
+        <span className={'recording-results__bar' + (hatched ? ' ns-hatch' : '') + (row.value === 0 ? ' recording-results__bar--zero' : '')}
+          style={{width: `${row.value / max * 100}%`}}/>
+      </span>
+      <span className="recording-results__bar-value"><strong>{formatNumber(row.value)}</strong> <span className="ns-muted">{percent(row.value, total)}%</span></span>
+    </li>)}
+  </ul>
+}
+
+function QualityTile({label, value, detail, part, whole, status}: {
+  label: string; value: string; detail?: string; part?: number; whole?: number; status?: {state: StatusState; label: string} | null
+}) {
+  return <div className="recording-results__tile">
+    <dt><span>{label}</span>{status && <StatusChip state={status.state} label={status.label}/>}</dt>
+    <dd>
+      <span className="recording-results__tile-value">{value}</span>
+      {detail && <span className="recording-results__tile-detail">{detail}</span>}
+      {part !== undefined && whole !== undefined && <span className="ns-bar recording-results__tile-bar" aria-hidden="true"><span style={fill(part, whole)}/></span>}
+    </dd>
+  </div>
+}
+
+function DetectorLabelChart({summary}: {summary: Summary}) {
+  const id = useId()
+  const rows = Object.keys(vehicleLabels).map((key) => ({key, count: summary.detector_labels[key] ?? 0}))
+    .filter((row) => row.count > 0).sort((a, b) => b.count - a.count)
+  const total = rows.reduce((sum, row) => sum + row.count, 0)
+  const top = rows[0]
+  if (!top || total === 0) return null
+  const others = Object.entries(summary.detector_labels).filter(([key, amount]) => !(key in vehicleLabels) && amount > 0)
+  return <section className="ns-panel recording-results__panel" aria-labelledby={id}>
+    <span className="ns-eyebrow">Detector labels</span>
+    <h3 id={id}>{vehiclePlurals[top.key]} are {formatNumber(top.count)} of {formatNumber(total)} vehicle-labeled tracks ({percent(top.count, total)}%)</h3>
+    <BarRows label="Vehicle-labeled tracks by detector label" total={total} unit="vehicle-labeled tracks"
+      rows={rows.map((row) => ({key: row.key, label: vehicleLabels[row.key], text: vehicleLabels[row.key]!, value: row.count,
+        icon: <VehicleIcon kind={row.key} size={24}/>}))}/>
+    {others.length > 0 && <p className="recording-results__others">
+      {others.map(([key, amount]) => `${key} ${formatNumber(amount)}`).join(' · ')} · tracked, not counted as vehicle-labeled tracks
+    </p>}
+    <p className="recording-results__source">Detector labels as observed. They are not study classes: no label is converted to LV, MV, HV or MC automatically, and a truck label alone does not mean HV.</p>
+  </section>
+}
+
+function StudyClassChart({summary}: {summary: Summary}) {
+  const id = useId()
+  const classes = summary.study_classes
+  if (!classes) return null
+  const assigned = studyClasses.reduce((sum, code) => sum + classes[code], 0)
+  return <section className="ns-panel recording-results__panel" aria-labelledby={id}>
+    <span className="ns-eyebrow">Study classes · operator assigned</span>
+    <h3 id={id}>{assigned === 0 ? 'No study classes assigned yet'
+      : `${formatNumber(summary.operator_assigned_tracks)} of ${formatNumber(summary.motor_vehicle_tracks)} vehicle-labeled tracks have an operator-assigned class`}</h3>
+    <BarRows label="Current operator study classes" total={assigned} unit="assigned tracks"
+      rows={studyClasses.map((code) => ({key: code, label: <><strong>{code}</strong> <span className="ns-muted">{classNames[code]}</span></>,
+        text: code, value: classes[code], icon: <VehicleIcon kind={code} size={24}/>}))}/>
+    {assigned === 0 && <p className="recording-results__empty">Classes appear here as tracks are reviewed. Model estimates are shown separately and are not counted here.</p>}
+  </section>
 }
 
 function RecordingFactsSummary({preview}: {preview: Preview}) {
   const {summary, scope} = preview
-  return <>
-    <p>{elapsed(scope.start_us)} – {elapsed(scope.end_us)} elapsed{scope.partial ? ' · partial analysis' : ''}</p>
-    <SnapshotDigest label="Observed snapshot" digest={preview.observed_facts_sha256} />
-    {canPinResults(preview) && <SnapshotDigest label="Results snapshot" digest={preview.results_sha256} />}
-    {summary.observed_frames === 0 ? <p>Track counts are unavailable. No analyzed frames fall in this range.</p> : <>
-      <dl className="recording-report__metrics">
-        <div><dt>Tracks in range</dt><dd>{formatNumber(summary.selected_tracks)} of {formatNumber(summary.total_tracks)}</dd></div>
-        <div><dt>Motor-vehicle-labeled tracks</dt><dd>{formatNumber(summary.motor_vehicle_tracks)}</dd></div>
-        <div><dt>Operator-assigned study classes</dt><dd>{formatNumber(summary.operator_assigned_tracks)}</dd></div>
-        <div><dt>Analyzed frames in range</dt><dd>{formatNumber(summary.observed_frames)} of {formatNumber(summary.accepted_frames)}</dd></div>
+  const reviewStatus = summary.selected_tracks > 0 && summary.reviewed_tracks === 0 ? {state: 'warning' as const, label: 'Not started'} : null
+  return <div className="recording-results__facts">
+    <p className="recording-results__scope"><Icon name="clock" size={16}/>{elapsed(scope.start_us)} – {elapsed(scope.end_us)} elapsed{scope.partial ? ' · partial analysis' : ''}</p>
+    {summary.observed_frames === 0 ? <p className="recording-results__empty">Track counts are unavailable. No analyzed frames fall in this range.</p> : <>
+      <dl className="recording-results__tiles" aria-label="Data quality">
+        <QualityTile label="Tracks in range" value={formatNumber(summary.selected_tracks)} detail={`of ${formatNumber(summary.total_tracks)}`}
+          part={summary.selected_tracks} whole={summary.total_tracks}/>
+        <QualityTile label="Motor-vehicle-labeled tracks" value={formatNumber(summary.motor_vehicle_tracks)} detail={`${formatNumber(summary.other_tracks)} other`}/>
+        <QualityTile label="Reviewed tracks" value={formatNumber(summary.reviewed_tracks)} detail={`of ${formatNumber(summary.selected_tracks)}`}
+          part={summary.reviewed_tracks} whole={summary.selected_tracks} status={reviewStatus}/>
+        <QualityTile label="Operator-assigned study classes" value={formatNumber(summary.operator_assigned_tracks)} detail={`of ${formatNumber(summary.motor_vehicle_tracks)} vehicle-labeled`}
+          part={summary.operator_assigned_tracks} whole={summary.motor_vehicle_tracks}/>
+        <QualityTile label="Analyzed frames in range" value={formatNumber(summary.observed_frames)} detail={`of ${formatNumber(summary.accepted_frames)} accepted`}
+          part={summary.observed_frames} whole={summary.accepted_frames}
+          status={summary.rejected_frames > 0 ? {state: 'warning', label: `${formatNumber(summary.rejected_frames)} rejected`} : null}/>
       </dl>
-      {summary.study_classes && <dl className="recording-report__metrics" aria-label="Current operator study classes">
-        {studyClasses.map((code) => <div key={code}><dt>{code}</dt><dd>{formatNumber(summary.study_classes![code])}</dd></div>)}
-      </dl>}
-      <p className="review-studio__subtle">{formatNumber(summary.unresolved_reviews)} unresolved reviews · {formatNumber(summary.unreviewed_tracks)} unreviewed tracks
+      <p className="recording-results__note">{formatNumber(summary.unresolved_reviews)} unresolved reviews · {formatNumber(summary.unreviewed_tracks)} unreviewed tracks
         {summary.carry_in_tracks > 0 ? ` · ${formatNumber(summary.carry_in_tracks)} tracks with observations starting before the range` : ''}.</p>
-      {summary.motor_vehicle_tracks > 0 && <p className="review-studio__subtle">
-        {Object.entries(vehicleLabels).filter(([key]) => (summary.detector_labels[key] ?? 0) > 0)
-          .map(([key, label]) => label + ' ' + formatNumber(summary.detector_labels[key]!)).join(' · ')}
-      </p>}
+      <div className="recording-results__charts">
+        {summary.motor_vehicle_tracks > 0 && <DetectorLabelChart summary={summary}/>}
+        <StudyClassChart summary={summary}/>
+      </div>
     </>}
-  </>
+    <div className="recording-results__digests">
+      <SnapshotDigest label="Observed snapshot" digest={preview.observed_facts_sha256} />
+      {canPinResults(preview) && <SnapshotDigest label="Results snapshot" digest={preview.results_sha256} />}
+    </div>
+  </div>
 }
 
 function AutomaticClassificationPilot({value}: {value: AutomaticClassification}) {
-  return <section aria-labelledby="recording-automatic-classification">
-    <h3 id="recording-automatic-classification">Automatic classification (pilot)</h3>
-    {value.state !== 'exploratory' ? <p>{value.state === 'unavailable' ? 'Automatic class results are unavailable for this recording.'
+  const total = value.state === 'exploratory' ? value.classes.reduce((sum, row) => sum + row.count, 0) : 0
+  const unknown = value.state === 'exploratory' ? value.classes.find((row) => row.name === 'UNKNOWN')?.count ?? 0 : 0
+  return <section aria-labelledby="recording-automatic-classification" className="ns-panel recording-results__panel">
+    <div className="recording-results__panel-head">
+      <div>
+        <span className="ns-eyebrow">Automatic vehicle classification{value.state === 'exploratory' ? ' · model estimate' : ''}</span>
+        <h3 id="recording-automatic-classification">{value.state !== 'exploratory' ? 'Automatic vehicle classification'
+          : unknown > 0 ? `The model left ${formatNumber(unknown)} of ${formatNumber(total)} vehicle-labeled tracks (${percent(unknown, total)}%) without a class`
+          : `The model assigned a class to all ${formatNumber(total)} vehicle-labeled tracks`}</h3>
+      </div>
+      {value.state === 'exploratory' && <StatusChip state="warning" label="Not validated"/>}
+    </div>
+    {value.state !== 'exploratory' ? <p className="recording-results__empty">{value.state === 'unavailable' ? 'Automatic class results are unavailable for this recording.'
       : 'The automatic class results could not be verified.'}</p> : <>
       <p>Exploratory predictions for motor-vehicle-labeled tracks. Field validation is pending.</p>
-      <p className="review-studio__subtle">Model <code style={{overflowWrap: 'anywhere'}}>{value.model_id}</code></p>
-      {value.policy_id && <p className="review-studio__subtle">
-        Policy <code style={{overflowWrap: 'anywhere'}}>{value.policy_id}</code>
-      </p>}
-      <dl className="recording-report__metrics" aria-label="Automatic pilot class counts">
-        {value.classes.map(({name, count}) => <div key={name}><dt>{name}</dt><dd>{formatNumber(count)}</dd></div>)}
+      <BarRows label="Automatic vehicle class counts" total={total} unit="vehicle-labeled tracks" hatched
+        rows={value.classes.map(({name, count}) => ({key: name, value: count, text: name,
+          label: <><strong>{name}</strong> <span className="ns-muted">{classNames[name]}</span></>,
+          icon: name === 'UNKNOWN' ? <VehicleIcon kind={null} size={24}/> : <VehicleIcon kind={name} size={24}/>}))}/>
+      <p className="recording-results__legend"><span className="recording-results__swatch ns-hatch" aria-hidden="true"/>Hatched = model estimate, not validated. UNKNOWN counts tracks without an automatic class.</p>
+      <dl className="recording-results__meta">
+        <div><dt>Model</dt><dd><code>{value.model_id}</code></dd></div>
+        {value.policy_id && <div><dt>Policy</dt><dd><code>{value.policy_id}</code></dd></div>}
+        {value.processing && <div><dt>Processing</dt><dd>
+          {formatNumber(value.processing.frames)} frames scored · {formatNumber(value.processing.recoveryFrames)} recovery frames
+          {' · '}{(value.processing.milliseconds / 1000).toFixed(1)} s classification processing
+        </dd></div>}
       </dl>
-      <p className="review-studio__subtle">UNKNOWN counts tracks without an automatic class.</p>
     </>}
+  </section>
+}
+
+const shadowClasses = [...studyClasses, 'UNKNOWN'] as const
+type ShadowCounts = Record<typeof shadowClasses[number], number>
+type ShadowStatus = {state: 'ready' | 'running' | 'failed' | 'unavailable'} | {
+  state: 'completed'; counts: {production: ShadowCounts; shadow: ShadowCounts}
+  production_seconds: number; shadow_seconds: number; production_frames: number; shadow_frames: number
+  production_replay_changes: number; gained: number; lost: number; changed: number
+}
+
+function decodeShadow(value: unknown, tracks: number): ShadowStatus {
+  requireValue(isObject(value))
+  const {state} = value
+  if (state === 'ready' || state === 'running' || state === 'failed' || state === 'unavailable') return {state}
+  requireValue(state === 'completed' && count(value.track_count) === tracks && isObject(value.counts))
+  const counts = value.counts
+  const profile = (raw: unknown): ShadowCounts => {
+    requireValue(isObject(raw))
+    const values = shadowClasses.map((label) => [label, count(raw[label])] as const)
+    requireValue(values.reduce((sum, [, amount]) => sum + amount, 0) === tracks)
+    return Object.fromEntries(values) as ShadowCounts
+  }
+  const seconds = (amount: unknown) => {
+    requireValue(typeof amount === 'number' && Number.isFinite(amount) && amount >= 0)
+    return amount
+  }
+  return {state, counts: {production: profile(counts.production), shadow: profile(counts.shadow)},
+    production_seconds: seconds(value.production_seconds), shadow_seconds: seconds(value.shadow_seconds),
+    production_frames: count(value.production_frames), shadow_frames: count(value.shadow_frames),
+    production_replay_changes: count(value.production_replay_changes), gained: count(value.gained),
+    lost: count(value.lost), changed: count(value.changed)}
+}
+
+function ShadowComparison({runId, trackCount}: {runId: string; trackCount: number}) {
+  const path = `${recordingReportPath(runId)}/shadow`
+  const [status, setStatus] = useState<ShadowStatus | null>(null)
+  const [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
+  const [starting, setStarting] = useState(false)
+  const startRequest = useRef<AbortController | null>(null)
+
+  useEffect(() => () => startRequest.current?.abort(), [path])
+
+  useEffect(() => {
+    const abort = new AbortController()
+    let next: ReturnType<typeof setTimeout> | undefined
+    const check = async () => {
+      try {
+        const result = await requestPrototypeJson(path, {signal: abort.signal}, (value) => decodeShadow(value, trackCount))
+        if (abort.signal.aborted) return
+        setStatus(result)
+        if (result.state === 'running') next = setTimeout(() => void check(), 1500)
+      } catch (problem) {
+        if (abort.signal.aborted) return
+        if (problem instanceof PrototypeApiError && problem.status === 404) setStatus({state: 'unavailable'})
+        else setError(errorMessage(problem, 'The shadow comparison status could not be loaded.'))
+      }
+    }
+    void check()
+    return () => { abort.abort(); clearTimeout(next) }
+  }, [attempt, path, trackCount])
+
+  async function start() {
+    const abort = new AbortController()
+    startRequest.current = abort
+    setStarting(true)
+    setError('')
+    try {
+      const result = await requestPrototypeJson(path, {method: 'POST', body: {}, signal: abort.signal,
+        timeoutMs: 90_000}, (value) => decodeShadow(value, trackCount))
+      if (abort.signal.aborted) return
+      setStatus(result)
+      setAttempt((value) => value + 1)
+    } catch (problem) {
+      if (abort.signal.aborted) return
+      setError(problem instanceof PrototypeApiError && problem.code === 'analysis_busy'
+        ? 'Another analysis is active. Try again after it finishes.'
+        : 'The comparison could not be started. Refresh its status before retrying.')
+    } finally {
+      if (!abort.signal.aborted) setStarting(false)
+    }
+  }
+
+  if (status?.state === 'unavailable') return null
+  return <section aria-labelledby="recording-shadow-title" className="ns-panel recording-results__panel recording-report__shadow">
+    <span className="ns-eyebrow">Model comparison · exploratory</span>
+    <h3 id="recording-shadow-title">UVH-26 shadow comparison</h3>
+    {error && <p role="alert">{error}{' '}
+      <button type="button" className="review-studio__secondary" onClick={() => { setError(''); setAttempt((value) => value + 1) }}>Refresh comparison</button>
+    </p>}
+    {starting || status?.state === 'running' ? <p role="status">Comparing production and shadow profiles on the saved tracks…</p>
+      : status?.state === 'completed' ? <>
+        <div className="recording-report__table-wrap"><table className="recording-report__table recording-report__shadow-table">
+          <thead><tr><th scope="col">Measure</th><th scope="col" className="recording-report__num">Production</th><th scope="col" className="recording-report__num">Shadow</th></tr></thead>
+          <tbody>
+            {shadowClasses.map((label) => <tr key={label}><th scope="row">{label}</th>
+              <td className="recording-report__num">{formatNumber(status.counts.production[label])}</td><td className="recording-report__num">{formatNumber(status.counts.shadow[label])}</td></tr>)}
+            <tr><th scope="row">Frames scored</th><td className="recording-report__num">{formatNumber(status.production_frames)}</td><td className="recording-report__num">{formatNumber(status.shadow_frames)}</td></tr>
+            <tr><th scope="row">Processing time</th><td className="recording-report__num">{status.production_seconds.toFixed(1)} s</td><td className="recording-report__num">{status.shadow_seconds.toFixed(1)} s</td></tr>
+          </tbody>
+        </table></div>
+        <p>{formatNumber(status.gained)} gained a class · {formatNumber(status.lost)} became unknown · {formatNumber(status.changed)} changed class</p>
+        <p className="review-studio__subtle">Times cover classification replay on the same device and saved tracks. Counts use the saved production classifications.</p>
+        {status.production_replay_changes > 0 && <p role="status">The production timing replay differed from {formatNumber(status.production_replay_changes)} saved decisions.</p>}
+        <a className="recording-report__download" href={`${path}/tracks.csv`}><Icon name="download" size={16}/>Download per-track comparison</a>
+      </> : status && !error ? <>
+        {status.state === 'failed' && <p role="alert">The shadow comparison did not complete.</p>}
+        <button type="button" onClick={() => void start()}>Run shadow comparison</button>
+      </> : !error && <p role="status">Checking shadow comparison…</p>}
   </section>
 }
 
@@ -656,20 +889,41 @@ export function RecordingResultsPanel({runId, onOpenReports}: {runId: string; on
     return () => abort.abort()
   }, [runId, attempt])
 
-  return <>
-    {error ? <p role="alert">{error} <button type="button" className="review-studio__secondary" onClick={() => { setError(''); setAttempt((value) => value + 1) }}>Retry results</button></p>
-      : preview ? <>
-        <p className="recording-report__source">{preview.source_label}</p>
+  return <div className="recording-results">
+    {error ? <div className="recording-results__alert"><p role="alert">{error}</p> <button type="button" className="review-studio__secondary" onClick={() => { setError(''); setAttempt((value) => value + 1) }}>Retry results</button></div>
+      : preview ? <div className="ns-enter recording-results__body">
+        <p className="recording-report__source"><span className="ns-eyebrow">Source</span> {preview.source_label}</p>
         <RecordingFactsSummary preview={preview} />
         {preview.automatic_classification && <AutomaticClassificationPilot value={preview.automatic_classification} />}
-        {canPinResults(preview) ? <button type="button" onClick={() => onOpenReports({runId, factsSha256: preview.facts_sha256, resultsSha256: preview.results_sha256})}>
-          Export these results
-        </button> : <p>Refresh these results to verify the export snapshot.{' '}
-          <button type="button" className="review-studio__secondary" onClick={() => { setPreview(null); setAttempt((value) => value + 1) }}>Refresh recording results</button>
-        </p>}
-        <p className="review-studio__subtle">Passage counts require configured counting lines. Set up video measurements in Reports.</p>
-      </> : <p role="status">Loading recording results…</p>}
-  </>
+        {preview.automatic_classification?.state === 'exploratory' &&
+          preview.automatic_classification.policy_id === 'uvh26_saved_track_v1' &&
+          <ShadowComparison key={runId} runId={runId} trackCount={preview.summary.motor_vehicle_tracks} />}
+        <section className="ns-panel recording-results__panel recording-results__export" aria-label="Export">
+          <div>
+            <span className="ns-eyebrow">Export</span>
+            <p>Reports opens with this results snapshot pinned. It produces PDF, Excel and CSV files for the range you preview there.</p>
+          </div>
+          {canPinResults(preview) ? <button type="button" className="ns-btn--primary" onClick={() => onOpenReports({runId, factsSha256: preview.facts_sha256, resultsSha256: preview.results_sha256})}>
+            Export these results<Icon name="arrow-right" size={16}/>
+          </button> : <p>Refresh these results to verify the export snapshot.{' '}
+            <button type="button" className="review-studio__secondary" onClick={() => { setPreview(null); setAttempt((value) => value + 1) }}><Icon name="refresh" size={16}/>Refresh recording results</button>
+          </p>}
+        </section>
+        <section className="recording-results__method" aria-label="What these numbers are">
+          <span className="ns-eyebrow">What these numbers are</span>
+          <ul>
+            <li>Tracks are detector tracks in the analyzed frames and may not equal unique vehicles. Detector labels are not study classes.</li>
+            <li>Study classes count only reviewer-assigned tracks. Model estimates are exploratory and not validated.</li>
+            <li>Passage counts require configured counting lines. Set up video measurements in Reports.</li>
+          </ul>
+        </section>
+      </div> : <div className="recording-results__loading">
+        <p role="status">Loading recording results…</p>
+        <div className="recording-results__skeleton" aria-hidden="true">
+          <span className="ns-skeleton"/><span className="ns-skeleton"/><span className="ns-skeleton"/><span className="ns-skeleton"/>
+        </div>
+      </div>}
+  </div>
 }
 
 export function RecordingReportPanel({run, pinnedResults, onReleasePin, onOpenReview}: {
@@ -878,7 +1132,13 @@ export function RecordingReportPanel({run, pinnedResults, onReleasePin, onOpenRe
       </p>}
     </>}
     {savedReport && <p><a href={`#recording-report-job-${savedReport.job_id}`}>Go to matching saved report</a></p>}
-    <button type="button" disabled={!canExport} onClick={() => generate(null)}>Generate PDF, Excel and CSV</button>
+    <div className="ns-panel recording-report__generate">
+      <div>
+        <span className="ns-eyebrow">Standard report</span>
+        <p>PDF summary, Excel workbook and CSV tables for the previewed range and snapshot.</p>
+      </div>
+      <button type="button" className="ns-btn--primary" disabled={!canExport} onClick={() => generate(null)}><Icon name="download" size={16}/>Generate PDF, Excel and CSV</button>
+    </div>
     <MeasurementEditor run={run} scopeKey={matchesPreview && preview ? `${preview.scope.start_us}:${preview.scope.end_us}` : ''} disabled={!canExport} onMeasure={generate}/>
     {submitting && <p role="status">Submitting report job…</p>}
     {error && <p className="review-studio__feedback review-studio__feedback--error" role="alert">{error}</p>}
@@ -891,8 +1151,8 @@ export function RecordingReportPanel({run, pinnedResults, onReleasePin, onOpenRe
     {jobs.length > 0 && <div className="recording-report__jobs">
       <h3>Recording report downloads</h3>
       <ul>{jobs.map((job) => <li key={job.job_id} id={`recording-report-job-${job.job_id}`}>
-        <p role={active(job) ? 'status' : undefined}><strong>{job.state === 'completed' ? 'Report ready' : job.state === 'failed' ? 'Report failed' : job.state === 'interrupted' ? 'Report interrupted' : job.state === 'queued' ? 'Report queued' : job.stage === 'replay_trajectories' ? 'Calculating measurements' : 'Generating report'}</strong>
-          {' · '}{job.start_us === null || job.end_us === null ? 'Entire analyzed recording' : `${elapsed(job.start_us)} – ${elapsed(job.end_us)}`}{job.summary ? ` · ${formatNumber(job.summary.selected_tracks)} tracks` : ''}</p>
+        <p className="recording-report__job-head" role={active(job) ? 'status' : undefined}><StatusChip state={jobState(job)} label={job.state === 'completed' ? 'Report ready' : job.state === 'failed' ? 'Report failed' : job.state === 'interrupted' ? 'Report interrupted' : job.state === 'queued' ? 'Report queued' : job.stage === 'replay_trajectories' ? 'Calculating measurements' : 'Generating report'}/>
+          <span className="recording-report__job-scope">{job.start_us === null || job.end_us === null ? 'Entire analyzed recording' : `${elapsed(job.start_us)} – ${elapsed(job.end_us)}`}{job.summary ? ` · ${formatNumber(job.summary.selected_tracks)} tracks` : ''}</span></p>
         {(job.state === 'failed' || job.state === 'interrupted') && <p role="alert">{job.error && failureMessages[job.error] || 'The report could not be generated. Review the settings and try again.'}</p>}
         {reportSnapshotChanged(job.error) && verifiedPreview && <button type="button" className="review-studio__secondary" disabled={busy || pending !== null} onClick={refreshPreview}>Refresh report preview</button>}
         {job.measurement && <MeasurementResults value={job.measurement}/>}
@@ -902,7 +1162,7 @@ export function RecordingReportPanel({run, pinnedResults, onReleasePin, onOpenRe
         {job.state === 'completed' && job.observed_facts_sha256 && <SnapshotDigest label="Observed snapshot" digest={job.observed_facts_sha256} />}
         {job.state === 'completed' && job.results_sha256 && <SnapshotDigest label="Results snapshot" digest={job.results_sha256} />}
         {job.files.length > 0 && <>
-          <div className="recording-report__download-links">{job.files.filter((name) => fileLabels[name]).map((name) => <a key={name} href={`${base}/jobs/${job.job_id}/files/${encodeURIComponent(name)}`}>{fileLabels[name]}</a>)}
+          <div className="recording-report__download-links">{job.files.filter((name) => fileLabels[name]).map((name) => <a key={name} className="recording-report__download" href={`${base}/jobs/${job.job_id}/files/${encodeURIComponent(name)}`}><Icon name="download" size={16}/>{fileLabels[name]}</a>)}
             <button type="button" className="review-studio__secondary" onClick={onOpenReview}>Open in Review</button>
             {job.measurement && <>{matchesPreview && (job.start_us !== preview.scope.start_us || job.end_us !== preview.scope.end_us)
               ? <button type="button" className="review-studio__secondary" disabled={!canExport} onClick={() => previewJobRange(job)}>

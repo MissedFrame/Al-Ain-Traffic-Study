@@ -5,6 +5,7 @@ import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import vm from 'node:vm'
+import { uiModules } from './uiModules.mjs'
 
 const ts = createRequire(import.meta.url)('typescript')
 const sourceUrl = new URL('../src/ReviewStudio.tsx', import.meta.url)
@@ -31,15 +32,22 @@ const hooks = {
     }]
   },
   useId() { const owner = activeBoundary, i = owner.cursor++; owner.slots[i] ??= { id: `inert-id-${i}` }; return owner.slots[i].id },
+  useMemo(factory, deps) {
+    const owner = activeBoundary, i = owner.cursor++
+    if (!owner.slots[i] || !depsEqual(owner.slots[i].deps, deps)) owner.slots[i] = { deps, value: factory() }
+    return owner.slots[i].value
+  },
   useEffect(effect, deps) {
     const owner = activeBoundary, i = owner.cursor++; owner.slots[i] ??= { deps: undefined, cleanup: null }
     if (!depsEqual(owner.slots[i].deps, deps)) owner.effects.push({ i, effect, deps })
   },
 }
 const module = { exports: {} }
+const ui = uiModules({ jsx, jsxs: jsx, Fragment })
 vm.runInNewContext(compiled.outputText, {
   module, exports: module.exports,
   require(name) {
+    if (Object.hasOwn(ui, name)) return ui[name]
     if (name === 'react') return hooks
     if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment }
     if (name === './ReviewStudio.css') return {}

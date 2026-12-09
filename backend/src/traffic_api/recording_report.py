@@ -41,6 +41,9 @@ COVERAGE_COLUMNS = ('start_us', 'end_us', 'observed_us', 'status')
 TARGET_COLUMNS = ('line_or_route', 'direction')
 MEASUREMENT_GROUPS = (('passages', 'passage'), ('turns', 'turn'), ('speeds', 'speed'))
 CLASS_COUNT_COLUMNS = ('kind', *TARGET_COLUMNS, 'status', *STUDY_CLASSES, 'unclassified')
+MINUTE_COLUMNS = ('interval_start_us', 'interval_end_us', 'interval_start_elapsed', 'kind', *TARGET_COLUMNS,
+                  'study_class', 'count', 'coverage')
+TURNS = ('left', 'through', 'right')
 STUDY_CLASS_SOURCE = 'Latest operator decision per track. Unresolved and unreviewed tracks have no study class.'
 AUTOMATIC_CLASS_SCOPE = ('Pilot counts apply to selected motor-vehicle tracks. '
                          'Operator assignments and detector labels are reported separately.')
@@ -385,8 +388,6 @@ def _summary_rows(facts, source_label, provenance):
             rows.append(('Automatic classification pilot model', automatic['model_id']))
             if 'policy_id' in automatic:
                 rows.append(('Automatic classification policy', automatic['policy_id']))
-            rows.extend([('Automatic classification scope', AUTOMATIC_CLASS_SCOPE),
-                         ('Automatic classification UNKNOWN meaning', AUTOMATIC_UNKNOWN)])
             rows.extend((f'Automatic pilot class {name}', automatic['counts'][name]) for name in AUTOMATIC_CLASSES)
         else:
             rows.append(('Automatic classification availability', AUTOMATIC_UNAVAILABLE))
@@ -436,7 +437,7 @@ def _measurement_class_rows(measurement):
                    *(counts[(*key, name)] or empty for name in (*STUDY_CLASSES, None)))
 
 
-def _tables(facts, source_label, provenance, measurement, class_rows):
+def _tables(facts, source_label, provenance, measurement, class_rows, minute_rows):
     yield ('Summary', 'recording_summary.csv', ('metric', 'value'),
            _summary_rows(facts, source_label, provenance))
     yield ('Tracks', 'tracks.csv', TRACK_COLUMNS,
@@ -451,6 +452,8 @@ def _tables(facts, source_label, provenance, measurement, class_rows):
                _values(measurement['coverage'], COVERAGE_COLUMNS))
         if class_rows:
             yield ('Measurement classes', 'measurement_classes.csv', CLASS_COUNT_COLUMNS, class_rows)
+        if minute_rows:
+            yield ('Counts by minute', 'line_counts_by_minute.csv', MINUTE_COLUMNS, minute_rows)
         if summaries['passages']:
             columns = (*TARGET_COLUMNS, *COVERAGE_COLUMNS, 'count')
             yield ('Passage intervals', 'passage_intervals.csv', columns, list(_passage_intervals(measurement)))
@@ -464,15 +467,18 @@ def _tables(facts, source_label, provenance, measurement, class_rows):
             yield ('Speed summary', 'speed_summary.csv', columns, _values(summaries['speeds'], columns))
 
 
-def _workbook_and_csv(destination, tables, provenance):
+def _workbook_and_csv(destination, tables, provenance, report_sheets=()):
     from openpyxl import Workbook
     from openpyxl.cell import WriteOnlyCell
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
     book = Workbook(write_only=True)
-    for title, filename, headers, rows in [*tables, ('Provenance', None, ('field', 'value'),
-                                                    list(provenance.items()))]:
+    for position, (title, filename, headers, rows) in enumerate([*tables, ('Provenance', None, ('field', 'value'),
+                                                                          list(provenance.items()))]):
+        if position == 1:
+            for report in report_sheets:
+                _report_sheet(book, *report)
         sheet = book.create_sheet(title)
         sheet.freeze_panes = 'B2'
         sheet.auto_filter.ref = f'A1:{get_column_letter(len(headers))}{1 + len(rows)}'
@@ -488,6 +494,8 @@ def _workbook_and_csv(destination, tables, provenance):
         if title in ('Summary', 'Provenance'):
             sheet.column_dimensions['A'].width = 37
             sheet.column_dimensions['B'].width = 66
+        if title == 'Notes':
+            sheet.column_dimensions['B'].width = 120
         if title in ('Tracks', 'Measured events'):
             track_column = get_column_letter(headers.index('track_id') + 1)
             sheet.column_dimensions[track_column].width = 41
@@ -503,26 +511,6 @@ def _workbook_and_csv(destination, tables, provenance):
                 if writer:
                     writer.writerow(values)
     book.save(destination / 'study.xlsx')
-
-
-def _timeline_plot(intervals):
-    from reportlab.graphics.shapes import Drawing, Line, Rect, String
-    from reportlab.lib.colors import HexColor
-
-    drawing = Drawing(470, 82)
-    counts = [row['motor_vehicle_track_starts'] for row in intervals]
-    maximum = max(1, *counts)
-    step = 450 / len(counts)
-    drawing.add(Line(8, 16, 460, 16, strokeColor=HexColor('#B7C8CB')))
-    for index, value in enumerate(counts):
-        if value:
-            drawing.add(Rect(9 + index * step, 16, step * .83, 51 * value / maximum,
-                             fillColor=HexColor('#117C78'), strokeColor=None))
-    drawing.add(String(9, 3, _elapsed(intervals[0]['start_us']), fontName='Helvetica', fontSize=8))
-    drawing.add(String(460, 3, _elapsed(intervals[-1]['end_us']), fontName='Helvetica', fontSize=8, textAnchor='end'))
-    drawing.add(String(460, 72, f'Highest bin has {max(counts)} track starts',
-                       fontName='Helvetica', fontSize=8, textAnchor='end'))
-    return drawing
 
 
 def _turning_diagram(path, measurement):
@@ -567,143 +555,410 @@ def _turning_diagram(path, measurement):
     path.write_text('\n'.join(svg) + '\n', encoding='utf-8')
 
 
-def _pdf(destination, facts, source_label, provenance, measurement, class_rows):
+class _Share(float):
+    """A proportion; shown as a percentage in the PDF and formatted as % in Excel."""
+
+
+def _share(part, whole):
+    return '' if part is None or not whole else _Share(part / whole)
+
+
+def _duration(value):
+    minutes, seconds = divmod(round(value / 1_000_000, 1), 60)
+    return f'{int(minutes)} min {seconds:04.1f} s' if minutes else f'{seconds:.1f} s'
+
+
+def _add(left, right):
+    return None if left is None or right is None else left + right
+
+
+def _automatic(provenance):
+    return provenance['automatic_classification'] if 'results_sha256' in provenance else None
+
+
+def _minute_counts(measurement):
+    """Passages and turns per elapsed minute and study class; None where the minute was not fully observed."""
+    coverage, summaries = measurement['coverage'], measurement['summaries']
+    if not coverage:
+        return []
+    first, last = coverage[0]['start_us'], coverage[-1]['end_us']
+    bins = [(max(first, minute * MINUTE_US), min(last, (minute + 1) * MINUTE_US))
+            for minute in range(first // MINUTE_US, (last - 1) // MINUTE_US + 1)]
+    starts = [lower for lower, _ in bins]
+    counts = Counter()
+    for event in measurement['events']:
+        if event['kind'] not in ('passage', 'turn'):
+            continue
+        index = bisect_right(starts, event['elapsed_us']) - 1
+        if index < 0 or event['elapsed_us'] >= bins[index][1]:
+            raise RecordingReportError('recording_report_measurement_interval_conflict')
+        study_class = event['study_class'] if event['study_class'] in STUDY_CLASSES else 'unclassified'
+        counts[index, event['kind'], event['line_or_route'], event['direction'], study_class] += 1
+    targets = [('passage', row) for row in summaries['passages']] + [('turn', row) for row in summaries['turns']]
+    rows = []
+    for index, (lower, upper) in enumerate(bins):
+        covered = all(row['status'] in ('observed', 'partial') for row in coverage
+                      if row['start_us'] < upper and row['end_us'] > lower)
+        for kind, target in targets:
+            for study_class in (*STUDY_CLASSES, 'unclassified'):
+                count = counts[index, kind, target['line_or_route'], target['direction'], study_class]
+                rows.append((lower, upper, _elapsed(lower), kind, target['line_or_route'], target['direction'],
+                             study_class, count if count or covered else None,
+                             'observed' if covered else 'incomplete'))
+    return rows
+
+
+def _notes(provenance, measurement):
+    notes = ['Times are elapsed video time (mm:ss.sss) from the start of the analysed recording. '
+             'The capture date is unverified.',
+             'Track counts are tracker IDs, not traffic volumes. Line passages are the volume measure; '
+             'they are not field validated.',
+             'Detector labels (car, bus, truck, motorcycle, person, bicycle) are reported separately '
+             'and are never converted into study classes.',
+             f'Operator study class: {STUDY_CLASS_SOURCE}',
+             'Field validation is pending for every figure in this package.']
+    automatic = _automatic(provenance)
+    if automatic is not None:
+        notes.append(f"Model estimate: exploratory automatic classification pilot ({automatic['model_id']}). "
+                     f'{AUTOMATIC_CLASS_SCOPE} {AUTOMATIC_UNKNOWN}' if automatic['state'] == 'exploratory'
+                     else f'Model estimate: {AUTOMATIC_UNAVAILABLE}')
+    if measurement is not None:
+        notes += ['Line passages count every stable crossing of a configured line, including return crossings. '
+                  'They are not unique vehicles.',
+                  'Passages, turning movements and speed samples have different grains and must not be added together.',
+                  'n/a means not available: the interval, or the span behind a total, was not fully observed. '
+                  '0 means observed with no events. In CSV files a missing count is blank and the coverage '
+                  'column says incomplete.']
+        if measurement['summaries']['speeds']:
+            notes.append('Speeds are exploratory: traversal time over a calibrated section. They are not validated.')
+    return notes
+
+
+def _header_block(facts, source_label, provenance):
+    summary, scope = facts['summary'], facts['scope']
+    available = summary.get('track_totals_availability') != 'unavailable'
+    selected, reviewed = summary['selected_tracks'], summary['reviewed_tracks']
+    frames = summary.get('observed_frames')
+    review = (f'{reviewed:,} of {selected:,} ({100 * reviewed / selected:.1f}%)' if selected else 'n/a') if available \
+        else 'Unavailable'
+    return [('Recording', source_label),
+            ('Run', provenance['run_id'][:8]),
+            ('Span (elapsed)', f"{_elapsed(scope['start_us'])} to {_elapsed(scope['end_us'])}"),
+            ('Duration', _duration(scope['end_us'] - scope['start_us'])),
+            ('Frames analysed', f'{frames:,}' if frames is not None else 'Not recorded for this export'),
+            ('Processing', 'Stopped run, partly analysed' if scope['partial'] else 'Completed'),
+            ('Tracks reviewed', review),
+            ('Capture date', 'Unverified'),
+            ('Status', 'Draft. Field validation pending.')]
+
+
+def _sections(facts, provenance, measurement, class_rows, minute_rows):
+    """Report tables shared by the PDF and the workbook's report sheets."""
+    summary = facts['summary']
+    automatic = _automatic(provenance)
+    sections = []
+
+    def add(page, heading, columns, rows, *, bold=(), note=None, numeric_from=1, weights=None):
+        sections.append({'page': page, 'heading': heading, 'columns': columns, 'rows': rows, 'bold': set(bold),
+                         'notes': [note] if isinstance(note, str) else list(note or ()), 'numeric_from': numeric_from, 'weights': weights or [1] * len(columns)})
+
+    if summary.get('track_totals_availability') != 'unavailable':
+        motor, labels = summary['motor_vehicle_tracks'], summary['detector_labels']
+        rows = [(name.capitalize(), labels.get(name, 0), _share(labels.get(name, 0), motor)) for name in MOTOR_LABELS]
+        rows += [('Motor-vehicle tracks', motor, _share(motor, motor)),
+                 ('Other tracks (person, bicycle, unlabeled)', summary['other_tracks'], '')]
+        add('counts', 'Tracks by detector label', ('Detector label', 'Tracks', 'Share'), rows, bold=(len(MOTOR_LABELS),),
+            note='Tracker IDs with a confirmed detection in the span. These are not traffic volumes.', weights=[3, 1, 1])
+
+        intervals = facts['intervals']
+        rows = [(_elapsed(row['start_us']), _elapsed(row['end_us']), row['track_starts'], row['motor_vehicle_track_starts'])
+                for row in intervals]
+        rows.append(('Total', '', sum(row['track_starts'] for row in intervals),
+                     sum(row['motor_vehicle_track_starts'] for row in intervals)))
+        add('counts', 'Track starts by minute', ('Interval start', 'Interval end', 'All tracks', 'Motor-vehicle tracks'),
+            rows, bold=(len(rows) - 1,), numeric_from=2,
+            note=f"Excludes {summary['carry_in_tracks']:,} tracks already present when the span began.")
+
+        selected, unresolved = summary['selected_tracks'], summary['unresolved_reviews']
+        operator = [summary['study_classes'][name] for name in STUDY_CLASSES] + [unresolved]
+        operator.append(selected - sum(operator))
+        note = ['Operator study class: latest operator decision per track. Unresolved: reviewed and left UNKNOWN. '
+                'The total covers every selected track, including person and bicycle tracks.']
+        if automatic is not None and automatic['state'] != 'exploratory':
+            note.append(f'Automatic classification pilot: {AUTOMATIC_UNAVAILABLE}')
+        add('counts', 'Study classes (operator-reviewed)', ('', *STUDY_CLASSES, 'Unresolved', 'Unreviewed', 'Total'),
+            [('Operator-reviewed', *operator, selected),
+             ('Share', *(_share(count, selected) for count in operator), _share(selected, selected))],
+            note=note, weights=[128, 46, 46, 46, 46, 62, 64, 61])
+        if automatic is not None and automatic['state'] == 'exploratory':
+            model = [automatic['counts'][name] for name in AUTOMATIC_CLASSES]
+            total = sum(model)
+            add('counts', 'Model estimate (not validated)', ('', *AUTOMATIC_CLASSES, 'Total'),
+                [('Model estimate, not validated', *model, total),
+                 ('Share', *(_share(count, total) for count in model), _share(total, total))],
+                note='Automatic classification pilot, exploratory: motor-vehicle tracks only. UNKNOWN: the pilot '
+                     'assigned no study class. Never add these to operator-reviewed counts.',
+                weights=[135, 60, 60, 60, 60, 64, 60])
+
+    if measurement is not None:
+        summaries = measurement['summaries']
+        order = {}
+        for row in summaries['passages']:
+            # A count from an incompletely observed span is a lower bound, not a total.
+            order.setdefault(row['line_or_route'], {})[row['direction']] = (
+                row['count'] if row['status'] == 'observed' else None)
+        minutes = {}
+        for start, _, _, kind, line, direction, _, count, coverage in minute_rows:
+            if kind == 'passage':
+                cell = minutes.setdefault(line, {}).setdefault((start, coverage), Counter())
+                cell[direction] += count or 0
+        for line, totals in order.items():
+            directions = list(totals)
+            rows = []
+            for (start, coverage), counts in minutes.get(line, {}).items():
+                values = [counts[direction] if coverage == 'observed' else None for direction in directions]
+                total = None if None in values else sum(values)
+                rows.append((_elapsed(start), *values, total))
+            overall = list(totals.values())
+            total = None if None in overall else sum(overall)
+            rows += [('Total', *overall, total), ('Share', *(_share(value, total) for value in overall), _share(total, total))]
+            add('lines', f"Line passages: {line.replace('→', 'to')}",
+                ('Interval start', *(direction.replace('_', ' ') for direction in directions), 'Total'),
+                rows, bold=(len(rows) - 2,), weights=[1.4] + [1] * (len(directions) + 1),
+                note='n/a: not fully observed. Totals are shown only when the whole span was observed.')
+
+        if summaries['turns']:
+            grid = {}
+            labels = {row['key']: row.get('label') or row['key']
+                      for row in (measurement['config'].get('turns') or {}).get('approaches', ())}
+            for row in summaries['turns']:
+                approach = str(labels.get(row['from_approach'], row['from_approach']))
+                turns = grid.setdefault(approach, {})
+                count = row['count'] if row['status'] == 'observed' else None
+                turns[row['direction']] = _add(turns.get(row['direction'], 0), count)
+            columns, grand, rows = {turn: 0 for turn in TURNS}, 0, []
+            for approach, turns in grid.items():
+                approach_total = 0
+                for turn, count in turns.items():
+                    approach_total, columns[turn] = _add(approach_total, count), _add(columns[turn], count)
+                grand = _add(grand, approach_total)
+                rows.append((approach, *(turns[turn] if turn in turns else '' for turn in TURNS), approach_total))
+            used = {turn for turns in grid.values() for turn in turns}
+            rows += [('Total', *(columns[turn] if turn in used else '' for turn in TURNS), grand),
+                     ('Share', *(_share(columns[turn], grand) if turn in used else '' for turn in TURNS), _share(grand, grand))]
+            add('lines', 'Turning movements', ('From approach', 'Left', 'Through', 'Right', 'Approach total'), rows,
+                bold=(len(rows) - 2,), weights=[2.2, 1, 1, 1, 1.2],
+                note='Blank: movement not configured. n/a: not fully observed. Routes from one approach with the '
+                     'same turn are combined. The diagram is in turning-diagram.svg.')
+
+        if class_rows:
+            rows = [(kind.capitalize(), name.replace('→', 'to'), direction.replace('_', ' '), *counts,
+                     None if None in counts else sum(counts)) for kind, name, direction, _, *counts in class_rows]
+            add('lines', 'Passages and turns by operator study class',
+                ('Event', 'Line or route', 'Direction', *STUDY_CLASSES, 'Unclassified', 'Total'), rows, numeric_from=3,
+                weights=[50, 112, 88, 34, 34, 34, 34, 67, 46],
+                note=['Unclassified: no operator study class. Speed rows count valid speed samples.',
+                      'Where coverage is incomplete, a number counts the events observed so far and the total is n/a.'])
+
+        if summaries['speeds']:
+            rows = [(row['line_or_route'], row['direction'].replace('_', ' '), row['n'],
+                     '' if row['mean_kmh'] is None else row['mean_kmh'], '' if row['p85_kmh'] is None else row['p85_kmh'],
+                     '' if row.get('distance_m') is None else row['distance_m']) for row in summaries['speeds']]
+            add('lines', 'Speed (experimental, not validated)',
+                ('Section', 'Direction', 'Valid traversals', 'Mean km/h', '85th percentile km/h', 'Distance m'), rows,
+                numeric_from=2, weights=[2, 1.2, 1.1, 1, 1.3, 1],
+                note='Exploratory: traversal time over a calibrated section. Not validated.')
+    return sections
+
+
+def _pdf(destination, facts, source_label, provenance, measurement, header, sections, notes):
     from reportlab.lib import colors
+    from reportlab.lib.enums import TA_RIGHT
     from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-    from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Table, TableStyle
 
-    default = getSampleStyleSheet()
-    ink, teal = colors.HexColor('#143C43'), colors.HexColor('#117C78')
-    title = ParagraphStyle('Recording title', parent=default['Heading1'], fontSize=26, leading=30,
-                           textColor=ink, spaceAfter=12)
-    head = ParagraphStyle('Recording heading', parent=default['Heading3'], fontSize=13, leading=17,
-                          textColor=ink, spaceBefore=11, spaceAfter=5)
-    body = ParagraphStyle('Recording body', parent=default['BodyText'], fontSize=10, leading=14,
-                          textColor=ink, spaceAfter=7)
-    label = ParagraphStyle('Recording label', parent=body, textColor=teal, fontSize=9, leading=13)
-    story = []
+    ink, muted, rule, fill, amber = (colors.HexColor(value) for value in
+                                     ('#1B2631', '#56636F', '#C9D2DA', '#EDF1F4', '#8A4B00'))
 
-    def paragraph(value, style=body):
-        return Paragraph(escape(str(value)), style)
+    def style(name, **values):
+        return ParagraphStyle(name, **{'fontName': 'Helvetica', 'fontSize': 9, 'leading': 12, 'textColor': ink, **values})
 
-    def grid(rows, widths):
-        table = Table([[paragraph(value) for value in row] for row in rows], colWidths=widths,
-                      hAlign='LEFT', repeatRows=1)
-        table.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#E5F3F1')),
-                                   ('VALIGN', (0, 0), (-1, -1), 'TOP'),
-                                   ('LINEBELOW', (0, 0), (-1, -1), .35, colors.HexColor('#B7C8CB'))]))
+    body, small = style('body', spaceAfter=6), style('small', fontSize=8, leading=10.5, textColor=muted, spaceBefore=3)
+    title = style('title', fontName='Helvetica-Bold', fontSize=19, leading=23, spaceAfter=3)
+    subtitle = style('subtitle', fontSize=10.5, leading=14, textColor=muted, spaceAfter=10)
+    heading = style('heading', fontName='Helvetica-Bold', fontSize=11, leading=14, spaceBefore=14, spaceAfter=5)
+    cell, number = style('cell'), style('number', alignment=TA_RIGHT)
+    strong, strong_number = style('strong', fontName='Helvetica-Bold'), style('strong_number', fontName='Helvetica-Bold',
+                                                                              alignment=TA_RIGHT)
+    mono = style('mono', fontName='Courier', fontSize=7.5, leading=10)
+    width = A4[0] - 96
+
+    def show(value):
+        if value is None:
+            return 'n/a'
+        if isinstance(value, _Share):
+            return f'{100 * value:.1f}%'
+        if isinstance(value, bool):
+            return str(value)
+        if isinstance(value, int):
+            return f'{value:,}'
+        if isinstance(value, float):
+            return f'{value:.1f}'
+        return str(value)
+
+    def text(value, kind=body):
+        return Paragraph(escape(str(value)), kind)
+
+    def grid(columns, rows, weights, numeric_from=1, bold=()):
+        data = []
+        for index, row in enumerate((columns, *rows)):
+            heavy = index == 0 or index - 1 in bold
+            data.append([text(show(value), (strong_number if column >= numeric_from else strong) if heavy else
+                              (number if column >= numeric_from else cell)) for column, value in enumerate(row)])
+        unit = width / sum(weights)
+        table = Table(data, colWidths=[unit * weight for weight in weights], hAlign='LEFT', repeatRows=1)
+        commands = [('BACKGROUND', (0, 0), (-1, 0), fill), ('LINEBELOW', (0, 0), (-1, 0), .8, ink),
+                    ('LINEBELOW', (0, 1), (-1, -1), .3, rule), ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+                    ('TOPPADDING', (0, 0), (-1, -1), 2.5), ('BOTTOMPADDING', (0, 0), (-1, -1), 2.5)]
+        commands += [('LINEABOVE', (0, index + 1), (-1, index + 1), .8, ink) for index in bold]
+        table.setStyle(TableStyle(commands))
         return table
 
-    summary, scope = facts['summary'], facts['scope']
-    tracks_available = summary.get('track_totals_availability') != 'unavailable'
-    story.extend([paragraph('AL AIN TRAFFIC STUDY  /  RECORDED VIDEO', label),
-                  paragraph('Recording analysis', title), paragraph(source_label),
-                  paragraph(f"Selection {_elapsed(scope['start_us'])} to {_elapsed(scope['end_us'])} elapsed. "
-                            f"{'Stopped run / partially analyzed video.' if scope['partial'] else 'Completed analysis.'} "
-                            'Capture date unverified and field validation pending.'),
-                  grid([('Selected tracks', 'Motor-vehicle-labeled tracks', 'Accepted frames in run'),
-                        (f"{summary['selected_tracks']:,} of {summary['total_tracks']:,}" if tracks_available else 'Unavailable',
-                         f"{summary['motor_vehicle_tracks']:,}" if tracks_available else 'Unavailable',
-                         f"{summary['accepted_frames']:,}")], [145, 174, 153])])
-    if tracks_available:
-        story.extend([paragraph('Motor-vehicle detector labels', head),
-                      grid([('Last saved model label', 'Selected tracks'),
-                            *((name.capitalize(), f"{summary['detector_labels'].get(name, 0):,}")
-                              for name in MOTOR_LABELS)], [311, 161]),
-                      paragraph(f"Other detector tracks in the selected total: {summary['other_tracks']:,}. "
-                                'Track counts describe tracker IDs. Traffic volumes use validated line crossings.'),
-                      paragraph('Motor-vehicle track starts by elapsed minute', head),
-                      _timeline_plot(facts['intervals']),
-                      paragraph(f"Tracks beginning before and overlapping the selection: {summary['carry_in_tracks']:,}."),
-                      paragraph('Classification review', head),
-                      paragraph(f"Operator study-class assignments: {summary['operator_assigned_tracks']:,}. "
-                                f"Unresolved reviews: {summary['unresolved_reviews']:,}. "
-                                f"Unreviewed tracks: {summary['unreviewed_tracks']:,}."),
-                      grid([('Operator study class', *STUDY_CLASSES),
-                            ('Selected tracks', *(f"{summary['study_classes'][name]:,}" for name in STUDY_CLASSES))],
-                           [224, 62, 62, 62, 62]),
-                      paragraph(STUDY_CLASS_SOURCE, label)])
-    if 'observed_facts_sha256' in facts:
-        observed = summary['observed_frames']
-        story.extend([paragraph(f'{observed:,} analyzed frames in the selection. '
-                                'Track membership requires a confirmed observed detection in the selection.'),
-                      paragraph(f"Observed facts SHA-256 {facts['observed_facts_sha256']}", label)])
-        availability = ('Track totals are based on the analyzed frames in this selection.' if tracks_available else
-                        'Track totals are unavailable because this selection contains no analyzed frames.')
-        story.append(paragraph(availability, label))
-    if 'results_sha256' in provenance:
-        automatic = provenance['automatic_classification']
-        pilot_section = [paragraph('Automatic classification pilot', head),
-                         paragraph(f"Results SHA-256 {provenance['results_sha256']}", label)]
-        if automatic['state'] == 'exploratory':
-            pilot_section.append(paragraph(f"Exploratory pilot. Field validation pending. Model {automatic['model_id']}"))
-            if 'policy_id' in automatic:
-                pilot_section.append(paragraph(f"Automatic classification policy {automatic['policy_id']}", label))
-            pilot_section.extend([
-                paragraph(AUTOMATIC_CLASS_SCOPE),
-                grid([('Pilot class', *AUTOMATIC_CLASSES),
-                      ('Selected motor-vehicle tracks',
-                       *(f"{automatic['counts'][name]:,}" for name in AUTOMATIC_CLASSES))],
-                     [192, 53, 53, 53, 53, 68]),
-                paragraph(AUTOMATIC_UNKNOWN, label),
-            ])
-        else:
-            pilot_section.append(paragraph(f'Unavailable. {AUTOMATIC_UNAVAILABLE} Field validation pending.'))
-        story.append(KeepTogether(pilot_section))
+    def render(page):
+        for section in (row for row in sections if row['page'] == page):
+            parts = [text(section['heading'], heading),
+                     grid(section['columns'], section['rows'], section['weights'], section['numeric_from'], section['bold'])]
+            parts += [text(note, small) for note in section['notes']]
+            story.append(KeepTogether(parts))
+
+    summary = facts['summary']
+    available = summary.get('track_totals_availability') != 'unavailable'
+    story = [text('Traffic count (draft)', title), text(source_label, subtitle)]
+    pairs = [pair for pair in header if pair[0] != 'Recording']
+    pairs += [('', '')] * (len(pairs) % 2)
+    block = Table([[text(left[0], small), text(left[1], cell), text(right[0], small), text(right[1], cell)]
+                   for left, right in zip(pairs[::2], pairs[1::2])], colWidths=[96, 150, 96, width - 342], hAlign='LEFT')
+    block.setStyle(TableStyle([('LINEABOVE', (0, 0), (-1, 0), .8, ink), ('LINEBELOW', (0, -1), (-1, -1), .8, ink),
+                               ('LINEBELOW', (0, 0), (-1, -2), .3, rule), ('VALIGN', (0, 0), (-1, -1), 'TOP')]))
+    story.append(block)
+    if not available:
+        story.append(text('Track totals are unavailable because this selection contains no analyzed frames.', heading))
+        automatic = _automatic(provenance)
+        if automatic is not None:
+            story.append(text('Automatic classification pilot: no counts are shown for a span without analysed frames.', small))
+    render('counts')
     if measurement is None:
-        story.append(paragraph('Passage counts, turns, and speeds require a completed measurement setup.', label))
+        story.append(text('Line passages, turning movements and speeds need a counting setup for this recording.', small))
     else:
-        story.extend([PageBreak(), paragraph('Observed measurements', title),
-                      paragraph('Exploratory results for the configured view, using elapsed video time. '
-                                'Consult the coverage table for incomplete intervals.'),
-                      paragraph('Measured events', head)])
-        totals = Counter(row['kind'] for row in measurement['events'])
-        if totals:
-            story.append(grid([('Event type', 'Recorded rows'), *sorted(totals.items())], [256, 216]))
-        else:
-            story.append(paragraph('No qualifying events were recorded. See measurement coverage.'))
-        summaries = measurement['summaries']
-        metrics = []
-        for key, _ in MEASUREMENT_GROUPS:
-            for row in summaries[key][:3]:
-                direction = row['direction'].replace('_', ' ')
-                name = f"{row['line_or_route'].replace('→', 'to')} / {direction}"
-                if key == 'speeds':
-                    mean, p85 = row['mean_kmh'], row['p85_kmh']
-                    value = f"n={row['n']}, mean {mean:.1f}, P85 {p85:.1f} km/h" if mean is not None else f"n={row['n']}"
-                else:
-                    value = row['count'] if row['count'] is not None else 'Insufficient coverage'
-                metrics.append((key.capitalize(), name, value))
-        if metrics:
-            story.extend([Spacer(1, 8), grid([('Measurement', 'Line or route', 'Result'), *metrics], [87, 207, 178])])
-        coverage = Counter(row['status'] for row in measurement['coverage'])
-        if coverage:
-            story.append(paragraph('Elapsed intervals by coverage: ' +
-                                   ', '.join(f'{count} {key}' for key, count in sorted(coverage.items())) + '.'))
-        if class_rows:
-            class_table = [('Event', 'Line or route', 'Direction', *STUDY_CLASSES, 'Unclassified')]
-            for kind, name, direction, _, *counts in class_rows:
-                class_table.append((kind.capitalize(), name.replace('→', 'to'), direction.replace('_', ' '),
-                                    *('--' if count is None else f'{count:,}' for count in counts)))
-            story.extend([paragraph('Measured events by operator study class', head),
-                          paragraph('Each row counts events or valid speed samples for one configured direction. '
-                                    'Unclassified events have no operator study class. '
-                                    'A dash marks a class with no retained events and incomplete coverage.'),
-                          grid(class_table, [58, 128, 97, 30, 30, 30, 30, 69])])
-        story.append(paragraph('See the workbook and CSVs for all measurement rows, event timestamps, track IDs, and coverage.'))
+        coverage = measurement['coverage']
+        observed = sum(row['status'] in ('observed', 'partial') for row in coverage)
+        story += [PageBreak(), text('Line and turning counts', title),
+                  text(f'Exploratory results in 1-minute intervals of elapsed video time. {observed} of {len(coverage)} '
+                       '15-minute coverage periods fully observed.', subtitle)]
+        render('lines')
 
-    def footer(canvas, document):
-        canvas.setStrokeColor(colors.HexColor('#B7C8CB'))
-        canvas.line(52, 42, 542, 42)
-        canvas.setFont('Helvetica', 8)
-        canvas.setFillColor(ink)
-        canvas.drawString(52, 29, f"Recording {provenance['run_id'][:8]}  /  {facts['facts_sha256'][:12]}")
-        canvas.drawRightString(542, 29, str(document.page))
+    story += [PageBreak(), text('Data quality and provenance', title)]
+    frames = summary.get('observed_frames')
+    quality = [('Frames analysed in span', f'{frames:,}' if frames is not None else 'Not recorded for this export'),
+               ('Accepted frames in run', f"{summary['accepted_frames']:,}"),
+               ('Rejected frames', f"{summary['rejected_frames']:,}"),
+               ('Track totals', 'Based on analysed frames in the span' if available else
+                'Unavailable: no analysed frames in the span'),
+               ('Tracks present before the span', f"{summary['carry_in_tracks']:,}")]
+    if measurement is not None:
+        statuses = Counter(row['status'] for row in measurement['coverage'])
+        quality.append(('15-minute coverage periods', ', '.join(f'{count} {status}' for status, count in sorted(statuses.items()))
+                        or 'None'))
+    quality += [('Capture date', 'Unverified'), ('Field validation', 'Pending')]
+    story += [text('Data quality', heading), grid(('Item', 'Value'), quality, [1.3, 2.3], numeric_from=2),
+              text('Notes', heading), *(text(f'{index}. {note}', style(f'note{index}', fontSize=8.5, leading=11.5,
+                                                                         spaceAfter=3))
+                                        for index, note in enumerate(notes, start=1))]
+    automatic = _automatic(provenance)
+    entries = [('Run ID', provenance['run_id']), ('Recording input SHA-256', provenance.get('input_sha256')),
+               ('Detector model SHA-256', provenance.get('model_sha256')),
+               ('Configuration SHA-256', provenance.get('config_sha256')),
+               ('Run manifest SHA-256', provenance.get('run_manifest_sha256')),
+               ('Report facts SHA-256', facts['facts_sha256']),
+               ('Observed facts SHA-256', provenance.get('observed_facts_sha256')),
+               ('Results SHA-256', provenance.get('results_sha256')),
+               ('Classification receipt SHA-256', provenance.get('automatic_classification_receipt_sha256'))]
+    if automatic is not None and automatic['state'] == 'exploratory':
+        entries += [('Pilot model', automatic['model_id']), ('Pilot policy', automatic.get('policy_id'))]
+    if measurement is not None:
+        entries.append(('Measurement SHA-256', provenance['measurement_sha256']))
+    if isinstance(provenance.get('refresh_source'), dict):
+        entries.append(('Regenerated from job', provenance['refresh_source'].get('job_id')))
+    table = Table([[text(name, small), text(value, mono)] for name, value in entries if value],
+                  colWidths=[150, width - 150], hAlign='LEFT')
+    table.setStyle(TableStyle([('LINEBELOW', (0, 0), (-1, -1), .3, rule), ('VALIGN', (0, 0), (-1, -1), 'TOP')]))
+    story.append(KeepTogether([text('Provenance', heading), table,
+                               text('manifest.json lists the SHA-256 of every file in this package.', small)]))
 
-    SimpleDocTemplate(str(destination / 'report.pdf'), pagesize=A4, leftMargin=52, rightMargin=52,
-                      topMargin=47, bottomMargin=55, title='Al Ain Traffic Study - Recording analysis').build(
-                          story, onFirstPage=footer, onLaterPages=footer)
+    def decorate(canvas, document):
+        canvas.saveState()
+        canvas.setFont('Helvetica', 7.5)
+        canvas.setFillColor(muted)
+        canvas.drawString(48, A4[1] - 30, 'Al Ain Traffic Study  /  Traffic count')
+        canvas.setFillColor(amber)
+        canvas.drawRightString(A4[0] - 48, A4[1] - 30, 'DRAFT  /  NOT FIELD VALIDATED')
+        canvas.setStrokeColor(rule)
+        canvas.line(48, 40, A4[0] - 48, 40)
+        canvas.setFillColor(muted)
+        canvas.drawString(48, 28, f"Run {provenance['run_id'][:8]}  /  report facts {facts['facts_sha256'][:12]}")
+        canvas.drawRightString(A4[0] - 48, 28, f'Page {document.page}')
+        canvas.restoreState()
+
+    SimpleDocTemplate(str(destination / 'report.pdf'), pagesize=A4, leftMargin=48, rightMargin=48, topMargin=52,
+                      bottomMargin=56, title='Al Ain Traffic Study - Traffic count (draft)').build(
+                          story, onFirstPage=decorate, onLaterPages=decorate)
+
+
+def _report_sheet(book, title, heading, header, sections, empty_note=None):
+    """A human-readable sheet: header block, then each report table with totals and shares."""
+    from openpyxl.cell import WriteOnlyCell
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    sheet = book.create_sheet(title)
+    for index, value in enumerate((40, 16, 16, 15, 15, 15, 15, 15, 15, 15), start=1):
+        sheet.column_dimensions[get_column_letter(index)].width = value
+
+    def cell(value, *, bold=False, size=10, color='1B2631', fill=None, right=False, italic=False):
+        number_format = ('0.0%' if isinstance(value, _Share) else '#,##0' if type(value) is int else
+                         '0.0' if isinstance(value, float) else None)
+        if value is None:
+            value = 'n/a'
+        elif isinstance(value, str):
+            value = prototype_cell_encode(value) or None
+        result = WriteOnlyCell(sheet, value=float(value) if isinstance(value, float) else value)
+        result.font = Font(bold=bold, size=size, color=color, italic=italic)
+        if fill:
+            result.fill = PatternFill('solid', fgColor=fill)
+        if right:
+            result.alignment = Alignment(horizontal='right')
+        if number_format:
+            result.number_format = number_format
+        return result
+
+    sheet.append([cell(heading, bold=True, size=14)])
+    for label, value in header:
+        sheet.append([cell(label, color='56636F'), cell(value)])
+    if not sections and empty_note:
+        sheet.append([])
+        sheet.append([cell(empty_note, bold=True)])
+    for section in sections:
+        sheet.append([])
+        sheet.append([cell(section['heading'], bold=True, size=11)])
+        start = section['numeric_from']
+        sheet.append([cell(value, bold=True, fill='EDF1F4', right=index >= start)
+                      for index, value in enumerate(section['columns'])])
+        for index, row in enumerate(section['rows']):
+            sheet.append([cell(value, bold=index in section['bold'], right=column >= start)
+                          for column, value in enumerate(row)])
+        for note in section['notes']:
+            sheet.append([cell(note, color='56636F', italic=True)])
 
 
 def write_recording_package(destination: Path, facts: dict, *, source_label: str,
@@ -735,8 +990,20 @@ def write_recording_package(destination: Path, facts: dict, *, source_label: str
         provenance['measurement_sha256'] = _digest(measurement)
 
     class_rows = list(_measurement_class_rows(measurement)) if measurement is not None else []
-    _pdf(destination, facts, source_label, provenance, measurement, class_rows)
-    _workbook_and_csv(destination, list(_tables(facts, source_label, provenance, measurement, class_rows)), provenance)
+    minute_rows = _minute_counts(measurement) if measurement is not None else []
+    header = _header_block(facts, source_label, provenance)
+    sections = _sections(facts, provenance, measurement, class_rows, minute_rows)
+    notes = _notes(provenance, measurement)
+    _pdf(destination, facts, source_label, provenance, measurement, header, sections, notes)
+    report_sheets = [('Counts', 'Traffic count (draft)', header, [row for row in sections if row['page'] == 'counts'],
+                      'Track totals are unavailable because this selection contains no analyzed frames.')]
+    if measurement is not None:
+        report_sheets.append(('Line counts', 'Line and turning counts (exploratory)', header,
+                              [row for row in sections if row['page'] == 'lines'],
+                              'No counting lines, turns or speed sections are configured for this recording.'))
+    tables = list(_tables(facts, source_label, provenance, measurement, class_rows, minute_rows))
+    tables.append(('Notes', 'notes.csv', ('number', 'note'), list(enumerate(notes, start=1))))
+    _workbook_and_csv(destination, tables, provenance, report_sheets)
     if measurement is not None:
         _turning_diagram(destination / 'turning-diagram.svg', measurement)
     files = []

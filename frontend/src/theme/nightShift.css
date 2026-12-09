@@ -1,0 +1,266 @@
+/* Night Shift v2 — shared tokens and base styles.
+   Neutral HMI chrome (ISA-101): saturated colour only for state, always with icon + word.
+   Ice blue = selection and the one primary action per view. */
+:root {
+  --ns-ground: #0b1015;
+  --ns-surface: #121a21;
+  --ns-raised: #18222b;
+  --ns-divider: #24313c;
+  --ns-border: #637482;
+  --ns-text: #e6edf2;
+  --ns-muted: #b4c2cd;
+  --ns-primary: #8ec5ff;
+  --ns-on-primary: #08131f;
+  --ns-selected: #14273a;
+  --ns-ok: #3cc6b0;
+  --ns-warning: #f5b83d;
+  --ns-critical: #ff7a59;
+  --ns-off: #b4c2cd;
+  --ns-data: #9887ef;
+  --ns-data-2: #c9b8ff;
+  --ns-hatch: repeating-linear-gradient(45deg, #9887ef 0 3px, #5b4fa8 3px 6px);
+  --ns-critical-surface: #2a1712;
+  --ns-warning-surface: #2a2111;
+  --ns-ok-surface: #0f2522;
+
+  --ns-font: 'IBM Plex Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --ns-mono: 'IBM Plex Mono', 'Cascadia Mono', Consolas, ui-monospace, monospace;
+
+  --ns-radius-control: 8px;
+  --ns-radius-panel: 12px;
+
+  --ns-motion-100: 100ms;
+  --ns-motion-150: 150ms;
+  --ns-motion-200: 200ms;
+  --ns-motion-300: 300ms;
+  --ns-ease-out: cubic-bezier(.16, 1, .3, 1);
+  --ns-ease-in: cubic-bezier(.7, 0, .84, 0);
+
+  color-scheme: dark;
+  font-family: var(--ns-font);
+  color: var(--ns-text);
+  background: var(--ns-ground);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+body { background: var(--ns-ground); color: var(--ns-text); font-family: var(--ns-font); font-size: 14px; line-height: 1.5; }
+::selection { background: var(--ns-selected); color: var(--ns-text); }
+a { color: var(--ns-primary); text-underline-offset: .18em; }
+
+/* Focus: one ring everywhere. */
+:is(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--ns-text);
+  outline-offset: 2px;
+}
+
+/* Buttons: neutral raised by default. Hover = overlay opacity, press = 2px drop.
+   Button layout rules, used on every page:
+   - Emphasis: one .ns-btn--primary per panel, for the action the panel exists for. Supporting actions stay
+     secondary (the default). Skip and other low-stakes moves are .ns-btn--quiet. Actions that stop, end or
+     discard work are .ns-btn--danger-quiet, never primary.
+   - Size: 44px for actions. .ns-btn--sm (36px) only for utilities inside dense lists, cards and tables.
+     Icon-only buttons are square (.ns-btn--icon) and always carry aria-label + data-tip.
+   - Icons: 16px, leading. Refresh = refresh, create/add = plus, upload = upload, open another view = trailing arrow,
+     play in recording = play, stop = stop. Icons never replace the label on a labelled action.
+   - Rows (.ns-actions): primary first, then secondary, danger last behind .ns-actions__danger spacing.
+     A refresh sits right after the control it refreshes, never at the start of a row.
+   - View switches are segmented controls (.ns-segmented); actions never sit inside one. */
+button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 1px solid var(--ns-border);
+  border-radius: var(--ns-radius-control);
+  background: var(--ns-raised);
+  color: var(--ns-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  isolation: isolate;
+  transition: transform var(--ns-motion-100) var(--ns-ease-out);
+}
+button::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: currentColor;
+  opacity: 0;
+  pointer-events: none;
+  z-index: -1;
+  transition: opacity var(--ns-motion-150) var(--ns-ease-out);
+}
+button:hover:not(:disabled):not([aria-disabled="true"])::after { opacity: .07; }
+button:active:not(:disabled):not([aria-disabled="true"]) { transform: translateY(2px); }
+button:disabled, button[aria-disabled="true"] { cursor: not-allowed; opacity: .5; }
+button svg { flex-shrink: 0; }
+
+.ns-btn--primary, button.ns-btn--primary {
+  border-color: var(--ns-primary);
+  background: var(--ns-primary);
+  color: var(--ns-on-primary);
+}
+.ns-btn--quiet, button.ns-btn--quiet { border-color: transparent; background: transparent; }
+.ns-btn--danger-quiet, button.ns-btn--danger-quiet { border-color: var(--ns-critical); background: transparent; color: var(--ns-critical); }
+button.ns-btn--sm { min-height: 36px; padding: 4px 12px; font-size: 12px; }
+button.ns-btn--icon { width: 44px; padding: 0; flex: 0 0 auto; }
+button.ns-btn--icon.ns-btn--sm { width: 36px; }
+
+/* Action rows */
+.ns-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ns-actions--end { justify-content: flex-end; }
+.ns-actions__danger { margin-left: 16px; }
+.ns-actions--end .ns-actions__push, .ns-actions__push { margin-left: auto; }
+/* A control (select/input) with its own utility buttons beside it, bottom-aligned with the field. */
+.ns-field-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; }
+.ns-field-row > label { display: grid; gap: 4px; flex: 1 1 240px; min-width: 0; }
+.ns-field-row > label > span:first-child { color: var(--ns-muted); font-size: 12px; font-weight: 600; }
+
+/* Segmented control for view switches */
+.ns-segmented { display: inline-flex; gap: 4px; padding: 4px; border: 1px solid var(--ns-divider); border-radius: calc(var(--ns-radius-control) + 4px); background: var(--ns-ground); }
+.ns-segmented > button { min-height: 36px; padding: 4px 12px; border-color: transparent; background: transparent; color: var(--ns-muted); font-size: 14px; }
+.ns-segmented > button[aria-pressed="true"] { border-color: var(--ns-primary); background: var(--ns-selected); color: var(--ns-text); }
+
+@media (max-width: 600px) {
+  /* Phones: a row's buttons share the width; danger drops to its own line. */
+  .ns-actions > button:not(.ns-btn--icon) { flex: 1 1 auto; }
+  .ns-actions__danger { margin-left: 0; flex-basis: 100% !important; }
+  .ns-actions__push { margin-left: 0; }
+}
+
+/* Form controls */
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+select, textarea {
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--ns-border);
+  border-radius: var(--ns-radius-control);
+  background: var(--ns-ground);
+  color: var(--ns-text);
+  font: inherit;
+}
+input[type="file"] { color: var(--ns-muted); font: inherit; }
+input[type="file"]::file-selector-button {
+  min-height: 40px; margin-right: 12px; padding: 8px 12px;
+  border: 1px solid var(--ns-border); border-radius: var(--ns-radius-control);
+  background: var(--ns-raised); color: var(--ns-text); font: inherit; font-weight: 600; cursor: pointer;
+}
+input[type="checkbox"], input[type="radio"], input[type="range"], progress { accent-color: var(--ns-primary); }
+:is(input, select, textarea):disabled { opacity: .6; cursor: not-allowed; }
+:is(input, select, textarea)[aria-invalid="true"] { border-color: var(--ns-critical); }
+::placeholder { color: var(--ns-muted); opacity: .8; }
+
+details > summary { cursor: pointer; }
+table { font-variant-numeric: tabular-nums; }
+th { color: var(--ns-muted); font-weight: 600; }
+code, kbd, samp { font-family: var(--ns-mono); }
+
+/* Utilities */
+.ns-sr { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.ns-skip {
+  position: absolute; left: 8px; top: 8px; z-index: 100;
+  padding: 12px 16px; border-radius: var(--ns-radius-control);
+  background: var(--ns-primary); color: var(--ns-on-primary); font-weight: 600; text-decoration: none;
+  transform: translateY(-200%);
+}
+.ns-skip:focus { transform: none; }
+.ns-mono { font-family: var(--ns-mono); font-variant-numeric: tabular-nums; }
+.ns-muted { color: var(--ns-muted); }
+.ns-eyebrow { color: var(--ns-muted); font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+.ns-panel { border: 1px solid var(--ns-divider); border-radius: var(--ns-radius-panel); background: var(--ns-surface); }
+.ns-raised { border: 1px solid var(--ns-divider); border-radius: var(--ns-radius-control); background: var(--ns-raised); }
+.ns-kbd {
+  display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 4px;
+  border: 1px solid var(--ns-border); border-radius: 4px; background: var(--ns-ground);
+  color: var(--ns-muted); font: 600 12px/1 var(--ns-mono);
+}
+.ns-chip {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px 12px;
+  border: 1px solid var(--ns-border); border-radius: 999px; background: transparent; color: var(--ns-text);
+  font-size: 12px; font-weight: 600; white-space: nowrap;
+}
+button.ns-chip { min-height: 32px; padding: 4px 12px; }
+.ns-chip[aria-pressed="true"] { border-color: var(--ns-primary); background: var(--ns-selected); color: var(--ns-text); }
+.ns-chip .ns-chip__count { color: var(--ns-muted); font-family: var(--ns-mono); }
+
+.ns-status { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.ns-status svg { width: 16px; height: 16px; }
+.ns-status--ok { color: var(--ns-ok); }
+.ns-status--warning { color: var(--ns-warning); }
+.ns-status--critical { color: var(--ns-critical); }
+.ns-status--off { color: var(--ns-off); }
+
+.ns-bar { position: relative; height: 8px; overflow: hidden; border-radius: 999px; background: var(--ns-divider); }
+.ns-bar > span {
+  position: absolute; inset: 0; border-radius: inherit; background: var(--ns-primary);
+  transform-origin: left center; transform: scaleX(var(--ns-fill, 0));
+  transition: transform var(--ns-motion-300) var(--ns-ease-out);
+}
+.ns-seg { display: flex; height: 8px; overflow: hidden; border-radius: 999px; background: var(--ns-divider); }
+.ns-seg > span { flex: 0 0 auto; width: calc(var(--ns-fill, 0) * 100%); height: 100%; }
+.ns-hatch { background: var(--ns-hatch); }
+.ns-skeleton { border-radius: var(--ns-radius-control); background: var(--ns-raised); }
+.ns-dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; margin: 0; }
+.ns-dl dt { color: var(--ns-muted); }
+.ns-dl dd { margin: 0; overflow-wrap: anywhere; }
+
+/* Tooltip: CSS only, appears on hover and keyboard focus. */
+[data-tip] { position: relative; }
+[data-tip]::before {
+  content: attr(data-tip);
+  position: absolute; left: 50%; bottom: calc(100% + 8px); z-index: 50;
+  padding: 4px 8px; border: 1px solid var(--ns-border); border-radius: 4px;
+  background: var(--ns-ground); color: var(--ns-text);
+  font: 500 12px/1.4 var(--ns-font); white-space: nowrap; pointer-events: none;
+  opacity: 0; transform: translate(-50%, 4px);
+  transition: opacity var(--ns-motion-150) var(--ns-ease-out), transform var(--ns-motion-150) var(--ns-ease-out);
+}
+[data-tip]:hover::before, [data-tip]:focus-visible::before { opacity: 1; transform: translate(-50%, 0); }
+
+.ns-enter { animation: ns-enter var(--ns-motion-200) var(--ns-ease-out) both; }
+@keyframes ns-enter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.ns-fade { animation: ns-fade var(--ns-motion-150) var(--ns-ease-out) both; }
+@keyframes ns-fade { from { opacity: 0; } to { opacity: 1; } }
+
+/* Popover (HealthChip and others) */
+.ns-popover {
+  position: absolute; right: 0; top: calc(100% + 8px); z-index: 40; width: min(360px, calc(100vw - 32px));
+  padding: 16px; border: 1px solid var(--ns-border); border-radius: var(--ns-radius-panel);
+  background: var(--ns-surface); box-shadow: 0 12px 32px #000a;
+  animation: ns-enter var(--ns-motion-200) var(--ns-ease-out) both;
+}
+
+/* HealthChip */
+.ns-health { position: relative; display: inline-block; }
+button.ns-health__chip {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 12px;
+  border-color: var(--ns-border); border-radius: 999px; background: var(--ns-surface); font-size: 12px;
+}
+.ns-health__label { color: var(--ns-text); }
+.ns-health__services { color: var(--ns-muted); font-weight: 500; }
+.ns-health__list { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.ns-health__list li { display: grid; gap: 4px; font-size: 12px; }
+.ns-health__checked { margin: 12px 0 0; padding-top: 12px; border-top: 1px solid var(--ns-divider); font-size: 12px; }
+
+/* CopyButton / ShortHash */
+.ns-copy, .ns-hash { display: inline-flex; align-items: center; gap: 4px; }
+button.ns-copy__button { display: inline-grid; place-items: center; min-height: 32px; width: 32px; padding: 0; color: var(--ns-muted); }
+.ns-copy__status { color: var(--ns-ok); font-size: 12px; }
+
+@media (prefers-reduced-motion: reduce) {
+  button, button::after, .ns-bar > span, [data-tip]::before { transition: opacity var(--ns-motion-100) ease; }
+  button:active:not(:disabled) { transform: none; }
+  [data-tip]::before, [data-tip]:hover::before, [data-tip]:focus-visible::before { transform: translate(-50%, 0); }
+  .ns-enter, .ns-popover { animation: ns-fade var(--ns-motion-100) ease both; }
+  .ns-bar > span { transition: none; }
+}
+@media (forced-colors: active) {
+  .ns-bar > span, .ns-seg > span { background: Highlight; }
+  .ns-hatch { background: GrayText; }
+}

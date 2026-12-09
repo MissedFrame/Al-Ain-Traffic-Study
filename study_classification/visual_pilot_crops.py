@@ -126,11 +126,14 @@ def _sealed_run(run_directory):
     run, manifest, retention = (files[key] for key in ('status', 'manifest', 'retention-manifest'))
     ready = files['worker-ready']
     execution_key = 'recording_execution_profile'
+    policy = run.get('recording_pilot_policy')
+    _require(policy == manifest.get('recording_pilot_policy') and policy in (None, 'adaptive', 'uvh26', 'uvh26_query_aware'),
+             'Recording classifier policy differs from the saved run')
     if execution_key in run or execution_key in manifest:
         from .recording_observed_confidence import _matches_sealed_runtime
 
         runtime_matches = (run.get(execution_key) is not None and run.get(execution_key) == manifest.get(execution_key)
-                           and run.get('recording_pilot_policy') == manifest.get('recording_pilot_policy') == 'adaptive'
+                           and policy in ('adaptive', 'uvh26', 'uvh26_query_aware')
                            and _matches_sealed_runtime(run, ready))
     else:
         runtime_matches = ready.get('device') == ready.get('requested_device') == 'cpu'

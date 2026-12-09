@@ -44,17 +44,30 @@ class Runtime:
         return ['CUDAExecutionProvider', 'CPUExecutionProvider'] if self.available else ['CPUExecutionProvider']
 
     def InferenceSession(self, _weights, *, sess_options, providers):
+        self.last_provider_options = providers
         cuda = isinstance(providers[0], tuple)
         return Session(['CUDAExecutionProvider', 'CPUExecutionProvider'] if cuda and not self.failed_session else ['CPUExecutionProvider'])
 
 
 class ProviderTests(unittest.TestCase):
     def test_selected_cuda_session_reports_cuda_and_disables_silent_fallback(self):
-        session, info = create_session(Path('test.onnx'), 4, 'cuda', ort_module=Runtime())
+        runtime = Runtime()
+        session, info = create_session(Path('test.onnx'), 4, 'cuda', ort_module=runtime)
         self.assertEqual(info['execution_provider'], 'CUDAExecutionProvider')
         self.assertEqual(info['device'], 'cuda:0')
         self.assertIsNone(info['fallback_reason'])
         self.assertTrue(session.python_fallback_disabled)
+        self.assertEqual(info['use_tf32'], 0)
+        self.assertEqual(runtime.last_provider_options[0][1]['use_tf32'], 0)
+
+    def test_opt_in_tf32_is_passed_to_cuda_and_reported(self):
+        runtime = Runtime()
+        _session, info = create_session(Path('test.onnx'), 4, 'cuda', ort_module=runtime, use_tf32=1)
+        self.assertEqual(info['use_tf32'], 1)
+        self.assertEqual(runtime.last_provider_options[0][1]['use_tf32'], 1)
+        for device, option in (('cpu', 1), ('cuda', 2), ('cuda', True)):
+            with self.assertRaisesRegex(ValueError, 'TF32 requires CUDA'):
+                create_session(Path('test.onnx'), 4, device, ort_module=runtime, use_tf32=option)
 
     def test_available_provider_is_insufficient_when_session_falls_back(self):
         with self.assertRaisesRegex(RuntimeError, 'fallback is disabled'):
@@ -116,7 +129,7 @@ class PredictorInputTests(unittest.TestCase):
         with patch('onnx_runtime.create_session', return_value=(session, info)) as create:
             actual = configure_onnx(self.detector, Path('local-1280.onnx'), 4, 'cuda', input_size=1280)
         self.assertEqual(actual, info)
-        create.assert_called_once_with(Path('local-1280.onnx'), 4, 'cuda', allow_cpu_fallback=False)
+        create.assert_called_once_with(Path('local-1280.onnx'), 4, 'cuda', allow_cpu_fallback=False, use_tf32=0)
         self.assertEqual(self.overrides['imgsz'], 1280)
         self.assertEqual(self.detector._model.predictor.args.imgsz, 1280)
         self.torch.zeros.assert_called_once_with(shape, dtype=self.torch.float32)

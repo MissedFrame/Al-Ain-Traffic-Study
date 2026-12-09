@@ -51,15 +51,15 @@ The [CPU training tools](docs/CPU_TRAINING_TOOLS.md) now provide a separate
 locked CPU environment, frozen-dataset gates, whole-vehicle crop loading,
 scratch MobileNetV3-Small/YOLOv8n-cls experiments, group-level validation and
 FP32 ONNX/OpenVINO export checks. [P3 implementation evidence](docs/CPU_TRAINING_IMPLEMENTATION_2026_11_08.md)
-distinguishes synthetic software tests from real classifier quality. No study
-classifier has been accepted or activated; approved reviewed footage is still
-required. Training outputs remain private and exploratory.
+distinguishes synthetic software tests from real classifier quality. Training
+an Al Ain-specific release candidate requires reviewed study footage. Training
+outputs remain private and exploratory.
 
 ## Run locally
 
-Use **Tasks: Run Task → Start Al Ain Dashboard** in VS Code and open [the full dashboard](http://127.0.0.1:8000/). It starts the local API, PostgreSQL, and the MediaMTX relay. On an installation with a pinned local Studio profile, it also starts Studio for recording and report access. Old `/prototype` bookmarks on port 8000 open the full dashboard. [Studio setup](docs/SYSTEM_OVERVIEW.md)
+Use **Tasks: Run Task → Start Al Ain Dashboard** in VS Code and open [the full dashboard](http://127.0.0.1:8000/). It starts the local API, PostgreSQL, and the MediaMTX relay. On a fresh Windows checkout, run **Set Up Local Review Studio** once to enable Recordings, Review, Results, and Reports alongside Live operations. The launcher also supports an existing pinned Studio profile. Old `/prototype` bookmarks on port 8000 open the full dashboard. [Studio setup](docs/SOURCE_CHECKOUT.md#start-a-fresh-review-studio-on-windows)
 
-In **Recordings**, choose a local **MP4** (H.264 or AV1, up to 5 GB), click **Add recording**, then click **Process recording**. **Review** becomes available after tracking and drainage. Once exploratory classification settles, **Results → Export these results** passes the saved whole-recording snapshot to Reports for PDF, Excel, and CSV. **Reports → Recording analysis report** also supports an explicit elapsed trim for observed tracking results.
+In **Recordings**, choose a local **MP4** (H.264 or AV1, up to 5 GB), click **Add recording**, then click **Process recording**. **Review** becomes available after tracking and drainage. Local Studio classifies new recordings with UVH-26 RT-DETRv2-S. **Results → Export these results** passes the saved whole-recording snapshot to Reports for PDF, Excel, and CSV. **Reports → Recording analysis report** also supports an explicit elapsed trim for observed tracking results.
 
 Use **Set up video measurements** in the same report to draw directional counting lines and mapped turning gates on the recording. A speed section also needs a measured lane distance and its reference. The CPU worker verifies and replays the retained trajectory evidence, then saves a separate exploratory report package. Field-study exports remain available under **Existing study reports**. Start the private Studio using the versioned `StartStudioImports.cmd` launcher for the current installation.
 

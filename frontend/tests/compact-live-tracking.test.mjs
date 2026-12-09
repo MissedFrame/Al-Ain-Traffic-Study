@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { createHash } from 'node:crypto'
 import vm from 'node:vm'
+import { uiModules } from './uiModules.mjs'
 
 const ts = createRequire(import.meta.url)('typescript')
 const RUN = '11111111-1111-4111-8111-111111111111'
@@ -50,7 +51,11 @@ function code(name) {
   assert.equal(result.diagnostics?.filter((d) => d.category === ts.DiagnosticCategory.Error).length, 0)
   return { source, javascript: result.outputText }
 }
-function evaluate(context, name, dependencies = {}) {
+function evaluate(context, name, imports = {}) {
+  // Shared src/ui modules render their actual markup with the harness JSX runtime.
+  // A component's own stylesheet is inert here.
+  const dependencies = name.endsWith('.tsx')
+    ? { ...uiModules(imports['react/jsx-runtime'] ?? {}), [`./${name.replace(/\.tsx$/, '.css')}`]: {}, ...imports } : imports
   const compiled = code(name), module = { exports: {} }
   const wrapper = vm.runInContext(`(function(module,exports,require){${compiled.javascript}\n})`, context, { filename: compiled.source.pathname })
   wrapper(module, module.exports, (dependency) => {
@@ -839,6 +844,7 @@ function editorHarness(initialValue) {
   const host = { getBoundingClientRect: () => ({ left: 10, top: 20, width: 320, height: 180 }), focus() {}, setPointerCapture() {} }
   const hooks = {
     useRef(initial) { const n = cursor++; slots[n] ??= { current: initial }; return slots[n] },
+    useId() { const n = cursor++; slots[n] ??= { id: `inert-editor-${n}` }; return slots[n].id },
     useState(initial) { const n = cursor++; slots[n] ??= { value: typeof initial === 'function' ? initial() : initial };
       return [slots[n].value, next => { slots[n].value = typeof next === 'function' ? next(slots[n].value) : next; dirty = true }] },
     useEffect(fn, dependencies) { const n = cursor++; slots[n] ??= { dependencies: undefined };

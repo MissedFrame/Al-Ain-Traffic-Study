@@ -1,0 +1,104 @@
+/* Night Shift v2 · counting-line and approach-gate editor.
+   Scoped as `section.review-studio__geometry …` so it outranks the shared ReviewStudio.css rules
+   regardless of stylesheet order. Line A = ice blue dashed, gates = violet. */
+section.review-studio__geometry {
+  --geo-line: var(--ns-primary);
+  --geo-gate: var(--ns-data-2);
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  margin-top: 24px;
+  padding: 24px;
+  border: 1px solid var(--ns-divider);
+  border-radius: var(--ns-radius-panel);
+  background: var(--ns-surface);
+  color: var(--ns-text);
+}
+section.review-studio__geometry > * { margin: 0; }
+section.review-studio__geometry .review-studio__geometry-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin: 0; }
+section.review-studio__geometry h3 { margin: 4px 0 0; font-size: 20px; font-weight: 600; color: var(--ns-text); }
+section.review-studio__geometry h4 { margin: 8px 0 0; font-size: 16px; font-weight: 600; color: var(--ns-text); }
+section.review-studio__geometry .review-studio__subtle { color: var(--ns-muted); font-size: 12px; line-height: 1.5; }
+
+/* Tool selector */
+section.review-studio__geometry .review-studio__geometry-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+section.review-studio__geometry .review-studio__geometry-tool { min-height: 44px; padding: 8px 16px; font-size: 14px; }
+section.review-studio__geometry .review-studio__geometry-tool--line svg { color: var(--geo-line); }
+section.review-studio__geometry .review-studio__geometry-tool--gate svg { color: var(--geo-gate); }
+
+/* Stage */
+section.review-studio__geometry .review-studio__geometry-stage {
+  width: 100%; max-width: none; margin: 0; border: 1px solid var(--ns-divider);
+  border-radius: var(--ns-radius-panel); background: var(--ns-ground); cursor: crosshair;
+}
+section.review-studio__geometry .review-studio__geometry-stage[data-locked="true"] { cursor: not-allowed; }
+section.review-studio__geometry .review-studio__geometry-placeholder { color: var(--ns-muted); font-size: 14px; }
+section.review-studio__geometry .review-studio__geometry-svg line { stroke-width: 2; }
+section.review-studio__geometry .review-studio__geometry-line { color: var(--geo-line); stroke: currentColor; }
+section.review-studio__geometry .review-studio__geometry-line line { stroke-dasharray: 8 6; }
+section.review-studio__geometry .review-studio__geometry-gate { color: var(--geo-gate); stroke: currentColor; }
+section.review-studio__geometry .review-studio__geometry-marker--line { color: var(--geo-line); }
+section.review-studio__geometry .review-studio__geometry-marker--gate { color: var(--geo-gate); }
+section.review-studio__geometry .review-studio__geometry-handle { fill: currentColor; stroke: var(--ns-ground); stroke-width: 2; }
+section.review-studio__geometry .review-studio__geometry-handle-target { fill: transparent; stroke: none; cursor: grab; }
+section.review-studio__geometry .review-studio__geometry-handle-target:active { cursor: grabbing; }
+section.review-studio__geometry .review-studio__geometry-label-box { fill: var(--ns-ground); stroke: var(--ns-border); stroke-width: 1; pointer-events: none; }
+section.review-studio__geometry .review-studio__geometry-svg text {
+  fill: var(--ns-text); stroke: none; paint-order: normal;
+  font: 600 12px var(--ns-mono); pointer-events: none;
+}
+
+/* Legend under the stage */
+section.review-studio__geometry .review-studio__geometry-legend { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; padding: 0; list-style: none; font-size: 12px; }
+section.review-studio__geometry .review-studio__geometry-legend li { display: inline-flex; align-items: center; gap: 8px; }
+section.review-studio__geometry .review-studio__geometry-swatch { display: inline-block; width: 24px; height: 0; border-top: 2px dashed var(--geo-line); }
+section.review-studio__geometry .review-studio__geometry-swatch--gate { border-top-style: solid; border-top-color: var(--geo-gate); }
+section.review-studio__geometry .review-studio__geometry-feedback { padding: 8px 12px; border-left: 2px solid var(--ns-border); background: var(--ns-raised); border-radius: 0 var(--ns-radius-control) var(--ns-radius-control) 0; }
+
+/* Inspector form */
+section.review-studio__geometry .review-studio__geometry-form { display: grid; gap: 12px; margin: 0; padding: 0; border: 0; }
+section.review-studio__geometry .review-studio__geometry-subhead { display: flex; align-items: center; gap: 8px; padding-top: 16px; border-top: 1px solid var(--ns-divider); }
+section.review-studio__geometry .review-studio__geometry-subhead::before { content: ''; width: 16px; height: 0; border-top: 2px solid var(--ns-border); }
+section.review-studio__geometry .review-studio__geometry-subhead--line::before { border-top: 2px dashed var(--geo-line); }
+section.review-studio__geometry .review-studio__geometry-subhead--gate::before { border-top-color: var(--geo-gate); }
+section.review-studio__geometry .review-studio__geometry-coordinates,
+section.review-studio__geometry .review-studio__geometry-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px 16px; }
+section.review-studio__geometry .review-studio__geometry-point { display: flex; gap: 12px; padding: 12px; border: 1px solid var(--ns-divider); border-radius: var(--ns-radius-control); background: var(--ns-raised); }
+section.review-studio__geometry .review-studio__geometry-point legend { padding: 0 4px; color: var(--ns-muted); font-size: 12px; font-weight: 600; }
+section.review-studio__geometry .review-studio__geometry-point label { display: grid; flex: 1; gap: 4px; min-width: 0; color: var(--ns-muted); font-size: 12px; font-weight: 600; }
+section.review-studio__geometry .review-studio__geometry-point input { width: 100%; font-family: var(--ns-mono); font-variant-numeric: tabular-nums; }
+section.review-studio__geometry .review-studio__field { display: grid; gap: 4px; margin: 0; color: var(--ns-muted); font-size: 12px; font-weight: 600; }
+section.review-studio__geometry .review-studio__field :is(input, select) { width: 100%; color: var(--ns-text); font-size: 14px; font-weight: 400; }
+section.review-studio__geometry .review-studio__geometry-gate-fields {
+  display: grid; gap: 12px; margin: 0; padding: 16px; border: 1px solid var(--ns-divider);
+  border-left: 2px solid var(--geo-gate); border-radius: var(--ns-radius-control); background: var(--ns-raised);
+}
+section.review-studio__geometry .review-studio__geometry-gate-fields > button { justify-self: start; margin: 0; }
+section.review-studio__geometry .review-studio__geometry-labels { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; padding: 12px; border: 1px solid var(--ns-divider); border-radius: var(--ns-radius-control); }
+section.review-studio__geometry .review-studio__geometry-labels legend { padding: 0 4px; color: var(--ns-muted); font-size: 12px; font-weight: 600; }
+section.review-studio__geometry .review-studio__geometry-labels label { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-family: var(--ns-mono); font-size: 12px; }
+section.review-studio__geometry .review-studio__geometry-policy { margin: 8px 0 0; padding: 12px 16px; border: 1px solid var(--ns-divider); border-radius: var(--ns-radius-control); }
+section.review-studio__geometry .review-studio__geometry-policy > summary { min-height: 24px; color: var(--ns-text); font-weight: 600; }
+section.review-studio__geometry .review-studio__geometry-policy[open] > summary { margin-bottom: 12px; }
+section.review-studio__geometry .review-studio__geometry-policy fieldset { display: grid; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--ns-divider); border-radius: var(--ns-radius-control); }
+section.review-studio__geometry .review-studio__geometry-policy fieldset label { display: grid; gap: 4px; color: var(--ns-muted); font-size: 12px; font-weight: 600; text-transform: capitalize; }
+section.review-studio__geometry .review-studio__table-wrap { border: 1px solid var(--ns-divider); border-radius: var(--ns-radius-control); }
+section.review-studio__geometry .review-studio__table { width: 100%; border-collapse: collapse; font-size: 14px; }
+section.review-studio__geometry .review-studio__table :is(th, td) { padding: 8px 12px; border-bottom: 1px solid var(--ns-divider); color: var(--ns-text); text-align: left; vertical-align: middle; }
+section.review-studio__geometry .review-studio__table th { background: var(--ns-raised); color: var(--ns-muted); font-size: 12px; }
+section.review-studio__geometry .review-studio__table td:last-child { text-align: right; }
+section.review-studio__geometry .review-studio__empty { margin: 0; padding: 12px; color: var(--ns-muted); font-size: 12px; }
+section.review-studio__geometry .review-studio__feedback { padding: 12px 16px; border: 1px solid var(--ns-divider); border-radius: var(--ns-radius-control); background: var(--ns-raised); color: var(--ns-text); font-size: 14px; }
+section.review-studio__geometry .review-studio__feedback--warning { border-color: var(--ns-warning); border-left-width: 4px; background: var(--ns-warning-surface); }
+section.review-studio__geometry ul.review-studio__feedback { display: grid; gap: 4px; padding-left: 32px; }
+section.review-studio__geometry .review-studio__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin: 0; padding-top: 16px; border-top: 1px solid var(--ns-divider); }
+
+@media (max-width: 640px) {
+  section.review-studio__geometry { padding: 16px; }
+  section.review-studio__geometry .review-studio__actions { justify-content: stretch; }
+  section.review-studio__geometry .review-studio__actions > button { flex: 1 1 100%; }
+}
+@media (forced-colors: active) {
+  section.review-studio__geometry .review-studio__geometry-line,
+  section.review-studio__geometry .review-studio__geometry-gate { color: Highlight; }
+}

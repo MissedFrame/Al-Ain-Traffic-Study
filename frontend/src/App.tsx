@@ -1,13 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { CSSProperties } from 'react'
 import { executionProviderLabel, getSystemStatus, sendCameraAction } from './api'
-import type { CameraAction, CameraSnapshot, HealthStatus, SystemStatus } from './api'
+import type { AnalysisSnapshot, CameraAction, CameraSnapshot, HealthStatus, RegistryPersistenceStatus, SystemStatus } from './api'
 import { AnalysisPanel } from './AnalysisPanel'
 import { LiveCameraPlayer } from './LiveCameraPlayer'
 import { RegistryPanel } from './RegistryPanel'
+import type { RegistrySummary } from './RegistryPanel'
 import { PassagePanel } from './PassagePanel'
 import { TurningPanel } from './TurningPanel'
 import { StudyPanel } from './StudyPanel'
 import type { PlaybackState } from './LiveCameraPlayer'
+import { HealthChip } from './ui/HealthChip'
+import { StatusChip, statusFromText } from './ui/StatusChip'
+import { CopyButton } from './ui/CopyButton'
+import { Icon, StatusIcon } from './ui/icons'
+import type { IconName, StatusState } from './ui/icons'
 import './App.css'
 
 const pollIntervalMs = 2_000
@@ -39,6 +46,45 @@ function healthLabel(value: HealthStatus | undefined, unavailable: boolean) {
   return value?.status ?? 'Unknown'
 }
 
+const sentence = (value: string) => value.charAt(0).toUpperCase() + value.slice(1)
+
+function cameraState(camera: CameraSnapshot | null, unavailable: boolean): [StatusState, string] {
+  if (unavailable || !camera) return ['off', 'Unknown']
+  switch (camera.state) {
+    case 'streaming': return ['ok', 'Streaming']
+    case 'starting': return ['warning', 'Starting']
+    case 'recovering': return ['warning', 'Recovering']
+    case 'error': return ['critical', 'Error']
+    default: return ['off', 'Stopped']
+  }
+}
+
+function analysisState(analysis: AnalysisSnapshot | null, unavailable: boolean): [StatusState, string] {
+  if (unavailable || !analysis) return ['off', 'Unknown']
+  switch (analysis.state) {
+    case 'running': return ['ok', 'Running']
+    case 'starting': return ['warning', 'Starting']
+    case 'waiting': return ['warning', 'Waiting']
+    case 'recovering': return ['warning', 'Recovering']
+    case 'error': return ['critical', 'Error']
+    default: return ['off', 'Stopped']
+  }
+}
+
+function persistenceState(persistence: RegistryPersistenceStatus | null | undefined, unavailable: boolean): [StatusState, string] {
+  if (unavailable || !persistence) return ['off', 'Unknown']
+  if (persistence.status === 'error') return ['critical', 'Error']
+  if ((persistence.dropped_count ?? 0) > 0) return ['warning', 'Records dropped']
+  if (persistence.status === 'pending') return ['warning', 'Writes pending']
+  if (persistence.status === 'ok') return ['ok', 'Healthy']
+  return ['off', sentence(persistence.status)]
+}
+
+function formatKilobytes(value: number | undefined) {
+  if (value === undefined || !Number.isFinite(value)) return null
+  return value < 1024 ? `${value} B` : `${Math.round(value / 1024).toLocaleString()} KB`
+}
+
 export function DashboardOperations({ visible, section, onSectionChange }: DashboardOperationsProps) {
   const [system, setSystem] = useState<SystemStatus | null>(null)
   const [apiUnavailable, setApiUnavailable] = useState(false)
@@ -49,6 +95,7 @@ export function DashboardOperations({ visible, section, onSectionChange }: Dashb
   const [playbackState, setPlaybackState] = useState<PlaybackState>('stopped')
   const [browserPlaybackFps, setBrowserPlaybackFps] = useState<number | null>(null)
   const [registryCanStart, setRegistryCanStart] = useState(false)
+  const [registrySummary, setRegistrySummary] = useState<RegistrySummary | null>(null)
   const [passageConfigBusy, setPassageConfigBusy] = useState(false)
   const [turningConfigBusy, setTurningConfigBusy] = useState(false)
   const refreshRef = useRef<(() => Promise<void>) | null>(null)
@@ -182,22 +229,118 @@ export function DashboardOperations({ visible, section, onSectionChange }: Dashb
         apiAvailable={system !== null && !apiUnavailable}
         pipelineStopped={pipelineStopped}
         onStartEligibilityChange={setRegistryCanStart}
+        onSummaryChange={setRegistrySummary}
       />
 
-  const health = <section className="panel system-panel" aria-labelledby="system-heading">
+  // Setup checklist and pipeline: every value below is read from the polled system and registry status.
+  const statusUnknown = system === null || apiUnavailable
+  const siteCount = registrySummary?.sitesLoaded ? registrySummary.siteCount : null
+  const activeRegistryCamera = registrySummary?.status?.active_camera ?? null
+  const cameraReady = registrySummary?.activeUsable === true
+  const pipelineRunning = camera?.state === 'streaming' && analysis?.state === 'running'
+  const deviceDetail = camera ? [camera.name, camera.width && camera.height ? `${camera.width}×${camera.height}` : null, camera.fps ? `${camera.fps} fps` : null].filter(Boolean).join(' · ') : null
+  const [cameraNodeState, cameraNodeLabel] = cameraState(camera, apiUnavailable)
+  const [analysisNodeState, analysisNodeLabel] = analysisState(analysis, apiUnavailable)
+  const persistence = registrySummary?.status?.persistence ?? system?.persistence ?? null
+  const [saveNodeState, saveNodeLabel] = persistenceState(persistence, apiUnavailable)
+  const openRegistry = () => onSectionChange('registry')
+  const steps: { key: string; title: string; done: boolean | null; detail: string }[] = [
+    {
+      key: 'site', title: 'Add a site',
+      done: siteCount === null ? null : siteCount > 0,
+      detail: siteCount === null ? 'Checking registered sites…' : siteCount === 0 ? 'No sites registered yet.' : `${siteCount.toLocaleString()} ${siteCount === 1 ? 'site' : 'sites'} registered.`,
+    },
+    {
+      key: 'camera', title: 'Register and activate the camera',
+      done: registrySummary === null ? null : cameraReady,
+      detail: activeRegistryCamera
+        ? `${activeRegistryCamera.name} · ${activeRegistryCamera.site_name}${cameraReady ? ' · active' : ' · not eligible yet'}`
+        : `${deviceDetail ? `Configured device: ${deviceDetail}. ` : ''}${registrySummary && registrySummary.cameras.length > 0 ? `${registrySummary.cameras.length} registered, none active.` : 'No camera registered yet.'}`,
+    },
+    {
+      key: 'start', title: 'Start capture and analysis',
+      done: statusUnknown ? null : pipelineRunning,
+      detail: statusUnknown ? 'Status unknown until the API responds.' : `Camera ${cameraNodeLabel.toLowerCase()} · analysis ${analysisNodeLabel.toLowerCase()}${camera?.last_frame_at ? ` · last frame ${formatTime(camera.last_frame_at)}` : ' · no frames yet'}.`,
+    },
+  ]
+  const doneCount = steps.filter((step) => step.done === true).length
+  const currentStep = steps.find((step) => step.done !== true)?.key ?? null
+  const pipelineNodes: { name: string; icon: IconName; state: StatusState; label: string; detail: (string | null)[] }[] = [
+    { name: 'Camera', icon: 'camera', state: cameraNodeState, label: cameraNodeLabel, detail: [
+      deviceDetail ?? 'Not reported',
+      camera ? `restarts ${camera.restart_count}` : null,
+      camera ? (camera.last_frame_at ? `last frame ${formatTime(camera.last_frame_at)}` : 'last frame: never') : null,
+    ] },
+    { name: 'Detect', icon: 'review', state: analysisNodeState, label: analysisNodeLabel, detail: [
+      analysis?.model || 'Model not reported',
+      analysis ? (analysis.device === 'cuda:0' ? 'GPU cuda:0' : analysis.device === 'cpu' ? 'CPU' : analysis.requested_device === 'cuda' ? 'CUDA requested' : analysis.requested_device === 'cpu' ? 'CPU requested' : 'device unknown') : null,
+      analysis?.input_size ? `${analysis.input_size} px input` : null,
+      analysis?.runtime_properties ? `${analysis.runtime_properties.requested_threads} threads requested` : null,
+      analysis ? `inference ${analysis.inference_ms === null ? '—' : `${analysis.inference_ms.toFixed(1)} ms`}` : null,
+    ] },
+    { name: 'Track', icon: 'line', state: analysisNodeState, label: analysisNodeLabel, detail: [
+      analysis?.tracker || 'Tracker not reported',
+      analysis ? `${analysis.frames_processed.toLocaleString()} frames processed` : null,
+    ] },
+    { name: 'Save', icon: 'reports', state: saveNodeState, label: saveNodeLabel, detail: [
+      persistence ? `${persistence.pending.toLocaleString()} pending` : null,
+      persistence ? `${(persistence.dropped_count ?? 0).toLocaleString()} dropped` : null,
+      persistence ? (formatKilobytes(persistence.outbox_disk_bytes) ? `outbox ${formatKilobytes(persistence.outbox_disk_bytes)} on disk` : null) : 'Waiting for registry status',
+    ] },
+  ]
+
+  const health = <section className="panel system-panel ns-live" aria-labelledby="system-heading">
         <div className="panel-heading">
           <div>
-            <h2 id="system-heading">System health</h2>
+            <h2 id="system-heading">{pipelineRunning ? 'Capture and analysis running' : 'Start live counting'}</h2>
+            <p className="subtle-copy">{statusUnknown && !apiUnavailable ? 'Checking setup…' : `${doneCount} of ${steps.length} steps done`}</p>
           </div>
-          <p className="checked-at">Last checked <strong>{lastChecked}</strong></p>
+          <p className="checked-at">Last checked <strong className="ns-mono">{lastChecked}</strong></p>
         </div>
 
         {apiUnavailable && (
-          <p className="notice notice--error" role="alert">
-            API unavailable{apiError ? `: ${apiError}` : '.'} {system ? 'Showing the last received status.' : 'Waiting for the first successful status check.'}
-          </p>
+          <div className="ns-live__alert">
+            <p className="notice notice--error" role="alert">
+              API unavailable{apiError ? `: ${apiError}` : '.'} {system ? 'Showing the last received status.' : 'Waiting for the first successful status check.'}
+            </p>
+            <div className="ns-live__alert-actions">
+              <button type="button" onClick={() => void refreshRef.current?.()}><Icon name="refresh" size={16}/>Check again</button>
+              {apiError && <CopyButton value={`Live operations · /api/system/status · ${new Date().toISOString()} · ${apiError}`} label="Copy API error details"/>}
+            </div>
+          </div>
         )}
 
+        {system === null && !apiUnavailable ? <div className="ns-live__skeleton" aria-busy="true" aria-label="Loading live status">
+          <span className="ns-skeleton"/><span className="ns-skeleton"/><span className="ns-skeleton"/>
+        </div> : <>
+          <div className="ns-bar ns-live__progress" aria-hidden="true"><span style={{ '--ns-fill': doneCount / steps.length } as CSSProperties}/></div>
+          <ol className="ns-live__steps" aria-label="Setup steps">
+            {steps.map((step, index) => <li key={step.key} className="ns-live__step" data-current={currentStep === step.key || undefined}>
+              <span className="ns-live__step-number ns-mono" aria-hidden="true">{index + 1}</span>
+              <div className="ns-live__step-body">
+                <h3>{step.title}</h3>
+                <p>{step.detail}</p>
+              </div>
+              {step.done === null ? <StatusChip state="off" label="Checking"/> : step.done ? <StatusChip state="ok" label="Done"/> : <StatusChip state="off" label="To do"/>}
+              {currentStep === step.key && step.key !== 'start' && <button type="button" className="ns-btn--primary" onClick={openRegistry}>Open Sites and cameras<Icon name="arrow-right" size={16}/></button>}
+            </li>)}
+          </ol>
+
+          <ol className="ns-live__pipeline" aria-label="Live pipeline">
+            {pipelineNodes.map((node, index) => <li key={node.name} className={`ns-live__node ns-live__node--${node.state}`}>
+              {index > 0 && <Icon name="chevron-right" size={16} className="ns-live__arrow"/>}
+              <div className="ns-live__node-card">
+                <div className="ns-live__node-top"><Icon name={node.icon} size={20}/><h3>{node.name}</h3></div>
+                <StatusChip state={node.state} label={node.label}/>
+                <p className="ns-mono">{node.detail.filter(Boolean).join(' · ')}</p>
+              </div>
+            </li>)}
+          </ol>
+          <p className="subtle-copy">Counting lines and turning gates are set in <button type="button" className="ns-live__link" onClick={() => onSectionChange('counts')}>Counts and movements</button>. Detector labels are not LV/MV/HV/MC classes.</p>
+        </>}
+
+        <details className="ns-live__services" open>
+          <summary>Service details<span className="ns-muted"> · last checked {lastChecked}</span></summary>
         <div className="health-grid">
           <HealthCard name="API" status={healthLabel(system?.api, apiUnavailable)} detail={apiUnavailable ? apiError ?? 'Could not contact the local API.' : system?.api.detail ?? 'No detail reported'} unavailable={apiUnavailable} />
           <HealthCard name="Database" status={healthLabel(system?.database, apiUnavailable)} detail={apiUnavailable ? 'Status may be stale' : system?.database.detail ?? 'No detail reported'} unavailable={apiUnavailable} />
@@ -217,12 +360,16 @@ export function DashboardOperations({ visible, section, onSectionChange }: Dashb
             unavailable={apiUnavailable}
           />
         </div>
+        </details>
 
         {camera?.last_error && <p className="notice notice--error" role="alert">Last publisher message: {camera.last_error}</p>}
         {camera?.next_retry_at && camera.desired_running && (
           <p className="subtle-copy">Next automatic retry: {formatTime(camera.next_retry_at)}</p>
         )}
-        {actionError && <p className="notice notice--error" role="alert">Camera control failed: {actionError}</p>}
+        {actionError && <div className="ns-live__alert">
+          <p className="notice notice--error" role="alert">Camera control failed: {actionError}</p>
+          <div className="ns-live__alert-actions"><CopyButton value={`Camera control · ${new Date().toISOString()} · ${actionError}`} label="Copy camera error details"/></div>
+        </div>}
         {sessionClose?.state === 'pending' && <p className="notice notice--warning" role="status">The prior session is closing. Capture may already be stopped; Start remains locked until the session close is confirmed in the local journal.</p>}
         {sessionClose?.state === 'error' && <p className="notice notice--error" role="alert">The prior session close could not be confirmed in the local journal. Start remains locked.{sessionClose.error ? ` ${sessionClose.error}` : ''}</p>}
         {sessionClose?.state === 'journaled' && <p className="subtle-copy" role="status">The prior session close is recorded in the local journal. Database delivery may still be pending.</p>}
@@ -233,15 +380,15 @@ export function DashboardOperations({ visible, section, onSectionChange }: Dashb
             <h3>Capture and analysis lifecycle</h3>
             {visitorActive && <p className="subtle-copy" role="status">Host controls are locked while the visitor capture is active.</p>}
           </div>
-          <div className="button-row">
-            <button type="button" onClick={() => void runCameraAction('start')} disabled={!canControl || !registryCanStart || !pipelineStopped || captureStartBlocked || cameraDesired || cameraStarting}>
-              {action === 'start' ? 'Starting…' : 'Start capture + analysis'}
-            </button>
-            <button className="button button--secondary" type="button" onClick={() => void runCameraAction('stop')} disabled={!canControl || !cameraDesired}>
-              {action === 'stop' ? 'Stopping…' : 'Stop all'}
+          <div className="button-row ns-actions ns-actions--end">
+            <button type="button" className="ns-btn--primary" aria-busy={action === 'start' || undefined} onClick={() => void runCameraAction('start')} disabled={!canControl || !registryCanStart || !pipelineStopped || captureStartBlocked || cameraDesired || cameraStarting}>
+              <Icon name="play" size={16}/>{action === 'start' ? 'Starting…' : 'Start capture + analysis'}
             </button>
             <button className="button button--secondary" type="button" onClick={() => void runCameraAction('restart')} disabled={!canControl || !cameraDesired || captureStartBlocked}>
-              {action === 'restart' ? 'Restarting…' : 'Restart pipeline'}
+              <Icon name="refresh" size={16}/>{action === 'restart' ? 'Restarting…' : 'Restart pipeline'}
+            </button>
+            <button className="ns-btn--danger-quiet ns-actions__danger" type="button" onClick={() => void runCameraAction('stop')} disabled={!canControl || !cameraDesired}>
+              <Icon name="stop" size={16}/>{action === 'stop' ? 'Stopping…' : 'Stop all'}
             </button>
           </div>
         </div>
@@ -282,19 +429,26 @@ export function DashboardOperations({ visible, section, onSectionChange }: Dashb
         onPlaybackFpsChange={setBrowserPlaybackFps}
       />
 
-  const connection = <div className={`connection-indicator ${apiUnavailable ? 'connection-indicator--error' : ''}`} role="status">
-    <span className="status-dot" />
+  const connectionState: StatusState = apiUnavailable ? 'critical' : polling && !system ? 'off' : 'ok'
+  const connection = <div className={`connection-indicator ns-status ns-status--${connectionState} ${apiUnavailable ? 'connection-indicator--error' : ''}`} role="status">
+    <StatusIcon state={connectionState} size={16}/>
     {apiUnavailable ? 'API unavailable' : polling && !system ? 'Checking system…' : 'API connected'}
   </div>
 
-  return <div className="dashboard-operations">
-    <header className="review-studio__header">
-      <div className="review-studio__title-group"><h1>Live operations</h1></div>
-      {connection}
+  return <div className="dashboard-operations ns-live-ops">
+    <header className="review-studio__header ns-live-ops__header">
+      <div className="review-studio__title-group">
+        <p className="ns-eyebrow">Operations</p>
+        <h1>Live operations</h1>
+      </div>
+      <div className="ns-live-ops__header-status">
+        <HealthChip status={system} unavailable={apiUnavailable} error={apiError}/>
+        {connection}
+      </div>
     </header>
-    <nav className="dashboard-operations__navigation" aria-label="Live operations sections">
+    <nav className="dashboard-operations__navigation ns-live-ops__tabs" aria-label="Live operations sections">
       {operationSections.map(([value, label]) => <button key={value} type="button"
-        className="review-studio__secondary" aria-current={section === value ? 'page' : undefined}
+        aria-current={section === value ? 'page' : undefined}
         onClick={() => onSectionChange(value)}>{label}</button>)}
     </nav>
     <div className="dashboard-operations__content">
@@ -319,12 +473,13 @@ function HealthCard({ name, status, detail, unavailable = false }: HealthCardPro
     : unavailable || normalizedStatus.includes('error') || normalizedStatus.includes('unavailable')
       ? 'health-card--error'
       : 'health-card--neutral'
+  const state: StatusState = stateClass === 'health-card--ok' ? 'ok' : stateClass === 'health-card--error' ? 'critical' : statusFromText(status) === 'warning' ? 'warning' : 'off'
 
   return (
     <article className={`health-card ${stateClass}`}>
       <div className="health-card__top">
         <h3>{name}</h3>
-        <span className="health-value">{status}</span>
+        <span className={`health-value ns-status ns-status--${state}`}><StatusIcon state={state} size={16}/>{status}</span>
       </div>
       <p>{detail}</p>
     </article>

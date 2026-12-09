@@ -4,6 +4,8 @@ import type { CountingLine, CountingLineInput, CountingLinesResponse, PassageBuc
 import { lineGeometryError, passageCountText, passageLocalLabel, siteCalendarDate } from './passagePresentation'
 import { passageCatalogMatches, reconcilePassageWrite, writeRequiresReconciliation } from './configurationWrite'
 import type { PassageWriteIntent, PassageWriteRecovery } from './configurationWrite'
+import { Icon } from './ui/icons'
+import { StatusChip } from './ui/StatusChip'
 import './PassagePanel.css'
 
 type Props = {
@@ -270,9 +272,20 @@ export function PassagePanel({ surveyOnly = false, apiAvailable, pipelineStopped
     <section className="panel passage-panel" aria-labelledby="passage-heading">
       <div className="panel-heading">
         <div><p className="eyebrow">Configured line crossings</p><h2 id="passage-heading">Vehicle passages</h2></div>
-        <button className="button button--secondary" type="button" disabled={!apiAvailable || loading || mutation !== null} onClick={() => setRefresh((value) => value + 1)}>Refresh passages</button>
+        <button className="button button--secondary passage-refresh" type="button" disabled={!apiAvailable || loading || mutation !== null} onClick={() => setRefresh((value) => value + 1)}><Icon name="refresh" size={16} />Refresh passages</button>
       </div>
       <p className="passage-note">Every stable crossing counts, including return crossings. Passage events are not unique vehicles, turning movements, or validated LV/MV/HV classes.</p>
+      <details className="passage-rules">
+        <summary>How crossings are counted</summary>
+        <ul>
+          <li>A crossing is measured at the bottom-centre of each vehicle box as it passes the line.</li>
+          <li>Only <span className="ns-mono">car</span>, <span className="ns-mono">motorcycle</span>, <span className="ns-mono">bus</span> and <span className="ns-mono">truck</span> detections count. People and bicycles are still tracked but never counted.</li>
+          {!surveyOnly && <li>A crossing needs <strong className="ns-mono">{selectedLine?.config.stable_observations ?? form.stable}</strong> stable observations, a deadband of <strong className="ns-mono">{selectedLine?.config.deadband ?? form.deadband}</strong> normalized units and at most <strong className="ns-mono">{selectedLine?.config.max_gap_seconds ?? form.gap} s</strong> between observations.</li>}
+          <li>Every stable crossing counts, so a vehicle that comes back is counted again.</li>
+          <li>Passages are not unique vehicles, turning movements or LV/MV/HV study classes.</li>
+        </ul>
+        {!surveyOnly && <p className="passage-note">{selectedLine ? `Values from the selected revision, ${selectedLine.name} v${selectedLine.version}.` : 'Values from the new-line form below; nothing is saved until you save a revision.'}</p>}
+      </details>
       {!apiAvailable && <p role="status">API unavailable. Passage configuration and counts are unknown. Your camera drafts are preserved; editing is locked.</p>}
       {catalogError && <p className="notice notice--error" role="alert">Could not refresh passage configuration: {catalogError}. Retained configuration may be stale; editing is locked. Your camera drafts are preserved.</p>}
       {!catalog ? apiAvailable && !catalogError && <p role="status">Loading passage configuration…</p>
@@ -281,7 +294,7 @@ export function PassagePanel({ surveyOnly = false, apiAvailable, pipelineStopped
                 <p className="passage-scope"><strong>{catalog.camera.site_name} · {catalog.camera.name}</strong> · Site timezone: {catalog.lines?.timezone_name}</p>
                 {notice && <p className="notice" role="status">{notice}</p>}
                 {formError && <p id="passage-form-error" className="notice notice--error" role="alert">{formError}</p>}
-                {recovery && <div className="notice notice--warning" role="status"><strong>Write outcome uncertain · further writes locked.</strong><p>The dispatched configuration may have committed. Refresh the line list to check its revision and enabled state. Your draft has not been resubmitted.</p>{recovery.reviewedCatalog ? <><p>A fresh list was received, but no matching change is confirmed. Review the revisions before allowing another write. The original request may still finish.</p><button className="button button--secondary" type="button" disabled={!apiAvailable || !catalogFresh || loading || catalogError !== null || !visible || !pipelineStopped || controlPending} onClick={() => { updateRecovery(cameraId!, null); setFormError(null); setNotice('You acknowledged the refreshed line list. No request was retried; review the draft before saving another revision.') }}>I reviewed the refreshed list; allow another write</button></> : <p>Waiting for a fresh authoritative line list…</p>}</div>}
+                {recovery && <div className="notice notice--warning" role="status"><strong><StatusChip state="warning" label="Write outcome uncertain · further writes locked." /></strong><p>The dispatched configuration may have committed. Refresh the line list to check its revision and enabled state. Your draft has not been resubmitted.</p>{recovery.reviewedCatalog ? <><p>A fresh list was received, but no matching change is confirmed. Review the revisions before allowing another write. The original request may still finish.</p><button className="button button--secondary" type="button" disabled={!apiAvailable || !catalogFresh || loading || catalogError !== null || !visible || !pipelineStopped || controlPending} onClick={() => { updateRecovery(cameraId!, null); setFormError(null); setNotice('You acknowledged the refreshed line list. No request was retried; review the draft before saving another revision.') }}>I reviewed the refreshed list; allow another write</button></> : <p>Waiting for a fresh authoritative line list…</p>}</div>}
                 {catalog.lines?.items.length === 0 && <p className="notice" role="status">Unconfigured: this camera has no counting line. No passage counts are available.</p>}
                 {catalog.lines && catalog.lines.items.length > 0 && <>
                   <div className="passage-controls">
@@ -292,7 +305,7 @@ export function PassagePanel({ surveyOnly = false, apiAvailable, pipelineStopped
                   </div>
                   {selectedLine && <div className="passage-line-summary">
                     <LineSchematic start={selectedLine.config.start} end={selectedLine.config.end} />
-                    <div><h3>{selectedLine.name} · version {selectedLine.version}</h3>
+                    <div><div className="passage-line-title"><h3>{selectedLine.name} · version {selectedLine.version}</h3><StatusChip state={selectedLine.enabled ? 'ok' : 'off'} label={selectedLine.enabled ? 'Enabled' : 'Disabled'} /></div>
                       <p>Negative → positive: <strong>{selectedLine.config.positive_label}</strong><br />Positive → negative: <strong>{selectedLine.config.negative_label}</strong></p>
                       {!surveyOnly && <p>Bottom-center anchor · {selectedLine.config.stable_observations} stable observations · deadband {selectedLine.config.deadband} · maximum observation gap {selectedLine.config.max_gap_seconds} s. Revision timezone: {selectedLine.config.timezone_name}.</p>}
                       <p>{selectedLine.enabled ? 'Enabled for future sessions.' : 'Disabled for future sessions; historical counts remain scoped to this revision.'}</p>
@@ -332,7 +345,7 @@ export function PassagePanel({ surveyOnly = false, apiAvailable, pipelineStopped
                         <label>Maximum observation gap (seconds)<input type="number" required min="0.05" max="5" step="any" value={form.gap} onChange={(event) => setForm({ ...form, gap: event.target.value })} /></label></>}
                       </div>
                       <p className="passage-note">Eligible generic labels: car, motorcycle, bus, truck. Every stable repeat crossing counts. No LV/MV/HV mapping is applied.</p>
-                      <button type="submit">{mutation ?? 'Save new revision'}</button>
+                      <button type="submit" className="ns-btn--primary">{mutation ?? 'Save new revision'}</button>
                     </fieldset>
                   </form>
                 </details>
@@ -351,12 +364,12 @@ function LineSchematic({ start, end }: { start: [number, number]; end: [number, 
   const inside = (value: number) => Math.max(7, Math.min(93, value))
   return <figure className="passage-schematic"><svg viewBox="-8 -8 116 116" role="img" aria-label={`Line orientation from A (${start.join(', ')}) to B (${end.join(', ')}); positive and negative sides are shown. Crossings move between these sides.`}>
     <defs><marker id={id} markerWidth="5" markerHeight="5" refX="4" refY="2.5" orient="auto"><path d="M0,0 L5,2.5 L0,5 Z" fill="currentColor" /></marker></defs>
-    <rect width="100" height="100" fill="#f7faf9" stroke="#cbd9dc" />
-    <path d="M50 0V100 M0 50H100" stroke="#e1e9eb" strokeDasharray="2 3" />
-    <line x1={start[0] * 100} y1={start[1] * 100} x2={end[0] * 100} y2={end[1] * 100} stroke="currentColor" strokeWidth="1.7" markerEnd={`url(#${id})`} />
+    <rect className="passage-schematic__frame" width="100" height="100" />
+    <path className="passage-schematic__grid" d="M50 0V100 M0 50H100" strokeDasharray="2 3" />
+    <line className="passage-schematic__line" x1={start[0] * 100} y1={start[1] * 100} x2={end[0] * 100} y2={end[1] * 100} stroke="currentColor" strokeWidth="1.7" strokeDasharray="4 3" markerEnd={`url(#${id})`} />
     <text x={start[0] * 100} y={start[1] * 100 - 3}>A</text><text x={end[0] * 100} y={end[1] * 100 - 3}>B</text>
-    <text x={inside(center[0]! - dy / length * 17)} y={inside(center[1]! + dx / length * 17)}>+ side</text>
-    <text x={inside(center[0]! + dy / length * 17)} y={inside(center[1]! - dx / length * 17)}>− side</text>
+    <text className="passage-schematic__side" x={inside(center[0]! - dy / length * 17)} y={inside(center[1]! + dx / length * 17)}>+ side</text>
+    <text className="passage-schematic__side" x={inside(center[0]! + dy / length * 17)} y={inside(center[1]! - dx / length * 17)}>− side</text>
   </svg><figcaption>Schematic only · A → B line orientation</figcaption></figure>
 }
 

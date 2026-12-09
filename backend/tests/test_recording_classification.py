@@ -8,7 +8,8 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from traffic_api.recording_classification import (
-    ADAPTIVE_PILOT_RECEIPT, PILOT_RECEIPT, _ADAPTIVE_MODEL, _ADAPTIVE_POLICY, _PILOT_MODEL,
+    ADAPTIVE_PILOT_RECEIPT, PILOT_RECEIPT, UVH26_PILOT_RECEIPT, UVH26_QUERY_RECEIPT,
+    _ADAPTIVE_MODEL, _ADAPTIVE_POLICY, _PILOT_MODEL,
     automatic_classification, classification_snapshot,
 )
 
@@ -51,6 +52,16 @@ class RecordingClassificationTests(unittest.TestCase):
                 'rows': [{**self.payload['rows'][0], 'study_class': 'MV', 'reason': 'consistent_enclosed_van_body'},
                          {**self.payload['rows'][1], 'reason': 'insufficient_coherent_evidence'}]}
 
+    def uvh26_payload(self):
+        from study_classification.recording_uvh26 import UVH26_MODEL, uvh26_policy
+
+        adaptive = self.adaptive_payload()
+        self.run['recording_pilot_policy'] = 'uvh26'
+        return {**adaptive, 'schema_version': 3, 'model': {**UVH26_MODEL, 'device': 'cuda'},
+                'policy': uvh26_policy(),
+                'rows': [{**self.payload['rows'][0], 'reason': 'consistent_track_votes'},
+                         {**self.payload['rows'][1], 'reason': 'insufficient_independent_views'}]}
+
     def test_verified_full_cohort_exposes_exploratory_classes_only(self):
         self.assertEqual(automatic_classification(self.root, self.run, self.facts), self.unavailable)
         saved = deepcopy(self.facts)
@@ -82,6 +93,86 @@ class RecordingClassificationTests(unittest.TestCase):
                 self.assertEqual(classification_snapshot(self.root, self.run, self.facts), (self.unavailable, None))
         self.write(adaptive, filename=ADAPTIVE_PILOT_RECEIPT)
         self.facts.pop('classification_evidence')
+        self.assertEqual(classification_snapshot(self.root, self.run, self.facts), (self.unavailable, None))
+
+    def test_verified_uvh26_summary_keeps_the_sealed_motor_cohort(self):
+        uvh26 = self.uvh26_payload()
+        saved = deepcopy(self.facts)
+        digest = self.write(uvh26, filename=UVH26_PILOT_RECEIPT)
+        self.assertEqual(classification_snapshot(self.root, self.run, self.facts), (
+            {'state': 'exploratory', 'model_id': 'iisc-aim/UVH-26/UVH-26-MV-RT-DETRv2-S.pth',
+             'policy_id': 'uvh26_saved_track_v1', 'observed_facts_sha256': 'd' * 64,
+             'counts': {'LV': 1, 'MV': 0, 'HV': 0, 'MC': 0, 'UNKNOWN': 1}}, digest))
+        self.assertEqual(self.facts, saved)
+
+    def test_uvh26_policy_is_required_and_receipts_for_other_policies_fail(self):
+        uvh26 = self.uvh26_payload()
+        self.write(uvh26, filename=UVH26_PILOT_RECEIPT)
+        for policy in ('adaptive', None):
+            with self.subTest(policy=policy):
+                historical = {**self.run, 'recording_pilot_policy': policy}
+                self.assertEqual(classification_snapshot(self.root, historical, self.facts), (self.unavailable, None))
+
+        adaptive = self.adaptive_payload()
+        self.write(adaptive, filename=ADAPTIVE_PILOT_RECEIPT)
+        self.assertEqual(classification_snapshot(self.root, self.run, self.facts), (self.unavailable, None))
+        (self.root / UVH26_PILOT_RECEIPT).unlink()
+        self.assertEqual(classification_snapshot(self.root, self.run, self.facts), (self.unavailable, None))
+        self.write(uvh26, filename=ADAPTIVE_PILOT_RECEIPT)
+        self.assertEqual(classification_snapshot(self.root, self.run, self.facts), (self.unavailable, None))
+        self.assertEqual(classification_snapshot(self.root, {**self.run, 'recording_pilot_policy': 'adaptive'},
+                                                self.facts), (self.unavailable, None))
+
+    def test_query_aware_results_require_v4_and_valid_processing_totals(self):
+        from study_classification.uvh26_shadow import query_aware_policy
+
+        payload = self.uvh26_payload()
+        self.run['recording_pilot_policy'] = 'uvh26_query_aware'
+        self.facts['summary']['observed_frames'] = 40
+        processing = {'first_frames': 20, 'recovery_frames': 2, 'recovery_tracks': 1,
+                      'model_load_ms': 100, 'first_ms': 120, 'recovery_ms': 30}
+        payload.update(schema_version=4, policy=query_aware_policy(production=True), processing=processing)
+        self.write(payload, filename=UVH26_QUERY_RECEIPT)
+        result = automatic_classification(self.root, self.run, self.facts)
+        self.assertEqual(result['policy_id'], 'uvh26_query_aware_v1')
+        self.assertEqual(result['processing'], processing)
+        self.assertEqual(automatic_classification(self.root, {**self.run, 'recording_pilot_policy': 'uvh26'},
+                                                  self.facts), self.unavailable)
+        for changes in ({'first_frames': 39}, {'recovery_tracks': 0}, {'recovery_ms': -1}, {'model_load_ms': True}):
+            self.write({**payload, 'processing': {**processing, **changes}}, filename=UVH26_QUERY_RECEIPT)
+            self.assertEqual(automatic_classification(self.root, self.run, self.facts), self.unavailable)
+
+    def test_uvh26_rejects_rehashed_model_policy_and_evidence_changes(self):
+        uvh26 = self.uvh26_payload()
+        for changes in ({'model': {**uvh26['model'], 'checkpoint_sha256': 'b' * 64}},
+                        {'model': {**uvh26['model'], 'device': 'auto'}},
+                        {'policy': {**uvh26['policy'], 'matching': {}}},
+                        {'evidence': {**uvh26['evidence'], 'projection_id': 'a' * 64}},
+                        {'rows': [uvh26['rows'][0], {**uvh26['rows'][1], 'track_id': self.facts['tracks'][2]['track_id']}]},
+                        {'rows': [{**uvh26['rows'][0], 'reason': 'consistent_subtype'}, uvh26['rows'][1]]}):
+            with self.subTest(changes=changes):
+                self.write({**uvh26, **changes}, filename=UVH26_PILOT_RECEIPT)
+                self.assertEqual(classification_snapshot(self.root, self.run, self.facts), (self.unavailable, None))
+
+    def test_uvh26_counts_preserve_review_guard_as_unknown(self):
+        uvh26 = self.uvh26_payload()
+        first, second = uvh26['rows']
+        for study_class in ('MC', 'HV'):
+            with self.subTest(study_class=study_class):
+                self.write({**uvh26, 'rows': [{**first, 'study_class': study_class}, second]},
+                           filename=UVH26_PILOT_RECEIPT)
+                self.assertEqual(classification_snapshot(self.root, self.run, self.facts), (self.unavailable, None))
+        for reason in ('motorcycle_family_conflict', 'car_to_heavy_vehicle'):
+            with self.subTest(reason=reason):
+                self.write({**uvh26, 'rows': [{**first, 'study_class': 'UNKNOWN', 'reason': reason}, second]},
+                           filename=UVH26_PILOT_RECEIPT)
+                self.assertEqual(automatic_classification(self.root, self.run, self.facts)['counts']['UNKNOWN'], 2)
+
+        self.facts['tracks'][1]['observed_label'] = 'motorcycle'
+        motorcycle = {**second, 'study_class': 'MC', 'reason': 'consistent_track_votes'}
+        self.write({**uvh26, 'rows': [first, motorcycle]}, filename=UVH26_PILOT_RECEIPT)
+        self.assertEqual(automatic_classification(self.root, self.run, self.facts)['counts']['MC'], 1)
+        self.write({**uvh26, 'rows': [first, {**motorcycle, 'study_class': 'LV'}]}, filename=UVH26_PILOT_RECEIPT)
         self.assertEqual(classification_snapshot(self.root, self.run, self.facts), (self.unavailable, None))
 
     def test_payload_version_is_bound_to_receipt_filename_and_duplicate_receipts_fail(self):

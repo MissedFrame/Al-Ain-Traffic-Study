@@ -2,9 +2,65 @@
   "version": "2.0.0",
   "tasks": [
     {
+      "label": "Set Up Local Review Studio",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": [
+        "-I", "-S", "${workspaceFolder}/scripts/run-python.py",
+        "--venv", "${workspaceFolder}/backend/.venv", "--",
+        "${workspaceFolder}/scripts/setup-local-studio.py", "--classification"
+      ],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Set Up UVH-26 Benchmark",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I", "-S", "${workspaceFolder}/scripts/setup-uvh26.py"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Compare UVH-26 with Saved TinyCLIP",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": [
+        "-I", "-S", "${workspaceFolder}/scripts/run-python.py",
+        "--venv", "${workspaceFolder}/.toolchain/uvh26/.venv", "--",
+        "${workspaceFolder}/scripts/benchmark-uvh26.py", "--run-id", "${input:uvh26RunId}"
+      ],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Compare UVH-26 Shadow with Production",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": [
+        "-I", "-S", "${workspaceFolder}/scripts/run-python.py",
+        "--venv", "${workspaceFolder}/.toolchain/uvh26/.venv", "--", "${workspaceFolder}/scripts/benchmark-uvh26.py",
+        "--shadow", "--run-id", "${input:uvh26ProductionRunId}"
+      ],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Benchmark YOLO Recording Precision",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": [
+        "-I", "-S", "${workspaceFolder}/scripts/run-python.py",
+        "--venv", "${workspaceFolder}/vision-gpu/.venv", "--", "${workspaceFolder}/scripts/benchmark-recording-detector.py",
+        "--run-id", "${input:uvh26ProductionRunId}", "--max-frames", "300"
+      ],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
       "label": "Start Al Ain Dashboard",
       "dependsOn": ["Start Al Ain Media Relay", "Run Al Ain Dashboard and API"],
-      "dependsOrder": "parallel",
+      "dependsOrder": "sequence",
       "problemMatcher": []
     },
     {
@@ -13,7 +69,7 @@
       "command": "powershell.exe",
       "args": [
         "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned",
-        "-File", "${workspaceFolder}/scripts/start-mediamtx.ps1"
+        "-File", "${workspaceFolder}/scripts/start-mediamtx.ps1", "-PreferNative"
       ],
       "options": { "cwd": "${workspaceFolder}" },
       "isBackground": true,
@@ -23,8 +79,8 @@
         "pattern": { "regexp": "^([^:]+):(\\d+): (.*)$", "file": 1, "line": 2, "message": 3 },
         "background": {
           "activeOnStart": true,
-          "beginsPattern": "^Starting MediaMTX relay",
-          "endsPattern": "^MediaMTX relay is available on localhost\\."
+          "beginsPattern": "INF MediaMTX|^Starting MediaMTX relay",
+          "endsPattern": "\\[API\\] started with listener on|^MediaMTX relay is available on localhost\\."
         }
       }
     },
@@ -37,10 +93,27 @@
         "--venv", "${workspaceFolder}/backend/.venv", "--",
         "${workspaceFolder}/scripts/start-remote-dashboard.py"
       ],
-      "options": { "cwd": "${workspaceFolder}" },
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "Path": "${workspaceFolder}\\.toolchain\\node;${workspaceFolder}\\.toolchain\\ffmpeg\\bin;${env:Path}"
+        }
+      },
       "hide": true,
       "presentation": { "reveal": "always", "panel": "dedicated", "focus": true },
       "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "uvh26RunId",
+      "type": "promptString",
+      "description": "Saved recording run UUID with completed TinyCLIP classifications"
+    },
+    {
+      "id": "uvh26ProductionRunId",
+      "type": "promptString",
+      "description": "Saved recording run UUID with completed production UVH-26 results"
     }
   ]
 }

@@ -18,12 +18,12 @@ import { RecordingReportPanel, RecordingResultsPanel } from './RecordingReportPa
 import type { RecordingExportPin } from './RecordingReportPanel'
 import { RecordingTrajectoryPlayer, SavedRecordingMeasurements } from './RecordingTrajectoryPlayer'
 import type { RecordingTrackJump } from './RecordingTrajectoryPlayer'
+import { Icon } from './ui/icons'
 
 const grid: CSSProperties = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,240px),1fr))', gap: 16 }
 const field: CSSProperties = { display: 'grid', gap: 6, minWidth: 0, marginBottom: 12, fontSize: '.9rem' }
-const control: CSSProperties = { width: '100%', minWidth: 0, padding: '10px 12px', border: '1px solid #cbd9dc', borderRadius: 8, font: 'inherit', background: '#fff', color: '#253b47' }
-const wrap: CSSProperties = { overflowX: 'auto', maxWidth: '100%', marginTop: 16 }
-const cell: CSSProperties = { padding: '9px 12px', borderBottom: '1px solid #e1e9eb', textAlign: 'left', verticalAlign: 'top', overflowWrap: 'anywhere' }
+const control: CSSProperties = { width: '100%', minWidth: 0, minHeight: 44, padding: '8px 12px', border: '1px solid var(--ns-border)', borderRadius: 8, font: 'inherit', background: 'var(--ns-ground)', color: 'var(--ns-text)' }
+const wrap: CSSProperties = { overflowX: 'auto', maxWidth: '100%', maxHeight: 480, marginTop: 12, border: '1px solid var(--ns-divider)', borderRadius: 8 }
 const word: CSSProperties = { overflowWrap: 'anywhere' }
 const blankNarrative: Narrative = { version: 1, methodology: '', findings: '', recommendations: '', actor: '', entry_origin: 'operator_entry' }
 const blankReviewDraft: ReviewDraft = { study_class: null, decision_made: false, actor: '', entry_origin: 'operator_entry', reason: '' }
@@ -725,7 +725,7 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
       setCatalog((current)=>current?{...current,inputs:[...current.inputs.filter((entry)=>entry.input_id!==input.input_id),input]}:current)
       setInputId(input.input_id)
       clearRecordingFile()
-      setNotice('Recording added. Select Process recording to start CPU analysis.')
+      setNotice('Recording added. Select Process recording to start analysis.')
     })
   }
   function refreshRecordings(){
@@ -833,20 +833,20 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
 
   const recordingsView=<div className="review-studio__view-content">
     <StudioSection id="prototype-source" title={surveyOnly?'Process a recording':'File processing'}>
-      {canImport&&<div className="review-studio__actions">
+      {canImport&&<div className="review-studio__actions review-studio__actions--fields">
         <label style={field}>New recording (MP4)
           <input ref={recordingInput} type="file" accept=".mp4,video/mp4" style={control}
             disabled={navigationLocked}
             onChange={(event)=>setRecordingFile(event.currentTarget.files?.[0]??null)}/>
         </label>
         <button type="button" className="review-studio__secondary" disabled={navigationLocked||importNeedsRefresh||!validRecording}
-          onClick={addRecording}>Add recording</button>
+          onClick={addRecording}><Icon name="upload" size={16}/>Add recording</button>
         {recordingFile&&<button type="button" className="review-studio__secondary" disabled={navigationLocked}
           onClick={()=>{clearRecordingFile();recordingInput.current?.focus()}}>Clear selected file</button>}
         {recordingFile&&!validRecording&&<p className="review-studio__feedback review-studio__feedback--error" role="alert">Choose a non-empty MP4 file.</p>}
       </div>}
       <div style={grid}><label style={field}>{surveyOnly?'Recording file':'Configured local file'}<select style={control} disabled={locked||!catalog} value={inputId} onChange={(e)=>{if(allowUserTransition()){setInputId(e.target.value);clearRecordingFile()}}}><option value="">Select a declared file</option>{catalog?.inputs.map((i)=><option key={i.input_id} value={i.input_id}>{i.label}</option>)}</select></label>{!surveyOnly&&<label style={field}>Saved file run<select style={control} disabled={navigationLocked||dirty} value={runId} onChange={(e)=>selectRun(e.target.value)}><option value="">Select saved run</option>{runs.map((r)=><option key={r.run_id} value={r.run_id}>{r.input_id} · {r.state} · {r.run_id}</option>)}</select></label>}</div>
-      <div className="review-studio__actions"><button type="button" disabled={navigationLocked||!selectedInput||activeFileOwner!==null||liveOwnsSlot||recordingFile!==null||importNeedsRefresh} onClick={startFileRun}>{surveyOnly?'Process recording':'Start file analysis'}</button><button type="button" className="review-studio__secondary" disabled={disabled} onClick={refreshRecordings}>{surveyOnly?'Refresh recordings':'Refresh available files and saved runs'}</button>{(!surveyOnly||runError)&&<button type="button" className="review-studio__secondary" disabled={disabled||!runId||selectedKind!=='recorded'} onClick={()=>void action('Reloading saved run',(s)=>api.run(runId,s),acceptRun)}>{surveyOnly?'Retry recording status':'Reload saved run'}</button>}</div>
+      <div className="review-studio__actions"><button type="button" className="ns-btn--primary" disabled={navigationLocked||!selectedInput||activeFileOwner!==null||liveOwnsSlot||recordingFile!==null||importNeedsRefresh} onClick={startFileRun}><Icon name="play" size={16}/>{surveyOnly?'Process recording':'Start file analysis'}</button><button type="button" className="review-studio__secondary" disabled={disabled} onClick={refreshRecordings}><Icon name="refresh" size={16}/>{surveyOnly?'Refresh recordings':'Refresh available files and saved runs'}</button>{(!surveyOnly||runError)&&<button type="button" className="review-studio__secondary" disabled={disabled||!runId||selectedKind!=='recorded'} onClick={()=>void action('Reloading saved run',(s)=>api.run(runId,s),acceptRun)}>{surveyOnly?'Retry recording status':'Reload saved run'}</button>}</div>
       {runError&&<p className="review-studio__feedback review-studio__feedback--error" role="alert">Run status unavailable/stale: {runError}</p>}
       {run&&!surveyOnly&&<><p role="status">Run <strong>{run.state}</strong> · delivery {run.drain_state} · processed {run.processed_frames}, accepted {run.accepted_frames}, rejected {run.rejected_frames}, journal pending {run.journal_pending??'unknown'}.</p><p>Saved tracks {run.persisted_tracks} · {isImportedRecording(run.input_id)?'passage and turning counts unavailable':`passages ${run.persisted_passages} · turns ${run.persisted_turns} (separate populations)`}.</p><details><summary>Run and input identity</summary><p style={word}>Run {run.run_id}<br/>Camera {run.camera_id}<br/>Session {run.session_id}<br/>Input SHA256 {run.input_sha256}<br/>Model SHA256 {run.model_sha256}<br/>{isImportedRecording(run.input_id)?'Capture date unknown':`Declared origin ${run.origin} (${run.origin_kind})`}</p></details>{run.error_code&&<p role="alert" className="review-studio__feedback review-studio__feedback--error">Run failure: {run.error_code}. Retained accepted data is not erased.</p>}</>}
       {run&&<ProcessingObserver run={run} paused={busy!==null} surveyOnly={surveyOnly}/>}
@@ -884,11 +884,11 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
       {evaluationError&&<p className="review-studio__feedback review-studio__feedback--error" role="alert">Results unavailable: {evaluationError}{evaluation?' The last verified results are shown below.':''}</p>}
       {surveyOnly ? (saved ? <div className="review-studio__actions">
         {saved.prototype_profile.expected_review_selection_sha256 ? <>
-          <button type="button" disabled={locked||dirty||reviewDirty} onClick={evaluateFrozen}>{evaluationError?'Retry loading confirmed results':'Load confirmed results'}</button>
+          <button type="button" className="ns-btn--primary" disabled={locked||dirty||reviewDirty} onClick={evaluateFrozen}>{evaluationError?'Retry loading confirmed results':'Load confirmed results'}</button>
           <button type="button" className="review-studio__secondary" disabled={locked||dirty||reviewDirty} onClick={prepareUnfrozenRevision}>Update results from current reviews</button>
         </> : evaluation&&!evaluationError ?
-          <button type="button" disabled={locked||dirty||reviewDirty} onClick={freeze}>Confirm results for export</button> :
-          <button type="button" disabled={locked||dirty||reviewDirty} onClick={preview}>{evaluationError?'Retry calculating results':'Calculate results'}</button>}
+          <button type="button" className="ns-btn--primary" disabled={locked||dirty||reviewDirty} onClick={freeze}>Confirm results for export</button> :
+          <button type="button" className="ns-btn--primary" disabled={locked||dirty||reviewDirty} onClick={preview}>{evaluationError?'Retry calculating results':'Calculate results'}</button>}
       </div> : <p>Save a study in Reports to calculate its results.</p>) : <div className="review-studio__actions"><button type="button" disabled={locked||!saved||dirty||reviewDirty||!saved.prototype_profile.expected_review_selection_sha256} onClick={prepareUnfrozenRevision}>Save new unfrozen revision</button><button type="button" disabled={locked||!saved||dirty||reviewDirty||Boolean(saved.prototype_profile.expected_review_selection_sha256)} onClick={preview}>Preview current review selection</button><button type="button" className="review-studio__secondary" disabled={locked||!saved||dirty||!evaluation||saved.prototype_profile.expected_review_selection_sha256===evaluation.review_selection_sha256} onClick={freeze}>Freeze current review selection</button><button type="button" className="review-studio__secondary" disabled={locked||!saved||dirty||!saved.prototype_profile.expected_review_selection_sha256} onClick={evaluateFrozen}>Evaluate frozen study revision</button></div>}
       {!evaluation ? <p>No calculated results for the selected study.</p> : <>
         {!surveyOnly&&<p style={word}>Study {evaluation.study_id} · revision {evaluation.revision} · review cut {evaluation.review_selection_sha256}<br/>Narrative hash {evaluation.narrative_sha256}</p>}
@@ -905,14 +905,14 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
   </div>
   const existingStudyReports=<>
     <StudioSection id="prototype-narrative" title={surveyOnly?'Study and report details':'Study window, day definitions and report text'}>
-      {studySelector()}<button type="button" disabled={navigationLocked||!selectedRun} onClick={newStudyDraft}>New study draft</button>
+      <div className="review-studio__actions review-studio__actions--fields">{studySelector()}<button type="button" className="review-studio__secondary" disabled={navigationLocked||!selectedRun} onClick={newStudyDraft}><Icon name="plus" size={16}/>New study draft</button></div>
       <fieldset disabled={locked} style={{border:0,padding:0,margin:0,minWidth:0}}><div style={grid}><label style={field}>Study name<input style={control} maxLength={240} value={name} onChange={(e)=>{if(!touchStudy())return;setName(e.target.value);setEvaluation(null)}}/></label><label style={field}>Site label<input style={control} maxLength={240} value={site} onChange={(e)=>{if(!touchStudy())return;setSite(e.target.value);setEvaluation(null)}}/></label><label style={field}>Site timezone<input style={control} value={timezone} onChange={(e)=>{if(!touchStudy())return;setTimezone(e.target.value);setEvaluation(null)}}/></label><label style={field}>Report start, inclusive (ISO with offset)<input style={control} value={start} onChange={(e)=>{if(!touchStudy())return;setStart(e.target.value);setEvaluation(null)}}/></label><label style={field}>Report end, exclusive (ISO with offset)<input style={control} value={end} onChange={(e)=>{if(!touchStudy())return;setEnd(e.target.value);setEvaluation(null)}}/></label>{!surveyOnly&&<label style={field}>Weekday ISO days (comma separated)<input style={control} placeholder="Explicitly choose days 1–7" value={weekdays} onChange={(e)=>{if(!touchStudy())return;setWeekdays(e.target.value);setEvaluation(null)}}/></label>}<label style={field}>{surveyOnly?'Weekend days':'Weekend ISO days (comma separated)'}<input style={control} value={weekends} onChange={(e)=>{if(!touchStudy())return;setWeekends(e.target.value);setEvaluation(null)}}/></label><label style={field}>Excluded local dates<input style={control} placeholder="YYYY-MM-DD, …" value={excludedDates} onChange={(e)=>{if(!touchStudy())return;setExcludedDates(e.target.value);setEvaluation(null)}}/></label></div><p className="review-studio__subtle">Enter day numbers separated by commas. Monday is 1 and Sunday is 7.</p><div style={grid}>{!surveyOnly&&<label style={field}>Report entry origin<select style={control} value={narrative.entry_origin} onChange={(e)=>{if(!touchStudy())return;const o=e.target.value as EntryOrigin;setNarrative((n)=>({...n,entry_origin:o,actor:o==='automated_walkthrough'?AUTOMATED_PROTOTYPE_ACTOR:n.actor===AUTOMATED_PROTOTYPE_ACTOR?'':n.actor}));setEvaluation(null)}}><OriginOptions/></select></label>}<label style={field}>{surveyOnly?'Prepared by':'Report declared actor'}<input style={control} maxLength={120} readOnly={!surveyOnly&&narrative.entry_origin==='automated_walkthrough'} value={surveyOnly&&narrative.entry_origin!=='operator_entry'?'':narrative.actor} onChange={(e)=>{if(!touchStudy())return;setNarrative((n)=>({...n,actor:e.target.value,entry_origin:surveyOnly?'operator_entry':n.entry_origin}));setEvaluation(null)}}/></label></div>{(['methodology','findings','recommendations'] as const).map((key)=><label style={field} key={key}>{key.charAt(0).toUpperCase()+key.slice(1)}<textarea style={control} rows={4} maxLength={16000} value={narrative[key]} onChange={(e)=>{if(!touchStudy())return;setNarrative((n)=>({...n,[key]:e.target.value}));setEvaluation(null)}}/></label>)}</fieldset>
-      <p role="status">{saved?`Saved study revision ${saved.revision}${dirty?' · unsaved changes':surveyOnly?'':' · form matches saved state'}`:'Study not saved.'}</p><div className="review-studio__actions"><button type="button" disabled={locked||!closedSource(selectedRun)||!name.trim()||!site.trim()} onClick={saveText}>{saved?'Save study and report text':'Create study and save report text'}</button><button type="button" className="review-studio__secondary" disabled={disabled||!saved} onClick={()=>{if(saved&&allowUserTransition())void action('Reloading saved study',(s)=>api.study(saved.study_id,s),applyStudy)}}>Reload saved study</button></div>
+      <p role="status">{saved?`Saved study revision ${saved.revision}${dirty?' · unsaved changes':surveyOnly?'':' · form matches saved state'}`:'Study not saved.'}</p><div className="review-studio__actions"><button type="button" className="ns-btn--primary" disabled={locked||!closedSource(selectedRun)||!name.trim()||!site.trim()} onClick={saveText}>{saved?'Save study and report text':'Create study and save report text'}</button><button type="button" className="review-studio__secondary" disabled={disabled||!saved} onClick={()=>{if(saved&&allowUserTransition())void action('Reloading saved study',(s)=>api.study(saved.study_id,s),applyStudy)}}>Reload saved study</button></div>
     </StudioSection>
     <StudioSection id="prototype-exports" title="Saved report packages">
-      <button type="button" disabled={locked||dirty||reviewDirty||Boolean(evaluationError)||!saved||!evaluation||!saved.prototype_profile.expected_review_selection_sha256
+      <button type="button" className="ns-btn--primary" disabled={locked||dirty||reviewDirty||Boolean(evaluationError)||!saved||!evaluation||!saved.prototype_profile.expected_review_selection_sha256
         ||Boolean(activeJob&&['queued','running'].includes(activeJob.state))}
-        onClick={()=>{if(!saved)return;const jobId=crypto.randomUUID();void action('Submitting frozen package',(s)=>api.package(saved,jobId,s),acceptJob,{kind:'package',study:saved,jobId})}}>Generate PDF / Excel / CSV</button>
+        onClick={()=>{if(!saved)return;const jobId=crypto.randomUUID();void action('Submitting frozen package',(s)=>api.package(saved,jobId,s),acceptJob,{kind:'package',study:saved,jobId})}}><Icon name="download" size={16}/>Generate PDF / Excel / CSV</button>
       {activeJob&&<p role="status">Export {activeJob.state}{activeJob.error?` · ${activeJob.error}`:''}</p>}
       {activeJobRef&&activeJobError&&<div className="review-studio__feedback review-studio__feedback--error"><p role="alert">Export status unavailable: {activeJobError}</p>
         <button type="button" className="review-studio__secondary" disabled={disabled} onClick={()=>checkJob(activeJobRef)}>Retry export status</button>
@@ -921,7 +921,7 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
         const key=jobKey(ref),failure=jobErrors[key]
         return <div key={key} style={word}><p>{packageStudyLabel(ref.studyId)} · revision {ref.revision} · job {ref.jobId.slice(0,8)}{jobStates[key]?` · ${jobStates[key]}`:''} <button type="button" className="review-studio__secondary" disabled={disabled} onClick={()=>checkJob(ref)}>{failure?'Retry export status':`Check package ${ref.jobId.slice(0,8)}`}</button></p>{failure&&<p role="alert">Export status unavailable: {failure}</p>}</div>
       })}</details>}
-      {packages.map((p)=>p.manifest&&<article key={jobKey(jobReference(p))} style={{borderTop:'1px solid #dce5e7',marginTop:16,paddingTop:16}}><h3>{saved?.study_id===p.study_id&&saved.revision===p.revision?'Frozen report':'Previous frozen report'} · {packageStudyLabel(p.study_id)} · revision {p.revision}</h3>{!surveyOnly&&<p style={word}>Package {p.manifest.package_id} · study {p.study_id}. Later corrections or text do not rewrite this package.</p>}<ul>{p.manifest.files.map((f)=><li key={f.name}><a href={packageFileUrl(p.manifest!,f.name)}>{f.name}</a></li>)}</ul></article>)}<p className="review-studio__subtle">Exports are drafts until field validation.</p>
+      {packages.map((p)=>p.manifest&&<article key={jobKey(jobReference(p))} style={{borderTop:'1px solid var(--ns-divider)',marginTop:16,paddingTop:16}}><h3>{saved?.study_id===p.study_id&&saved.revision===p.revision?'Frozen report':'Previous frozen report'} · {packageStudyLabel(p.study_id)} · revision {p.revision}</h3>{!surveyOnly&&<p style={word}>Package {p.manifest.package_id} · study {p.study_id}. Later corrections or text do not rewrite this package.</p>}<ul>{p.manifest.files.map((f)=><li key={f.name}><a href={packageFileUrl(p.manifest!,f.name)}>{f.name}</a></li>)}</ul></article>)}<p className="review-studio__subtle">Exports are drafts until field validation.</p>
     </StudioSection>
   </>
   const reportsView=<div className="review-studio__view-content">
@@ -938,7 +938,7 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
   const globalStatus=<div className="review-studio__status-controls">
     <div id="live-capture-source" className="review-studio__live-source" style={{display:captureActive?'block':'none',maxWidth:360,width:'100%'}}>
       <p className="review-studio__subtle">Live camera preview</p>
-      <video ref={sourceVideo} autoPlay muted playsInline aria-label="Persistent live browser source preview" style={{display:'block',width:'100%',aspectRatio:'16 / 9',objectFit:'contain',background:'#12252c'}} onLoadedMetadata={(event)=>{const node=event.currentTarget;if(node.videoWidth>0&&node.videoHeight>0)setSourceSize({width:node.videoWidth,height:node.videoHeight})}}/>
+      <video ref={sourceVideo} autoPlay muted playsInline aria-label="Persistent live browser source preview" style={{display:'block',width:'100%',aspectRatio:'16 / 9',objectFit:'contain',background:'#000',borderRadius:8}} onLoadedMetadata={(event)=>{const node=event.currentTarget;if(node.videoWidth>0&&node.videoHeight>0)setSourceSize({width:node.videoWidth,height:node.videoHeight})}}/>
     </div>
     {(capture.run||capture.phase!=='stopped')&&<div className="review-studio__feedback" aria-label="Live capture ownership and progress">
       {surveyOnly?<p role="status">Camera {capture.phase.replaceAll('_',' ')}</p>:<p role="status">Live owner {capture.phase} · pending {capturePending?(capture.pending??'geometry'):'none'} · skipped browser samples {capture.skippedSamples}. {capture.run?.capture_origin??'Browser source pending'} · TEST_ONLY, not field accepted.</p>}
@@ -992,15 +992,17 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
   const thumbnails=(cohort?.run_id===runId?cohort.items:[]).filter((item)=>item.target.evidence!==null).slice(0,6)
   const showRecording=mediaMode==='recording'||(importedReview!==null&&!selectedEvidence?.evidence)
   const media=surveyOnly&&!selectedRun?<p className="review-studio__feedback">Choose a completed recording or live segment to review.</p>:<>
-    <div role="group" aria-label="Recording and retained target evidence" className="review-studio__media-tabs">
-      {selectedKind==='recorded'&&<button type="button" aria-pressed={showRecording} onClick={()=>{preserveRecordingPosition();setMediaMode('recording')}}>Recording playback</button>}
-      <button type="button" aria-pressed={!showRecording} disabled={importedReview!==null&&!selectedEvidence?.evidence}
-        onClick={()=>{preserveRecordingPosition();setMediaMode('evidence')}}>{surveyOnly?'Vehicle image':'Selected target evidence'}</button>
-      {importedReview&&review&&focusedTrack!==null&&<button type="button" className="review-studio__secondary" onClick={()=>{
+    <div className="review-studio__media-tabs">
+      <div role="group" aria-label="Recording and retained target evidence" className="ns-segmented">
+        {selectedKind==='recorded'&&<button type="button" aria-pressed={showRecording} onClick={()=>{preserveRecordingPosition();setMediaMode('recording')}}>Recording playback</button>}
+        <button type="button" aria-pressed={!showRecording} disabled={importedReview!==null&&!selectedEvidence?.evidence}
+          onClick={()=>{preserveRecordingPosition();setMediaMode('evidence')}}>{surveyOnly?'Vehicle image':'Selected target evidence'}</button>
+      </div>
+      {importedReview&&review&&focusedTrack!==null&&<button type="button" className="review-studio__secondary ns-actions__push" onClick={()=>{
         preserveRecordingPosition()
         setTrackJump((last)=>({runId:importedReview.run_id,trackId:review.target.track_id,sourceTrackId:focusedTrack,serial:(last?.serial??0)+1}))
         setMediaMode('recording')
-      }}>Show track in recording</button>}
+      }}><Icon name="play" size={16}/>Show track in recording</button>}
     </div>
     {importedReview&&showRecording?
       <div onPointerDownCapture={preserveRecordingPosition} onKeyDownCapture={preserveRecordingPosition} onPlayCapture={preserveRecordingPosition}>
@@ -1030,12 +1032,13 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
     {review&&<>{!surveyOnly&&<p style={word}>Run {runId} · track {review.target.track_id} · session {review.target.session_id??'unknown'} · raw label {review.target.observed_label??'unknown'} · head {review.head_revision}</p>}
       <h4>Saved assignment history</h4>{review.items.map((r)=><p key={r.operation_id}>Revision {r.review_revision}: {r.study_class??'UNKNOWN'} · {r.actor} · {r.entry_origin} · {r.recorded_at}<br/>{r.reason}</p>)}
     </>}
-    <button type="button" disabled={disabled||pending!==null||reviewDirty||historyLoading||!review||!reviewReady(selectedRun)} onClick={()=>{const selected=selectedRun;if(reviewReady(selected)&&review&&!reviewDirty&&!pending)void loadTargetHistory(selected,review.target.track_id,selectedEvidence??undefined)}}>Reload saved review history</button>
-    {!summaryError&&<button type="button" disabled={disabled||pending!==null||summaryLoading||!reviewReady(selectedRun)} onClick={()=>{if(reviewReady(selectedRun)&&!pending)void loadReviewSummary(selectedRun)}}>Refresh review summary</button>}
+    <div className="review-studio__actions"><button type="button" className="review-studio__secondary" disabled={disabled||pending!==null||reviewDirty||historyLoading||!review||!reviewReady(selectedRun)} onClick={()=>{const selected=selectedRun;if(reviewReady(selected)&&review&&!reviewDirty&&!pending)void loadTargetHistory(selected,review.target.track_id,selectedEvidence??undefined)}}><Icon name="refresh" size={16}/>Reload saved review history</button>
+    {!summaryError&&<button type="button" className="review-studio__secondary" disabled={disabled||pending!==null||summaryLoading||!reviewReady(selectedRun)} onClick={()=>{if(reviewReady(selectedRun)&&!pending)void loadReviewSummary(selectedRun)}}><Icon name="refresh" size={16}/>Refresh review summary</button>}</div>
   </>
   return <ReviewStudio
+    meta={selectedKind==='recorded'&&run?{runId:run.run_id,durationSeconds:run.retention?.duration_seconds??null,acceptedFrames:run.accepted_frames}:undefined}
     modeLabel={selectedKind==='live_segment'?'Stopped live segment · server-observed time':undefined}
-    recording={{title:saved?.name??(selectedKind==='live_segment'?'Stopped live segment review':'Traffic recording review'),kindLabel:selectedKind==='live_segment'?'Live segment':undefined,sourceLabel:selectedKind==='live_segment'?(closedLive?`Closed browser segment · ${closedLive.capture_origin}`:'Select a closed live segment'):(catalog?.inputs.find((item)=>item.input_id===run?.input_id)?.label??(importedRecording?'Imported recording':run?.input_id)??'Select a saved recorded run'),dateLabel:selectedKind==='live_segment'?(closedLive?.observed_start?'Server-observed '+closedLive.observed_start.split('T')[0]:'Server-observed date unavailable'):(importedRecording?'Capture date unknown':run?'Declared '+run.origin.split('T')[0]:'Date unavailable'),durationLabel:selectedKind==='live_segment'?'Partial receive-clock evidence':run?.retention?.duration_seconds!=null?`${run.retention.duration_seconds.toFixed(1)}s ${run.retention.duration_basis==='measured_metadata'?'measured':run.retention.duration_basis==='declared'?'declared':'(basis unknown)'}`:'Duration unavailable',statusLabel:selectedRun?`${selectedRun.state} · partial TEST_ONLY`:'No saved source selected',selection:<div className="review-studio__actions"><label className="review-studio__run-select"><span>Saved recording</span><select aria-label="Review studio saved run" disabled={navigationLocked||dirty} value={selectedKind==='recorded'?runId:''} onChange={(event)=>selectRun(event.target.value)}><option value="">Select saved run</option>{runs.map((r)=><option key={r.run_id} value={r.run_id}>{isImportedRecording(r.input_id)?(catalog?.inputs.find((input)=>input.input_id===r.input_id)?.label??'Imported recording'):r.input_id} · {r.state} · {r.run_id.slice(0,8)}</option>)}</select></label><label className="review-studio__run-select"><span>Closed live segment</span><select aria-label="Review studio closed live segment" disabled={navigationLocked} value={selectedKind==='live_segment'?runId:''} onChange={(event)=>selectRun(event.target.value,'live_segment')}><option value="">Select closed segment</option>{closedLive&&!closedSegments.some((item)=>item.run_id===closedLive.run_id)&&<option value={closedLive.run_id}>{closedLive.run_id.slice(0,8)} · geometry {closedLive.geometry_revision}</option>}{closedSegments.map((item)=><option key={item.run_id} value={item.run_id}>{item.run_id.slice(0,8)} · geometry {item.geometry_revision} · {item.capture_origin}</option>)}</select></label><button type="button" className="review-studio__secondary" disabled={navigationLocked} onClick={()=>refreshClosedSegments()}>Refresh closed segments</button>{closedCursor&&<button type="button" disabled={navigationLocked} onClick={()=>refreshClosedSegments(true)}>More closed segments</button>}</div>}}
+    recording={{title:saved?.name??(selectedKind==='live_segment'?'Stopped live segment review':'Traffic recording review'),kindLabel:selectedKind==='live_segment'?'Live segment':undefined,sourceLabel:selectedKind==='live_segment'?(closedLive?`Closed browser segment · ${closedLive.capture_origin}`:'Select a closed live segment'):(catalog?.inputs.find((item)=>item.input_id===run?.input_id)?.label??(importedRecording?'Imported recording':run?.input_id)??'Select a saved recorded run'),dateLabel:selectedKind==='live_segment'?(closedLive?.observed_start?'Server-observed '+closedLive.observed_start.split('T')[0]:'Server-observed date unavailable'):(importedRecording?'Capture date unknown':run?'Declared '+run.origin.split('T')[0]:'Date unavailable'),durationLabel:selectedKind==='live_segment'?'Partial receive-clock evidence':run?.retention?.duration_seconds!=null?`${run.retention.duration_seconds.toFixed(1)}s ${run.retention.duration_basis==='measured_metadata'?'measured':run.retention.duration_basis==='declared'?'declared':'(basis unknown)'}`:'Duration unavailable',statusLabel:selectedRun?`${selectedRun.state} · partial TEST_ONLY`:'No saved source selected',selection:<div className="review-studio__actions review-studio__actions--fields"><label className="review-studio__run-select"><span>Saved recording</span><select aria-label="Review studio saved run" disabled={navigationLocked||dirty} value={selectedKind==='recorded'?runId:''} onChange={(event)=>selectRun(event.target.value)}><option value="">Select saved run</option>{runs.map((r)=><option key={r.run_id} value={r.run_id}>{isImportedRecording(r.input_id)?(catalog?.inputs.find((input)=>input.input_id===r.input_id)?.label??'Imported recording'):r.input_id} · {r.state} · {r.run_id.slice(0,8)}</option>)}</select></label><label className="review-studio__run-select"><span>Closed live segment</span><select aria-label="Review studio closed live segment" disabled={navigationLocked} value={selectedKind==='live_segment'?runId:''} onChange={(event)=>selectRun(event.target.value,'live_segment')}><option value="">Select closed segment</option>{closedLive&&!closedSegments.some((item)=>item.run_id===closedLive.run_id)&&<option value={closedLive.run_id}>{closedLive.run_id.slice(0,8)} · geometry {closedLive.geometry_revision}</option>}{closedSegments.map((item)=><option key={item.run_id} value={item.run_id}>{item.run_id.slice(0,8)} · geometry {item.geometry_revision} · {item.capture_origin}</option>)}</select></label><button type="button" className="review-studio__secondary ns-btn--icon" aria-label="Refresh closed segments" data-tip="Refresh closed segments" disabled={navigationLocked} onClick={()=>refreshClosedSegments()}><Icon name="refresh" size={16}/></button>{closedCursor&&<button type="button" className="review-studio__secondary" disabled={navigationLocked} onClick={()=>refreshClosedSegments(true)}>More closed segments</button>}</div>}}
     metrics={{movementCoverage:importedRecording?'unconfigured':undefined,tracks:currentSummary?.total_tracks??null,crossings:importedRecording?null:currentSummary?.crossings??null,turns:importedRecording?null:currentSummary?.turns??null,left:importedRecording?null:currentSummary?.left??null,through:importedRecording?null:currentSummary?.through??null,right:importedRecording?null:currentSummary?.right??null,crossing_classes:importedRecording?null:currentSummary?.crossing_classes??null,provenance:summaryError??(selectedKind==='live_segment'?'Saved closed live segment only; current operator heads, separate passage/turn populations. Partial server receive clock and declared browser/fixture origin, not physical capture UTC or field acceptance.':importedRecording?'Measurement packages use their own configured lines, routes and time ranges.':'Actual current operator heads; tracks, crossings and turns are separate populations. Recorded test geometry and declared clock, not field acceptance.')}}
     measurements={importedReview&&!recordingReportPending&&<SavedRecordingMeasurements key={sourceKey??importedReview.run_id} run={importedReview} onReports={()=>navigate('reports')}/>}
     media={media}
@@ -1100,7 +1103,7 @@ function LiveProcessedFrame({ack,currentRun,source,planeOnly=false,onDecoded}:{a
     clearPresentation();setFailure({context:image.context,message:reason})
   }
   const imageStyle:CSSProperties={position:'absolute',inset:0,display:'block',width:'100%',height:'100%',maxHeight:'none',objectFit:'contain'}
-  const stage=<div className={planeOnly?'review-studio__geometry-frame':'review-studio__processing-stage'} data-live-stage="true" style={planeOnly?{position:'relative',width:'100%',height:'100%',overflow:'hidden',background:'#080b0d'}:undefined}>
+  const stage=<div className={planeOnly?'review-studio__geometry-frame':'review-studio__processing-stage'} data-live-stage="true" style={planeOnly?{position:'relative',width:'100%',height:'100%',overflow:'hidden',background:'#000'}:undefined}>
     {displayed&&<img data-live-image="front" data-live-sequence={displayed.ack.result.sequence} src={displayed.url} alt={`Verified displayed live analyzed frame ${displayed.ack.result.frame_id}, sequence ${displayed.ack.result.sequence}`} style={imageStyle} onError={()=>{if(frontRef.current?.url!==displayed.url||latest.current.context!==displayed.context)return;clearPresentation();setFailure({context:displayed.context,message:'Displayed processed JPEG could not be decoded.'})}}/>}
     {pending&&<img data-live-image="candidate" src={pending.url} alt="" aria-hidden="true" style={{...imageStyle,visibility:'hidden',pointerEvents:'none'}} onLoad={(event)=>{
       if(!candidateCurrent(pending))return
@@ -1109,7 +1112,7 @@ function LiveProcessedFrame({ack,currentRun,source,planeOnly=false,onDecoded}:{a
       releaseRetired();retiredUrl.current=frontRef.current?.url??null
       frontRef.current=pending;candidateRef.current=null;setFront(pending);setCandidate(null);setFailure(null);onDecoded?.(pending.ack)
     }} onError={()=>rejectImage(pending,'Processed JPEG could not be decoded.')}/>}
-    {!displayed&&<p role={error?'alert':'status'} style={{position:'absolute',inset:0,display:'grid',placeItems:'center',margin:0,padding:16,color:'#edf5f5',textAlign:'center'}}>{error?'Processed image unavailable: '+error:context?'Verifying processed source image…':'No current verified processed frame. No previous-source image is substituted.'}</p>}
+    {!displayed&&<p role={error?'alert':'status'} style={{position:'absolute',inset:0,display:'grid',placeItems:'center',margin:0,padding:16,color:'var(--ns-muted)',textAlign:'center'}}>{error?'Processed image unavailable: '+error:context?'Verifying processed source image…':'No current verified processed frame. No previous-source image is substituted.'}</p>}
   </div>
   if(planeOnly)return stage
   const result=displayed?.ack.result
@@ -1211,8 +1214,8 @@ function RecordingPlayer({run,surveyOnly=false}:{run:FileRun|null;surveyOnly?:bo
       <video ref={video} controls preload="metadata" src={url} aria-label="Verified retained recording with frame-matched tracking" className="review-studio__playback-video" style={{position:'absolute',inset:0,width:'100%',height:'100%',maxHeight:'none',objectFit:'contain'}}/>
       {!failed&&frame&&content&&<div className="review-studio__playback-content" data-tracking-frame-id={frame.frame_id} data-tracking-session={run.session_id} style={{position:'absolute',left:content.left,top:content.top,width:content.width,height:content.height,pointerEvents:'none'}}>
         <div className="review-studio__playback-overlay" aria-label={`Actual tracking boxes for accepted frame ${frame.frame_id}`}>
-          {frame.objects.map((object,index)=><div key={object.track_id+'/'+index} data-track-id={object.track_id} data-confirmed={String(object.confirmed)} style={{position:'absolute',left:`${object.box[0]*100}%`,top:`${object.box[1]*100}%`,width:`${(object.box[2]-object.box[0])*100}%`,height:`${(object.box[3]-object.box[1])*100}%`,border:`2px ${object.confirmed?'solid':'dashed'} ${object.confirmed?'#168253':'#b67a13'}`,boxSizing:'border-box'}}>
-            <span title={object.track_id} style={{position:'absolute',left:0,top:0,maxWidth:'100%',fontSize:11,lineHeight:1.2,padding:'2px 3px',background:'#0b1f28',color:'#fff',overflow:'hidden',whiteSpace:'nowrap',textOverflow:'ellipsis'}}>{object.label} · #{object.track_id.split(':').pop()}{!object.confirmed?' · tentative':''}{object.observed===false?' · predicted':''}</span>
+          {frame.objects.map((object,index)=><div key={object.track_id+'/'+index} data-track-id={object.track_id} data-confirmed={String(object.confirmed)} style={{position:'absolute',left:`${object.box[0]*100}%`,top:`${object.box[1]*100}%`,width:`${(object.box[2]-object.box[0])*100}%`,height:`${(object.box[3]-object.box[1])*100}%`,border:`2px ${object.confirmed?'solid':'dashed'} ${object.confirmed?'var(--ns-primary)':'var(--ns-data-2)'}`,boxSizing:'border-box'}}>
+            <span title={object.track_id} style={{position:'absolute',left:0,top:0,maxWidth:'100%',fontSize:12,lineHeight:1.3,padding:'0 4px',background:'var(--ns-ground)',color:'var(--ns-text)',fontFamily:'var(--ns-mono)',overflow:'hidden',whiteSpace:'nowrap',textOverflow:'ellipsis'}}>{object.label} · #{object.track_id.split(':').pop()}{!object.confirmed?' · tentative':''}{object.observed===false?' · predicted':''}</span>
           </div>)}
         </div>
       </div>}
@@ -1297,6 +1300,7 @@ function ProcessingObserver({run,paused,surveyOnly=false}:{run:FileRun;paused:bo
   </section>
 }
 
+function mediaClock(seconds:number){const m=Math.floor(seconds/60),s=seconds-m*60;return `${String(m).padStart(2,'0')}:${s.toFixed(3).padStart(6,'0')}`}
 function EvidenceViewer({runId,target,compact=false,liveBinding=null,surveyOnly=false,onEvidenceReady}:{runId:string;target:EvidenceTarget|null;compact?:boolean;liveBinding?:ClosedLiveRunBinding|null;surveyOnly?:boolean;onEvidenceReady?():void}) {
   const evidence=target?.evidence??null
   const key=evidence&&target?`${runId}/${target.track_id}/${evidence.evidence_id}`:null
@@ -1322,21 +1326,50 @@ function EvidenceViewer({runId,target,compact=false,liveBinding=null,surveyOnly=
     return()=>{disposed=true;controller.abort();if(objectUrl)URL.revokeObjectURL(objectUrl)}
   },[key,liveBinding?.run_manifest_sha256])
   if(!target)return <p className="review-studio__feedback" role="status">{surveyOnly?'Select a vehicle to view its image.':'Review-image metadata is not loaded for this target. Reload the saved cohort; no previous target image is used.'}</p>
-  if(!evidence||!key)return <p className="review-studio__feedback" role="status">Representative image unavailable: {target.evidence_unavailable_reason??'unknown'}. Missing or capped images do not imply an assignment; keep the target unresolved when evidence is unclear.</p>
+  if(!evidence||!key)return <div className="review-studio__snapshot-empty" role="status">
+    <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false"><path d="M4 8h3l2-3h6l2 3h3v11H4z" strokeDasharray="3 2"/><path d="m3 3 18 18"/></svg>
+    <strong>{target.evidence_unavailable_reason==='candidate_limit_reached'?'No snapshot stored for this track':'Snapshot unavailable'}</strong>
+    <span>Representative image unavailable: {target.evidence_unavailable_reason==='candidate_limit_reached'?'the run’s snapshot limit was reached (candidate_limit_reached)':target.evidence_unavailable_reason??'unknown'}. Missing or capped images do not imply an assignment; keep the target unresolved when evidence is unclear.</span>
+  </div>
   const box=evidence.bbox_normalized
   const imageAspect=evidence.image_width/evidence.image_height,imageHeightLimit=compact?85:450
+  const validBox=box[2]>box[0]&&box[3]>box[1]
+  const ptsSeconds=evidence.version===2?null:evidence.source_time.pts*evidence.source_time.time_base_num/evidence.source_time.time_base_den
+  // Zoom crop: the box plus margin (at least ~6% of the frame), clamped inside the image, square pixels kept.
+  const bw=box[2]-box[0],bh=box[3]-box[1],cx=(box[0]+box[2])/2,cy=(box[1]+box[3])/2
+  const cropW=Math.min(1,Math.max(bw*2.5,.12)),cropH=Math.min(1,Math.max(bh*2.5,.12*imageAspect))
+  const x0=Math.min(Math.max(0,cx-cropW/2),1-cropW),y0=Math.min(Math.max(0,cy-cropH/2),1-cropH)
+  // Inline position and pointer-events keep the target box inert even if the stylesheet fails to load.
+  const boxStyle:CSSProperties={position:'absolute',pointerEvents:'none',left:`${box[0]*100}%`,top:`${box[1]*100}%`,width:`${bw*100}%`,height:`${bh*100}%`}
+  const zoom=!compact&&current?.state==='ready'&&current.url&&validBox?<div className="review-studio__zoom-frame" aria-hidden="true" style={{aspectRatio:`${cropW*evidence.image_width} / ${cropH*evidence.image_height}`}}>
+    <img src={current.url} alt="" style={{width:`${100/cropW}%`,left:`${-x0/cropW*100}%`,top:`${-y0/cropH*100}%`}}/>
+    {focus&&<div className="review-studio__bbox" style={{left:`${(box[0]-x0)/cropW*100}%`,top:`${(box[1]-y0)/cropH*100}%`,width:`${bw/cropW*100}%`,height:`${bh/cropH*100}%`}}/>}
+  </div>:null
   return <figure style={{margin:0}} aria-label={compact?'Actual retained target evidence thumbnail':'Retained vehicle review evidence'} data-run-id={runId} data-track-id={target.track_id} data-evidence-id={evidence.evidence_id} data-image-state={current?.state??'loading'}>
     {(!current||current.state==='loading'||current.state==='decoding')&&<p role="status">Loading and verifying this target’s retained image…</p>}
     {current?.state==='failed'&&<p className="review-studio__feedback review-studio__feedback--error" role="alert">Image unavailable: {current.error}. No substitute or previous-target photo is shown.</p>}
+    <div className={compact?undefined:'review-studio__snapshot-card'}><div>
     {current?.url&&current.state!=='failed'&&<div className="review-studio__frame-content" data-image-content="true" data-image-aspect={`${evidence.image_width}/${evidence.image_height}`} style={{position:'relative',width:`min(100%, ${imageHeightLimit*imageAspect}px)`,maxWidth:'100%',aspectRatio:`${evidence.image_width} / ${evidence.image_height}`,marginInline:'auto'}}>
       <img key={key} className="review-studio__frame-image" src={current.url} alt={`Actual worker frame ${evidence.frame_id}, selected source track ${evidence.source_track_id}`} style={{display:'block',width:'100%',height:'100%',maxHeight:'none',objectFit:'contain',visibility:current.state==='ready'?'visible':'hidden'}} onLoad={(event)=>{
         const valid=event.currentTarget.naturalWidth===evidence.image_width&&event.currentTarget.naturalHeight===evidence.image_height
         setImage((old)=>old?.key===key?{...old,state:valid?'ready':'failed',error:valid?null:'Encoded dimensions do not match retained evidence.'}:old)
       }} onError={()=>setImage((old)=>old?.key===key?{...old,state:'failed',error:'The retained JPEG could not be decoded.'}:old)}/>
-      {focus&&current.state==='ready'&&<div aria-hidden="true" style={{position:'absolute',pointerEvents:'none',border:'3px solid #ffcf40',boxShadow:'0 0 0 1px #152833',left:`${box[0]*100}%`,top:`${box[1]*100}%`,width:`${(box[2]-box[0])*100}%`,height:`${(box[3]-box[1])*100}%`}}/>}
+      {focus&&current.state==='ready'&&<div aria-hidden="true" className="review-studio__bbox" style={boxStyle}>{!compact&&<span className="review-studio__bbox-tag">#{evidence.source_track_id}</span>}</div>}
     </div>}
-    {!compact&&current?.state==='ready'&&<label style={{display:'inline-flex',alignItems:'center',gap:8,marginTop:8}}><input type="checkbox" checked={focus} onChange={(event)=>setFocus(event.target.checked)}/>Highlight selected target’s retained bounding box</label>}
-    <figcaption style={{...word,fontSize:'.85rem',marginTop:4}}>{compact?`Frame ${evidence.frame_id}`:`Retained evidence · frame ${evidence.frame_id} · track #${evidence.source_track_id}`}</figcaption>
+    {!compact&&current?.state==='ready'&&<label style={{display:'inline-flex',alignItems:'center',gap:8,minHeight:44,marginTop:8}}><input type="checkbox" checked={focus} onChange={(event)=>setFocus(event.target.checked)}/>Highlight selected target’s retained bounding box</label>}
+    </div>
+    {!compact&&<aside className="review-studio__zoom" aria-label="Snapshot details">
+      {zoom&&<div><p className="ns-eyebrow">Zoomed crop</p>{zoom}</div>}
+      <dl className="ns-dl">
+        <dt>Frame</dt><dd className="ns-mono">{evidence.frame_id}</dd>
+        {ptsSeconds!==null&&<><dt>PTS time</dt><dd className="ns-mono">{mediaClock(ptsSeconds)}</dd></>}
+        <dt>Image</dt><dd className="ns-mono">{evidence.image_width}×{evidence.image_height} JPEG</dd>
+        <dt>Size</dt><dd className="ns-mono">{(evidence.image_bytes/1024).toFixed(1)} KB</dd>
+        <dt>Track</dt><dd className="ns-mono">#{evidence.source_track_id}</dd>
+      </dl>
+    </aside>}
+    </div>
+    <figcaption style={word}>{compact?`Frame ${evidence.frame_id}`:`Retained evidence · frame ${evidence.frame_id} · track #${evidence.source_track_id}`}</figcaption>
     {!compact&&!surveyOnly&&<details><summary>Frame details</summary><p style={word}>{evidence.version===2?<>Server receive UTC: {evidence.frame_timestamp_utc}; browser media time {evidence.browser_media_time}s (diagnostic).<br/>Declared origin {evidence.capture_origin} · epoch {evidence.source_epoch} · geometry revision {evidence.geometry_revision}<br/>Geometry SHA256 {evidence.geometry_sha256}; not physical camera capture UTC or native PTS.</>:<>Declared file-origin UTC: {evidence.frame_timestamp_utc} ({evidence.origin_kind}); not authenticated camera capture time.<br/>PTS {evidence.source_time.pts} × {evidence.source_time.time_base_num}/{evidence.source_time.time_base_den} · epoch {evidence.source_time.epoch}</>}<br/>Source dimensions {evidence.source_frame_width}×{evidence.source_frame_height}; retained JPEG {evidence.image_width}×{evidence.image_height}. Raw detector annotations are not operator class confidence.<br/>Run {runId}<br/>Camera {evidence.camera_id}<br/>Session {evidence.session_id}<br/>Track {target.track_id}<br/>Evidence {evidence.evidence_id}<br/>JPEG SHA256 {evidence.image_sha256} · {evidence.image_bytes} bytes</p><p>Private retained evidence, not a continuous timeline or verified seek-to-target mapping. Availability does not prove human review or field accuracy; automated walkthrough entries remain automated.</p></details>}
   </figure>
 }
@@ -1359,9 +1392,9 @@ function PreviewTable({table,surveyOnly=false}:{table:TablePreview;surveyOnly?:b
   return <details>
     <summary>{title}{table.total_rows>table.rows.length?` · ${table.rows.length} of ${table.total_rows} rows`:''}</summary>
     <div style={wrap} role="region" aria-label={title} tabIndex={0}>
-      {table.rows.length===0?<p>No observations available.</p>:<table style={{borderCollapse:'collapse',width:'100%'}}>
-        <thead><tr>{columns.map(({name})=><th key={name} scope="col" style={cell}>{name.replaceAll('_',' ')}</th>)}</tr></thead>
-        <tbody>{table.rows.map((row,index)=><tr key={index}>{columns.map(({name,index:column})=><td key={name} style={cell}>{row[column]===null?'Unknown':String(row[column])}</td>)}</tr>)}</tbody>
+      {table.rows.length===0?<p className="review-studio__empty">No observations available.</p>:<table className="review-studio__preview-table">
+        <thead><tr>{columns.map(({name})=><th key={name} scope="col">{name.replaceAll('_',' ')}</th>)}</tr></thead>
+        <tbody>{table.rows.map((row,index)=><tr key={index}>{columns.map(({name,index:column})=>{const value=row[column];return <td key={name} className={typeof value==='number'?'review-studio__num':undefined}>{value===null?'Unknown':String(value)}</td>})}</tr>)}</tbody>
       </table>}
     </div>
   </details>

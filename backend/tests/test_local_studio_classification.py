@@ -1,0 +1,104 @@
+"""The source Study dashboard dispatches according to each sealed run's classifier."""
+
+import hashlib
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from study_classification.uvh26_detector import ASSET_DIRECTORY, ASSETS, SOURCE_ARCHIVE
+from traffic_api import local_studio
+
+
+class LocalStudioClassificationTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.private = self.root / local_studio.STUDIO_ROOT
+        self.run_directory = self.private / 'runs' / 'f3cb24dc-83e1-4ef2-b30a-590ad2f41efc'
+        self.run_directory.mkdir(parents=True)
+        self.trajectory = self.private / 'trajectory-cache' / ('a' * 64 + '.ndjson')
+        self.tinyclip = self.root / 'vision-openvino/.venv/Scripts/python.exe'
+        self.uvh26 = self.root / ASSET_DIRECTORY / '.venv/Scripts/python.exe'
+        self.run_pilot = local_studio.pilot_runner(self.root, self.tinyclip, {'CUDA_VISIBLE_DEVICES': ''})
+
+    def seal(self, policy):
+        manifest = {} if policy is None else {'recording_pilot_policy': policy}
+        data = json.dumps(manifest).encode()
+        (self.run_directory / 'manifest.json').write_bytes(data)
+        (self.run_directory / 'status.json').write_text(
+            json.dumps({**manifest, 'run_manifest_sha256': hashlib.sha256(data).hexdigest()}),
+            encoding='utf-8',
+        )
+
+    def prepare_uvh26(self, device):
+        assets = self.root / ASSET_DIRECTORY
+        for path in (self.uvh26, assets / '.venv/pyvenv.cfg', assets / SOURCE_ARCHIVE,
+                     *(assets / name for name in ASSETS)):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        (self.root / local_studio.UVH26_RUNTIME_MANIFEST).write_text(
+            json.dumps({'schema_version': 1, 'device': device}), encoding='utf-8',
+        )
+
+    def prepare_tinyclip(self):
+        for path in (self.private / 'tinyclip/model.safetensors',
+                     self.root / '.toolchain/studio-pilot/transformers/__init__.py'):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+
+    def assert_launched(self, interpreter, device):
+        facts = {'sealed': 'fixture'}
+        with (patch.object(local_studio, 'python_command', side_effect=lambda p, args: [str(p), *args]) as command,
+              patch.object(local_studio.subprocess, 'Popen') as launch,
+              patch.object(local_studio, 'ProcessJob')):
+            launch.return_value.__enter__.return_value.wait.return_value = 0
+            self.run_pilot(self.run_directory, self.trajectory, facts, lambda: False)
+        args = command.call_args.args
+        self.assertEqual(args[0], interpreter)
+        self.assertEqual(args[1][1:4], ['--source-checkout', self.run_directory.name, self.trajectory.stem])
+        self.assertEqual(launch.call_args.kwargs['env'].get('ALAIN_UVH26_DEVICE'), device)
+        self.assertEqual(list(self.run_directory.glob('.pilot-request-*.json')), [])
+
+    def test_both_uvh26_policies_use_the_provisioned_device(self):
+        self.prepare_tinyclip()
+        for policy in ('uvh26_query_aware', 'uvh26'):
+            self.seal(policy)
+            for device in ('cuda', 'cpu'):
+                with self.subTest(policy=policy, device=device):
+                    self.prepare_uvh26(device)
+                    self.assert_launched(self.uvh26, device)
+
+    def test_legacy_runs_stay_on_the_existing_tinyclip_interpreter(self):
+        self.prepare_uvh26('cuda')
+        self.prepare_tinyclip()
+        for policy in (None, 'adaptive'):
+            with self.subTest(policy=policy):
+                self.seal(policy)
+                self.assert_launched(self.tinyclip, None)
+
+    def test_missing_uvh26_fails_even_with_legacy_assets_available(self):
+        self.seal('uvh26')
+        self.prepare_tinyclip()
+        with patch.object(local_studio.subprocess, 'Popen') as launch:
+            with self.assertRaisesRegex(RuntimeError, 'provision the UVH-26 classifier'):
+                self.run_pilot(self.run_directory, self.trajectory, {}, lambda: False)
+        launch.assert_not_called()
+
+    def test_legacy_with_no_tinyclip_assets_returns_unavailable(self):
+        self.seal('adaptive')
+        self.prepare_uvh26('cuda')
+        with patch.object(local_studio.subprocess, 'Popen') as launch:
+            self.run_pilot(self.run_directory, self.trajectory, {}, lambda: False)
+        launch.assert_not_called()
+
+    def test_policy_manifest_disagreement_cannot_dispatch_to_either_classifier(self):
+        self.seal('uvh26')
+        status = self.run_directory / 'status.json'
+        status.write_text(status.read_text().replace('uvh26', 'adaptive'), encoding='utf-8')
+        with patch.object(local_studio.subprocess, 'Popen') as launch:
+            with self.assertRaises(ValueError):
+                self.run_pilot(self.run_directory, self.trajectory, {}, lambda: False)
+        launch.assert_not_called()

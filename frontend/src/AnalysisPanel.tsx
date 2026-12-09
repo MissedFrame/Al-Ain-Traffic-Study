@@ -5,6 +5,16 @@ import { analysisFrameAgeMs, staleAnalysisFrameNotice } from './analysisFrameTim
 import { speedNotice } from './speedPresentation'
 import { SpeedSummary } from './SpeedSummary'
 import type { AnalysisSnapshot, AnnotatedFrame, LatestAnalysisResponse, LatestFrameCursor } from './api'
+import { Icon, StatusIcon, VehicleIcon } from './ui/icons'
+import type { StatusState } from './ui/icons'
+
+function analysisStatusState(state: string, apiAvailable: boolean): StatusState {
+  if (!apiAvailable) return 'off'
+  if (state === 'running') return 'ok'
+  if (state === 'error') return 'critical'
+  if (state === 'starting' || state === 'waiting' || state === 'recovering') return 'warning'
+  return 'off'
+}
 
 type Props = {
   surveyOnly?: boolean
@@ -367,8 +377,8 @@ export function AnalysisPanel({ apiAvailable, cameraDesired, analysis, surveyOnl
           {!surveyOnly && <p className="eyebrow">Frame-by-frame detection</p>}
           <h2 id="analysis-heading">Live analysis</h2>
         </div>
-        <span className={`analysis-state analysis-state--${stateText}`} role="status" aria-live="polite">
-          <span className="status-dot" />{apiAvailable ? `Analysis ${stateText}` : 'Analysis status unknown'}
+        <span className={`analysis-state analysis-state--${stateText} ns-status ns-status--${analysisStatusState(stateText, apiAvailable)}`} role="status" aria-live="polite">
+          <StatusIcon state={analysisStatusState(stateText, apiAvailable)} size={16}/>{apiAvailable ? `Analysis ${stateText}` : 'Analysis status unknown'}
         </span>
       </div>
 
@@ -393,7 +403,10 @@ export function AnalysisPanel({ apiAvailable, cameraDesired, analysis, surveyOnl
               onLoad={() => { if (displayFrame) recordDisplayedFrame(displayFrame) }}
             />
           ) : (
-            <div className="analysis-placeholder" role="status">{visibleFrameNotice}</div>
+            <div className="analysis-placeholder" role="status">
+              <Icon name="live" size={32} className="analysis-placeholder__icon"/>
+              <span>{visibleFrameNotice}</span>
+            </div>
           )}
         </div>
 
@@ -438,7 +451,7 @@ export function AnalysisPanel({ apiAvailable, cameraDesired, analysis, surveyOnl
             </div>
             {counts.length > 0 ? (
               <ul className="class-counts" aria-label="Current-frame class counts">
-                {counts.map(([label, count]) => <li key={label}><span>{label}</span><strong>{count}</strong></li>)}
+                {counts.map(([label, count]) => <li key={label}><VehicleIcon kind={label} size={20}/><span>{label}</span><strong>{count}</strong></li>)}
               </ul>
             ) : <p className="empty-copy">{displayFrame ? 'No road users detected in this frame.' : 'Current-frame counts will appear with a fresh frame.'}</p>}
 

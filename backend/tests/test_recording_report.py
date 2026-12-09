@@ -289,7 +289,7 @@ class RecordingReportTests(unittest.TestCase):
             report = (gap_export / 'report.pdf').read_bytes()
             self.assertIn(b'Track totals are unavailable because this selection contains no analyzed frames.', report)
             self.assertNotIn(b'(0 of 1)', report)
-            self.assertNotIn(b'Motor-vehicle detector labels', report)
+            self.assertNotIn(b'Tracks by detector label', report)
             with (gap_export / 'recording_summary.csv').open(encoding='utf-8-sig', newline='') as csv_file:
                 summary = dict(list(csv.reader(csv_file))[1:])
                 self.assertEqual(summary['Track totals availability'], 'unavailable')
@@ -342,7 +342,8 @@ class RecordingReportTests(unittest.TestCase):
 
             pdf = (path / 'report.pdf').read_bytes()
             self.assertTrue(pdf.startswith(b'%PDF-'))
-            for text in (b'Operator study class', b'Measured events by operator study class', b'(Unclassified)'):
+            for text in (b'Operator study class', b'Passages and turns by operator study class', b'(Unclassified)',
+                         b'Line passages: Inbound line', b'Turning movements', b'Data quality and provenance'):
                 self.assertIn(text, pdf)
             for name in (b'(LV)', b'(MV)', b'(HV)', b'(MC)'):
                 self.assertGreaterEqual(pdf.count(name), 2)
@@ -366,9 +367,18 @@ class RecordingReportTests(unittest.TestCase):
             ])
             with (path / 'passage_intervals.csv').open(encoding='utf-8-sig', newline='') as handle:
                 self.assertEqual([row['count'] for row in csv.DictReader(handle)], ['1', '0'])
+            with (path / 'line_counts_by_minute.csv').open(encoding='utf-8-sig', newline='') as handle:
+                minutes = list(csv.DictReader(handle))
+            self.assertEqual({row['coverage'] for row in minutes}, {'observed'})
+            self.assertEqual([(row['interval_start_us'], row['study_class']) for row in minutes
+                              if row['direction'] == 'negative_to_positive' and row['count'] == '1'],
+                             [('0', 'unclassified')])
+            self.assertEqual(sum(int(row['count']) for row in minutes), 1)
             workbook = load_workbook(path / 'study.xlsx', read_only=True)
             try:
-                self.assertEqual(workbook.sheetnames[0], 'Summary')
+                self.assertEqual(workbook.sheetnames[:3], ['Summary', 'Counts', 'Line counts'])
+                self.assertEqual(workbook.sheetnames[-2:], ['Notes', 'Provenance'])
+                self.assertEqual(len(list(workbook['Counts by minute'].values)) - 1, len(minutes))
                 rows = list(workbook['Tracks'].values)
                 self.assertEqual([row[0] for row in rows[1:]], [row['track_id'] for row in csv_tracks])
                 self.assertEqual(workbook['Summary']['B2'].data_type, 's')
@@ -396,7 +406,8 @@ class RecordingReportTests(unittest.TestCase):
             self.assertNotIn('results_sha256', clip_manifest['provenance'])
             self.assertNotIn('automatic_classification', clip_manifest['provenance'])
             self.assertEqual({row['name'] for row in clip_manifest['files']},
-                             {'report.pdf', 'study.xlsx', 'recording_summary.csv', 'tracks.csv', 'track_starts.csv'})
+                             {'report.pdf', 'study.xlsx', 'recording_summary.csv', 'tracks.csv', 'track_starts.csv',
+                              'notes.csv'})
             self.assertIn(b'Operator study class', (clip / 'report.pdf').read_bytes())
             self.assertIn(b'(MC)', (clip / 'report.pdf').read_bytes())
             with self.assertRaisesRegex(RecordingReportError, 'destination_exists'):
@@ -454,26 +465,30 @@ class RecordingReportTests(unittest.TestCase):
                         self.assertEqual(int(rows['Operator study class MV']), 1)
                     pdf = (path / 'report.pdf').read_bytes()
                     self.assertTrue(pdf.startswith(b'%PDF-'))
-                    self.assertIn(f'Results SHA-256 {results_hash}'.encode('ascii'), pdf)
                     self.assertIn(b'Automatic classification pilot', pdf)
                     self.assertIn(b'Field validation pending.', pdf)
                     self.assertIn(b'Operator study class', pdf)
                     pilot_page = next(stream for stream in pdf.split(b'endstream')
                                       if b'Automatic classification pilot' in stream)
-                    self.assertIn(results_hash.encode('ascii'), pilot_page)
                     self.assertIn(b'Field validation pending.', pilot_page)
+                    # Hashes and model identity are bound on the provenance page, not inline with the counts.
+                    provenance_page = next(stream for stream in pdf.split(b'endstream')
+                                           if b'Data quality and provenance' in stream)
+                    self.assertIn(b'(Results SHA-256)', provenance_page)
+                    self.assertIn(results_hash.encode('ascii'), provenance_page)
                     if 'policy_id' in automatic:
-                        self.assertIn(automatic['policy_id'].encode('ascii'), pilot_page)
+                        self.assertIn(automatic['policy_id'].encode('ascii'), provenance_page)
                         self.assertIn(automatic['policy_id'], xlsx_provenance['automatic_classification'])
                         for rows in (csv_summary, xlsx_summary):
                             self.assertEqual(rows['Automatic classification policy'], automatic['policy_id'])
                     else:
-                        self.assertNotIn(b'Automatic classification policy', pilot_page)
+                        self.assertNotIn(b'Pilot policy', provenance_page)
                         for rows in (csv_summary, xlsx_summary):
                             self.assertNotIn('Automatic classification policy', rows)
                     if state == 'exploratory':
-                        self.assertIn(model.encode('ascii'), pilot_page)
-                        self.assertIn(b'Exploratory pilot.', pilot_page)
+                        self.assertIn(model.encode('ascii'), provenance_page)
+                        self.assertIn(b'Automatic classification pilot, exploratory', pilot_page)
+                        self.assertIn(b'(Model estimate, not validated)', pilot_page)
                         self.assertIn(b'(UNKNOWN)', pilot_page)
                         self.assertIn(b'(2)', pilot_page)
                         self.assertEqual(csv_summary['Automatic classification pilot model'], model)
@@ -483,7 +498,7 @@ class RecordingReportTests(unittest.TestCase):
                             self.assertEqual(xlsx_summary[f'Automatic pilot class {name}'], count)
                     else:
                         self.assertIn(b'No verified pilot classification is available', pilot_page)
-                        self.assertNotIn(b'(UNKNOWN)', pdf)
+                        self.assertNotIn(b'Model estimate, not validated', pdf)
                         self.assertNotIn('Automatic pilot class UNKNOWN', csv_summary)
                         self.assertNotIn('Automatic pilot class UNKNOWN', xlsx_summary)
 
@@ -510,3 +525,49 @@ class RecordingReportTests(unittest.TestCase):
                 ['speed', 'Speed segment', 'a_to_b', 'exploratory', '', '1', '', '', ''],
                 ['speed', 'Speed segment', 'b_to_a', 'no_valid_traversals', '', '', '', '', ''],
             ])
+
+    @patch.object(rl_config, 'pageCompression', 0)
+    def test_incomplete_coverage_never_presents_lower_bounds_as_totals(self):
+        facts = recording_facts(self.sessions, self.run)
+        track = facts['tracks'][1]['track_id']
+        events = [{'kind': 'passage', 'line_or_route': 'North', 'direction': 'Inbound', 'elapsed_us': 70_000_000,
+                   'track_id': track, 'study_class': None, 'frame_before': 1, 'frame_after': 2},
+                  {'kind': 'turn', 'line_or_route': 'West → East', 'direction': 'through', 'elapsed_us': 71_000_000,
+                   'track_id': track, 'study_class': None, 'frame_before': 1, 'frame_after': 2}]
+        approaches = [{'key': 'west', 'label': 'West', 'start': [.2, .2], 'end': [.2, .4]},
+                      {'key': 'east', 'label': 'East', 'start': [.8, .2], 'end': [.8, .4]}]
+        measurement = {'events': events, 'source': {'kind': 'fixture'}, 'config': {'turns': {'approaches': approaches}},
+                       'coverage': [{'start_us': 0, 'end_us': 900_000_000, 'observed_us': 600_000_000,
+                                     'status': 'incomplete'}],
+                       'summaries': {'passages': [{'line_or_route': 'North', 'direction': 'Inbound', 'count': 1,
+                                                   'status': 'partial_observation'},
+                                                  {'line_or_route': 'North', 'direction': 'Outbound', 'count': None,
+                                                   'status': 'partial_observation'}],
+                                     'turns': [{'line_or_route': 'West → East', 'direction': 'through',
+                                                'from_approach': 'west', 'to_approach': 'east', 'count': 1,
+                                                'status': 'partial_observation'}], 'speeds': []}}
+        with TemporaryDirectory() as work:
+            path = Path(work) / 'incomplete'
+            write_recording_package(path, facts, source_label='Partial', run=self.run, measurement=measurement)
+            with (path / 'line_counts_by_minute.csv').open(encoding='utf-8-sig', newline='') as handle:
+                minutes = list(csv.DictReader(handle))
+            self.assertEqual({row['coverage'] for row in minutes}, {'incomplete'})
+            # Observed events keep their count; unobserved zeros are blank, never 0.
+            self.assertEqual(sorted({row['count'] for row in minutes}), ['', '1'])
+            pdf = (path / 'report.pdf').read_bytes()
+            lines_page = next(stream for stream in pdf.split(b'endstream') if b'Line passages: North' in stream)
+            # Line and turning tables: no lower bound shown as a count, total or share.
+            totals = lines_page[lines_page.index(b'Line passages: North'):lines_page.index(b'Passages and turns')]
+            self.assertNotIn(b'(1)', totals)
+            self.assertNotIn(b'100.0%', totals)
+            self.assertIn(b'(West)', totals)
+            self.assertIn(b'the events observed so far and the total is n/a', lines_page)
+            workbook = load_workbook(path / 'study.xlsx', read_only=True)
+            try:
+                totals = [row[1:] for row in workbook['Line counts'].values if row and row[0] == 'Total']
+            finally:
+                workbook.close()
+            self.assertEqual(len(totals), 2)
+            for row in totals:
+                self.assertTrue({value for value in row if value is not None} <= {'n/a'}, row)
+                self.assertIn('n/a', row)

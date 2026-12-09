@@ -490,7 +490,7 @@ class PrototypeWorkflowPostgresTests(unittest.TestCase):
 
 @contextmanager
 def controller_boundary_fixture(scenario='complete', *, analysis_slot=None, imported_profile=None,
-                                import_execution_profile=None):
+                                import_execution_profile=None, classification_policy=None):
     """Real controller/validator with no subprocess or PostgreSQL connection.
 
     Identity, worker pipes and ingress/drain responses are boundary doubles.
@@ -619,7 +619,8 @@ def controller_boundary_fixture(scenario='complete', *, analysis_slot=None, impo
                 patch('traffic_api.prototype_run_controller.sqlite3.connect',side_effect=closed_connection):
             kwargs=dict(private_root=root,session_factory=IdentitySession,inputs={'fixture':item,'alternate':alternate},
                 run_config=config,command_factory=command,executor=Executor(),frame_validator=validator,
-                retention_adapter=retain,analysis_slot=analysis_slot,import_execution_profile=import_execution_profile)
+                retention_adapter=retain,analysis_slot=analysis_slot,import_execution_profile=import_execution_profile,
+                classification_policy=classification_policy)
             imported = SimpleNamespace(input_id='import-' + '1' * 32, path=source, label='Imported fixture',
                 input_sha256=sha(source), origin=origin, origin_kind='test')
             if imported_profile is not None:
@@ -682,6 +683,23 @@ class PrototypeControllerBoundaryTests(unittest.TestCase):
             self.assertEqual((final['state'], final['error_code'], final['accepted_frames']),
                              ('failed', 'worker_recording_analysis_profile_rejected', 0))
             self.assertNotIn('worker_trace_sha256', final)
+
+    def test_uvh26_policy_is_sealed_and_returned_to_the_recording_report(self):
+        with controller_boundary_fixture(imported_profile=(6, 1280, 1), classification_policy='uvh26') as fixture:
+            controller = fixture.controller
+            view = controller.import_view(fixture.imported)
+            run_id = controller.start(dict(operation_id=str(uuid4()), input_id=view['input_id'],
+                expected_config_sha256=view['config_sha256']))['run_id']
+            final = self.join_run(fixture, run_id)
+            directory = fixture.root / 'runs' / run_id
+            manifest = json.loads((directory / 'manifest.json').read_bytes())
+            self.assertEqual(final['state'], 'completed')
+            self.assertEqual(manifest['recording_pilot_policy'], 'uvh26')
+            self.assertEqual(controller.resolve_recording_report(run_id)['recording_pilot_policy'], 'uvh26')
+            final['recording_pilot_policy'] = 'adaptive'
+            (directory / 'status.json').write_text(json.dumps(final), encoding='utf-8')
+            with self.assertRaisesRegex(PrototypeRunError, 'run_manifest_conflict'):
+                controller.resolve_recording_report(run_id)
 
     def test_cuda_execution_profile_requires_repaired_imports(self):
         for imported_profile in (None, (4, 640, 3)):

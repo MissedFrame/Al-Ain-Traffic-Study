@@ -79,6 +79,86 @@ accepted for the PostgreSQL 18 image's changed data layout. Do not start that
 example unchanged or move an existing cluster as part of checkout; a separate
 review of PGDATA, persistence and migration is required before using it.
 
+## Start a fresh Review Studio on Windows
+
+After preparing the native PostgreSQL binaries, frontend dependencies, and
+OpenVINO CPU runtime and YOLOv8n model, run **Set Up Local Review Studio** once
+in VS Code. Then use **Start Al Ain Dashboard**. Studio starts on loopback
+and stores imports, runs, and exports in `data/studio`. Its PostgreSQL cluster
+uses loopback port 55437. Live operations continue to use their own database.
+An installation configured with a verified private Studio profile uses that
+profile instead.
+
+The source-checkout Studio starts with an empty recording catalogue. The setup
+task prepares the pinned YOLOv8m-1280 tracker export and the isolated UVH-26
+RT-DETRv2-S classifier. Run setup again and restart the dashboard when upgrading
+an existing checkout. UVH-26 runs on CUDA by default. To provision the CPU
+classifier, run `scripts/setup-local-studio.py --classification --uvh26-device cpu`
+in the backend Python environment. The recording tracker uses OpenVINO CPU with
+an optional CUDA runtime provisioned by adding `--cuda` to setup.
+
+New recording runs use the 10 Hz query-aware UVH-26 profile to assign study
+classes to saved track IDs after tracking. The profile scores one observation
+per 100 ms window and can score up to 128 more frames for unresolved tracks.
+The Results panel shows the classifier, class counts and processing time. Motorcycle
+family conflicts and saved car tracks called heavy vehicles stay `UNKNOWN` for
+review. Previously completed recordings show the original classifier and
+results. Use `--legacy-tinyclip` with setup to restore TinyCLIP assets for pending
+historical recordings. The live camera detector uses its YOLOv8n CPU profile.
+
+## Compare UVH-26 with saved TinyCLIP results
+
+Run **Set Up UVH-26 Benchmark** once in VS Code. It downloads and verifies the
+UVH-26 Majority Voting RT-DETRv2-S checkpoint and upstream code, then provisions
+an isolated PyTorch CUDA environment in `.toolchain/uvh26`. The adapter uses
+the checkpoint's actual class-head size and the published annotation IDs.
+
+Run **Compare UVH-26 with Saved TinyCLIP** and enter a completed recording run
+UUID with an adaptive TinyCLIP receipt. The comparison verifies the retained
+video, native timestamps, saved track geometry and TinyCLIP cohort. UVH-26
+scores full frames and associates detections to existing track IDs. A study
+class requires three agreeing views separated by at least 200 ms, spanning at
+least 500 ms and accounting for at least two thirds of the independent matched
+views. Ambiguous matches and unsupported subtypes can remain `UNKNOWN`.
+
+Open `tracks.csv` for paired labels and reasons, and `summary.json` for class
+counts, transitions, model provenance and runtime. The CSV flags motorcycle
+family disagreements and saved car tracks that UVH-26 calls heavy vehicles for
+visual review. These flags preserve the original classifications and counts.
+Both files are written to a new folder under `output/vision/uvh26/<run-id>/`.
+The benchmark leaves saved Studio
+results untouched. The comparison measures classification coverage and agreement.
+Evaluation of accuracy requires hand-labeled tracks.
+
+## Evaluate the UVH-26 shadow profile and YOLO precision
+
+Run **Compare UVH-26 Shadow with Production** in VS Code with the UUID of a
+completed recording that has full-frame UVH-26 results. The shadow profile
+scores the first observed frame in each 100 ms interval. It merges same-class
+alternatives from a single detector query. A recovery pass adds up to 128
+native frames by default, with up to three selected views per eligible unresolved
+track. It keeps the first-pass assignments and vehicle-family review decisions.
+The new `tracks.csv` and `summary.json` under `output/vision/uvh26-shadow/` contain
+the production, first-pass and recovery results for the same saved track IDs.
+
+Use `--reference-csv PATH` with `scripts/benchmark-uvh26.py --shadow --run-id UUID`
+in the UVH-26 environment to score the same outputs against human review. The
+CSV header is `source_track_id,track_id,study_class`. Take the source ID and
+track UUID from the saved recording's track export. Use `LV`, `MV`, `HV`, `MC`,
+or `UNKNOWN` for unresolved review. Leave unreviewed tracks out of the CSV.
+Coverage and per-class metrics for the supplied tracks appear in the summary.
+Use held-out camera sessions for accuracy and include missed or duplicate tracks
+in a separate full-passage evaluation. Set `--recovery-frames 0` to measure the
+first pass alone, or use a budget up to 512 for experiments.
+
+Run **Benchmark YOLO Recording Precision** to compare FP32 and TF32 on up to 300
+native frames of a saved YOLOv8m-1280 CUDA run. The benchmark reports stage timing,
+confirmed track totals, and per-frame identity, label, and box changes. It saves
+JSON under `output/vision/yolo-precision/`. Run `scripts/benchmark-recording-detector.py`
+without `--max-frames` in the CUDA recording environment to compare the entire clip.
+The benchmark times decoding, detection, and tracking. The shadow classifier and
+precision benchmarks are offline tools.
+
 ## What is deliberately excluded
 
 `.env` and credential variants; all `data/` study state, permissions, recordings,

@@ -57,13 +57,20 @@ def start_local_database():
 def main():
     check_ports()
     try:
-        ensure_studio(ROOT)
+        studio_ready = ensure_studio(ROOT)
     except (StudioStartError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         raise SystemExit(f'Cannot start Al Ain Dashboard: {error}') from None
     build_dashboard()
     start_local_database()
     sys.path.insert(0, str(ROOT / "backend/src"))
     sys.argv = ["traffic_api.remote_dashboard_server"]
+    if not studio_ready:
+        from traffic_api.local_studio import DATABASE_CONFIG
+        if (ROOT / DATABASE_CONFIG).is_file():
+            sys.argv.append("--local-studio")
+        else:
+            print("Review Studio is not set up. Opening Live operations.", flush=True)
+            sys.argv.append("--local-operations")
     runpy.run_module("traffic_api.remote_dashboard_server", run_name="__main__", alter_sys=True)
 
 

@@ -144,11 +144,10 @@ def recover_after_reboot(root, profile, profile_sha):
     print('Recovered the private PostgreSQL startup marker from the previous Windows boot.', flush=True)
 
 
-def ensure_studio(root):
+def ensure_studio(root) -> bool:
     config_path = root / LOCAL_CONFIG
     if not config_path.exists():
-        print('No local Studio profile is configured. Recording and reports require a provisioned Studio.', flush=True)
-        return
+        return False
     config = read_json(config_path)
     profile_path, expected_sha = Path(config['profile']), config['sha256']
     require(profile_path.is_absolute() and profile_path.name == 'decoder-launch.json' and
@@ -171,7 +170,7 @@ def ensure_studio(root):
     if state is not None:
         require(ready(state, expected_sha), 'A different Studio profile owns port 18086. Stop that profile before starting this dashboard.')
         print('Private Studio is ready on localhost.', flush=True)
-        return
+        return True
     interpreter = project / PYTHON
     require(interpreter.is_file() and interpreter.resolve() == interpreter, 'Private Studio Python is unavailable.')
     command = [str(interpreter), '-I', '-S', str(launcher), 'start', '--contract', str(profile_path), '--root-execution-go']
@@ -188,3 +187,4 @@ def ensure_studio(root):
         raise StudioStartError('Private Studio did not start. See the launcher error above.')
     require(ready(identity(), expected_sha), 'Private Studio launched without a matching readiness response.')
     print('Private Studio is ready on localhost.', flush=True)
+    return True

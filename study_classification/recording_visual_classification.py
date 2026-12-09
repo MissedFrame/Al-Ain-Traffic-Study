@@ -17,6 +17,8 @@ from .visual_pilot import MODEL_ID, MODEL_REVISION, MODEL_SHA256, TinyClipScorer
 
 RECEIPT_NAME = 'automatic-classification-v1.json'
 ADAPTIVE_RECEIPT_NAME = 'automatic-classification-v2.json'
+UVH26_RECEIPT_NAME = 'automatic-classification-v3.json'
+UVH26_QUERY_RECEIPT_NAME = 'automatic-classification-v4.json'
 LEGACY_POLICY = 'legacy'
 ADAPTIVE_POLICY = 'adaptive'
 _PUBLISH_LOCK = '.automatic-classification.lock'
@@ -343,7 +345,8 @@ def _publish(path, payload):
 
 def _available_output(directory, name=RECEIPT_NAME):
     crops._owned(directory, directory=True)
-    if any(os.path.lexists(directory / filename) for filename in (RECEIPT_NAME, ADAPTIVE_RECEIPT_NAME)):
+    if any(os.path.lexists(directory / filename) for filename in
+           (RECEIPT_NAME, ADAPTIVE_RECEIPT_NAME, UVH26_RECEIPT_NAME, UVH26_QUERY_RECEIPT_NAME)):
         raise FileExistsError('A saved automatic classification receipt already exists')
     return directory / name
 
@@ -412,6 +415,8 @@ def run_pilot(run_directory, trajectory, track_job, model_dir, *, threads=4, sco
                                             for path in (run_directory, trajectory, track_job))
     output = _available_output(track_job.parent)
     run, tracks, source, fingerprint, report_sha = crops._sealed_inputs(run_directory, trajectory, track_job)
+    if run.get('recording_pilot_policy') in ('uvh26', 'uvh26_query_aware'):
+        raise PilotUnsupported('This recording requires UVH-26 classification')
     scope, observed_sha, index_receipt_sha = _step_one(run, trajectory, track_job, tracks, source, fingerprint, report_sha)
     return _classify_recording(run_directory, trajectory, output, model_dir, run=run, tracks=tracks,
                                references=tracks, source=source, fingerprint=fingerprint, scope=scope,
@@ -428,6 +433,8 @@ def run_observed_pilot(run_directory, trajectory, facts, model_dir, *, threads=4
     adaptive = policy == ADAPTIVE_POLICY
     output = _available_output(trajectory.parent.parent, ADAPTIVE_RECEIPT_NAME if adaptive else RECEIPT_NAME)
     run, source, fingerprint, tracks, references, scope, observed_sha = _observed_inputs(run_directory, trajectory, facts)
+    if run.get('recording_pilot_policy') in ('uvh26', 'uvh26_query_aware'):
+        raise PilotUnsupported('This recording requires UVH-26 classification')
     index_receipt_sha = _index_binding(trajectory, source, fingerprint)
     classify = _classify_adaptive_recording if adaptive else _classify_recording
     return classify(run_directory, trajectory, output, model_dir, run=run, tracks=tracks,

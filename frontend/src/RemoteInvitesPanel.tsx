@@ -267,7 +267,7 @@ export function RemoteInvitesPanel({
           {viewpointFields}
           {children}
         </details> : viewpointFields}
-        <button type="submit" disabled={!ready || !invitationOrigin.trim() || (assignViewpoint && (!selected || !confirmed))}>
+        <button type="submit" className="ns-btn--primary" disabled={!ready || !invitationOrigin.trim() || (assignViewpoint && (!selected || !confirmed))}>
           Create invitation
         </button>
       </form>
@@ -283,7 +283,7 @@ export function RemoteInvitesPanel({
         {items.invites.map((invite) => <li key={invite.invite_id}>
           <span>{cameraName(invite.camera_id)} · {invite.state} · Expires {dateText(invite.expires_at)}</span>
           {invite.state !== 'expired' && invite.state !== 'revoked'
-            && <button type="button" className={secondaryButtonClass} disabled={!ready} onClick={() => void revoke(invite.invite_id)}>Revoke</button>}
+            && <button type="button" className="ns-btn--danger-quiet" disabled={!ready} onClick={() => void revoke(invite.invite_id)}>Revoke</button>}
         </li>)}
       </ul>}
       {downloads.length > 0 && <>

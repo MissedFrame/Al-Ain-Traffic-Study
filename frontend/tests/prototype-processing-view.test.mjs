@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { createHash } from 'node:crypto'
 import vm from 'node:vm'
+import { uiModules } from './uiModules.mjs'
 
 const ts = createRequire(import.meta.url)('typescript')
 const sourceUrl = new URL('../src/PrototypeApp.tsx', import.meta.url)
@@ -129,6 +130,7 @@ function mountParent({ autoDecode = true } = {}) {
     },
   }
   const Fragment = Symbol('Fragment'), jsx = (type, props, key) => ({ type, props: props ?? {}, key })
+  const ui = uiModules({ jsx, jsxs: jsx, Fragment })
   const window = {
     setTimeout(fn, delay) { const id = nextTimer++; timers.set(id, { fn, at: now + delay }); return id },
     clearTimeout(id) { timers.delete(id) },
@@ -188,6 +190,7 @@ function mountParent({ autoDecode = true } = {}) {
         emptyLiveGeometry: () => ({ counting_config: {}, turning_config: {} }) }
       if (name === './RecordingReportPanel') return { RecordingReportPanel: () => null }
       if (name === './RecordingTrajectoryPlayer') return { RecordingTrajectoryPlayer: () => null, SavedRecordingMeasurements: () => null }
+      if (Object.hasOwn(ui, name)) return ui[name]
       throw new Error(`Unexpected production import: ${name}`)
     },
   })

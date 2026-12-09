@@ -1,44 +1,70 @@
+/* Night Shift v2 · turning movements (approach gates, routes, junction schematic). */
 .turning-panel { display: grid; gap: 16px; min-width: 0; }
-.turning-panel .panel-heading { margin-bottom: 0; }
+.turning-panel .panel-heading { align-items: flex-end; margin-bottom: 0; }
+.turning-panel h2 { font-size: 20px; font-weight: 600; }
+.turning-panel h3 { margin: 0; font-size: 16px; font-weight: 600; color: var(--ns-text); }
 .turning-panel p { line-height: 1.5; overflow-wrap: anywhere; }
-.turning-panel h3 { color: #293f4a; }
-.turning-note { margin: 0; font-size: .8rem; color: #60717a; }
-.turning-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.turning-panel label { display: grid; gap: 6px; font-size: .8rem; color: #52636c; font-weight: 700; }
-.turning-panel input, .turning-panel select { width: 100%; min-width: 0; padding: 9px 10px; border: 1px solid #cbd9dc; border-radius: 7px; background: white; color: #203640; font: inherit; font-weight: 450; }
-.turning-panel :is(input, select, summary, [tabindex]):focus-visible { outline: 3px solid #40b9a3; outline-offset: 2px; }
-.turning-panel :is(input, select):disabled { background: #f5f8f8; }
-.turning-panel .turning-checkbox { display: flex; gap: 8px; align-items: center; }
-.turning-panel input[type="checkbox"] { width: 18px; height: 18px; accent-color: #087f72; }
-.turning-panel summary { padding: 8px 0; color: #264e50; font-weight: 700; cursor: pointer; }
-.turning-panel fieldset { display: grid; gap: 12px; min-width: 0; padding: 16px; border: 1px solid #dce7e8; border-radius: 10px; }
-.turning-panel legend { padding: 0 6px; font-size: .83rem; color: #52636c; }
+.turning-note { margin: 0; font-size: 12px; color: var(--ns-muted); }
+button.turning-refresh { display: inline-flex; align-items: center; gap: 8px; }
+
+/* Forms */
+.turning-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
+.turning-panel label { display: grid; gap: 4px; font-size: 12px; color: var(--ns-muted); font-weight: 600; }
+.turning-panel :is(input, select) { width: 100%; min-width: 0; color: var(--ns-text); font-size: 14px; font-weight: 400; }
+.turning-panel .turning-checkbox { display: flex; gap: 8px; align-items: center; min-height: 44px; color: var(--ns-text); font-size: 14px; font-weight: 400; }
+.turning-panel input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--ns-primary); }
+.turning-panel summary { width: fit-content; min-height: 44px; display: flex; align-items: center; padding: 0; color: var(--ns-text); font-weight: 600; cursor: pointer; }
+.turning-panel fieldset { display: grid; gap: 12px; min-width: 0; padding: 16px; border: 1px solid var(--ns-divider); border-radius: var(--ns-radius-panel); background: var(--ns-surface); }
+.turning-panel legend { padding: 0 8px; font-size: 12px; font-weight: 600; color: var(--ns-muted); }
 .turning-panel form { display: grid; gap: 12px; }
 .turning-panel button { justify-self: start; }
 .turning-panel .notice { margin: 0; }
-.turning-config { padding-top: 10px; border-top: 1px solid #e1e9eb; }
-.turning-config > p { margin: 10px 0; }
-.turning-coordinates { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.turning-coordinates { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.turning-coordinates input { font-family: var(--ns-mono); font-variant-numeric: tabular-nums; }
+
+/* Selected revision */
+.turning-summary { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 12px 16px; border: 1px solid var(--ns-divider); border-radius: var(--ns-radius-panel); background: var(--ns-raised); }
+.turning-summary strong { color: var(--ns-primary); }
+.turning-scope { margin: 0; font-size: 14px; color: var(--ns-muted); }
+.turning-scope strong { color: var(--ns-text); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* New revision form */
+.turning-config { padding-top: 12px; border-top: 1px solid var(--ns-divider); }
+.turning-config > p { margin: 12px 0; }
+
+/* Results */
 .turning-results { display: grid; gap: 12px; min-width: 0; }
-.turning-route-layout { display: grid; grid-template-columns: minmax(200px, 280px) minmax(0, 1fr); gap: 18px; align-items: start; }
+.turning-route-layout { display: grid; grid-template-columns: minmax(200px, 280px) minmax(0, 1fr); gap: 24px; align-items: start; }
 .turning-route-layout--overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .turning-diagram-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.turning-diagram { margin: 0; color: #087f72; }
+
+/* Junction schematic: dark road, ice-blue entry and arrows, muted other approaches. */
+.turning-diagram { margin: 0; padding: 8px; color: var(--ns-primary); border: 1px solid var(--ns-divider); border-radius: var(--ns-radius-panel); background: var(--ns-ground); }
 .turning-diagram svg { display: block; width: 100%; }
-.turning-diagram text { font-size: 12px; text-anchor: middle; fill: #293f4a; }
-.turning-diagram figcaption { color: #60717a; font-size: .75rem; text-align: center; line-height: 1.5; }
-.turning-table-wrap { max-width: 100%; overflow-x: auto; border: 1px solid #e1e9eb; border-radius: 9px; }
-.turning-table { width: 100%; border-collapse: collapse; font-size: .76rem; text-align: left; }
-.turning-table caption { text-align: left; padding: 12px; font-weight: 700; color: #293f4a; }
-.turning-table :is(th, td) { padding: 10px; vertical-align: top; color: #40545e; border-top: 1px solid #e1e9eb; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.turning-table thead { background: #f7faf9; }
-.turning-table small { display: block; font-weight: 450; color: #60717a; margin-top: 4px; }
+.turning-diagram__road { fill: var(--ns-raised); stroke: var(--ns-border); stroke-width: 1; }
+.turning-diagram__node { fill: var(--ns-muted); stroke: var(--ns-ground); stroke-width: 2; }
+.turning-diagram__node--entry { fill: var(--ns-primary); }
+.turning-diagram__label { fill: var(--ns-ground); stroke: var(--ns-border); stroke-width: 1; }
+.turning-diagram text { font-family: var(--ns-mono); font-size: 12px; text-anchor: middle; fill: var(--ns-text); font-variant-numeric: tabular-nums; }
+.turning-diagram figcaption { margin-top: 4px; color: var(--ns-muted); font-size: 12px; text-align: center; line-height: 1.5; }
+
+/* Tables */
+.turning-table-wrap { position: relative; max-width: 100%; overflow-x: auto; border: 1px solid var(--ns-divider); border-radius: var(--ns-radius-control); }
+.turning-table-wrap:focus-visible { outline: 2px solid var(--ns-primary); outline-offset: 2px; }
+.turning-table { width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; }
+.turning-table caption { text-align: left; padding: 12px; font-size: 14px; font-weight: 600; color: var(--ns-text); }
+.turning-table :is(th, td) { padding: 8px 12px; vertical-align: top; color: var(--ns-text); border-top: 1px solid var(--ns-divider); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.turning-table thead th { background: var(--ns-raised); color: var(--ns-muted); font-weight: 600; }
+.turning-table tbody th { font-weight: 500; font-family: var(--ns-mono); }
+.turning-table td { font-family: var(--ns-mono); }
+.turning-table small { display: block; margin-top: 4px; font-family: var(--ns-font); font-weight: 400; color: var(--ns-muted); font-size: 12px; }
+/* Count columns right-aligned; the coverage column in the interval table stays left. */
+.turning-table--counts :is(td, thead th:not(:first-child)),
+.turning-table--intervals :is(td:not(:nth-of-type(1)), thead th:nth-child(n+3)) { text-align: right; }
+.turning-table--intervals td:nth-of-type(1) { font-family: var(--ns-font); color: var(--ns-muted); }
 .turning-table--counts { min-width: 570px; }
 .turning-table--intervals { min-width: 760px; }
-.turning-scope { margin: 0; font-size: .85rem; color: #40545e; }
-.turning-summary { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
-.turning-summary strong { color: #087f72; }
-.turning-summary span { font-size: .8rem; }
+
 @media (max-width: 960px) {
   .turning-route-layout--overview { grid-template-columns: 1fr; }
 }
@@ -47,8 +73,13 @@
   .turning-diagram { max-width: 300px; width: 100%; justify-self: center; }
 }
 @media (max-width: 620px) {
+  .turning-panel .panel-heading { align-items: flex-start; gap: 12px; }
   .turning-diagram-grid { grid-template-columns: 1fr; }
   .turning-controls { grid-template-columns: 1fr; }
   .turning-coordinates { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .turning-panel fieldset { padding: 12px; }
+  .turning-panel button[type="submit"] { justify-self: stretch; }
+}
+@media (forced-colors: active) {
+  .turning-diagram__node--entry { fill: Highlight; }
 }

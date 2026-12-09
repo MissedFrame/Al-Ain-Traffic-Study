@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import Hls from 'hls.js'
 import type { CameraSnapshot } from './api'
+import { StatusIcon } from './ui/icons'
+import type { StatusState } from './ui/icons'
 
 export type PlaybackState =
   | 'off'
@@ -32,6 +34,13 @@ const startupTimeoutMs = 12_000
 const maxReconnects = 5
 const retryBaseMs = 750
 const retryMaxMs = 12_000
+
+const playbackStatus: Record<PlaybackState, StatusState> = {
+  off: 'off', stopped: 'off', paused: 'off', hidden: 'off',
+  waiting: 'warning', connecting: 'warning', stale: 'warning', reconnecting: 'warning',
+  live: 'ok',
+  unknown: 'critical', unsupported: 'critical', error: 'critical',
+}
 
 export function LiveCameraPlayer({ camera, stream, apiAvailable, onPlaybackState, onPlaybackFpsChange }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -360,8 +369,8 @@ export function LiveCameraPlayer({ camera, stream, apiAvailable, onPlaybackState
           <p className="eyebrow">Local camera preview</p>
           <h2 id="feed-heading">{cameraName}</h2>
         </div>
-        <span className={`feed-status feed-status--${playbackState}`} role="status" aria-live="polite">
-          <span className="status-dot" />{statusLabel[playbackState]}
+        <span className={`feed-status feed-status--${playbackState} ns-status ns-status--${playbackStatus[playbackState]}`} role="status" aria-live="polite">
+          <StatusIcon state={playbackStatus[playbackState]} size={16}/>{statusLabel[playbackState]}
         </span>
       </div>
       <div className="feed-preview-control">
