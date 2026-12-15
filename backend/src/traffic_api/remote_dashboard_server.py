@@ -195,7 +195,8 @@ def main():
         root = Path(__file__).resolve().parents[3]
         studio = None
         if studio_socket is not None:
-            from traffic_api.local_studio import create_local_studio
+            from traffic_api.local_studio import create_local_studio, studio_database
+            stack.enter_context(studio_database(root))
             studio = (create_local_studio(root), studio_socket)
             print("Local Review Studio uses the separate database in data/studio.", flush=True)
         ingress = DashboardIngress(create_app(enable_remote=True), root / "frontend" / "dist",

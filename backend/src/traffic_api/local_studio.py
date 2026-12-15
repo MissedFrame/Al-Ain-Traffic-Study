@@ -17,6 +17,7 @@ from sqlalchemy.orm import sessionmaker
 from traffic_api.analysis import AnalysisSupervisor
 from traffic_api.live_frame_protocol import AnalysisSlot
 from traffic_api.live_run_controller import LiveRunController
+from traffic_api.local_postgres import managed_postgres
 from traffic_api.models import Camera, ModelVersion, Site
 from traffic_api.process_job import ProcessJob
 from traffic_api.prototype_app import create_prototype_app
@@ -80,16 +81,9 @@ def verify_database(connection, private):
         raise RuntimeError('Review Studio database identity differs from this checkout')
 
 
-def start_database(root):
+def studio_database(root):
     private = root / STUDIO_ROOT
-    data = private / 'postgres'
-    if not (data / 'PG_VERSION').is_file():
-        raise RuntimeError('Initialize the Review Studio database before launching')
-    pg_ctl = root / '.toolchain/postgresql/pgsql/bin/pg_ctl.exe'
-    command = [str(pg_ctl), '-D', str(data)]
-    if subprocess.run([*command, 'status'], capture_output=True).returncode:
-        subprocess.run([*command, '-l', str(private / 'postgres.log'), '-o',
-                        f'-h 127.0.0.1 -p {DB_PORT}', '-w', 'start'], check=True)
+    return managed_postgres(root, private / 'postgres', DB_PORT, private / 'postgres.log')
 
 
 def uvh26_runtime(root):
@@ -223,7 +217,6 @@ def create_local_studio(root):
     private = (root / STUDIO_ROOT).resolve()
     if private != root / STUDIO_ROOT:
         raise RuntimeError('Review Studio requires a private directory inside this checkout')
-    start_database(root)
     config = json.loads((root / DATABASE_CONFIG).read_text(encoding='utf-8-sig'))
     engine = create_engine(database_url(config['password']), pool_pre_ping=True,
                            connect_args={'connect_timeout': 3})

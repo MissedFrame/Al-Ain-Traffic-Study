@@ -1,20 +1,19 @@
 """Opt-in actual migrated PostgreSQL integration; no ORM-created schema or media.
 
-Root must supply TEST_DATABASE_URL for its disposable migrated database. Rows use
-new cameras/sessions; immutable evidence is retained until root removes that DB.
+The test runner supplies a disposable database at the observation-time revision.
 """
 from concurrent.futures import ThreadPoolExecutor
 import copy
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
-import os
 from pathlib import Path
 import tempfile
 from threading import Barrier
 import unittest
 from uuid import uuid4, UUID
 
-from sqlalchemy import create_engine, select, func, text, inspect, insert, update, delete
+from postgres_test_helper import migrated_engine
+from sqlalchemy import select, func, text, inspect, insert, update, delete
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from study_tools.contracts import new_study
@@ -27,11 +26,10 @@ from traffic_api.study_snapshot import snapshot_events
 from traffic_api.study_live_speed import compute_postgresql_speed
 
 
-@unittest.skipUnless(os.environ.get('TEST_DATABASE_URL'), 'Explicit root-owned migrated private PostgreSQL required')
 class SpeedTimingPostgresTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.engine = create_engine(os.environ['TEST_DATABASE_URL'])
+        cls.engine = migrated_engine('speed_timing')
         cls.sessions = sessionmaker(bind=cls.engine, expire_on_commit=False)
         with cls.sessions() as db:
             if db.execute(text('SELECT version_num FROM alembic_version')).scalar_one() != '0a9c72de4b61':

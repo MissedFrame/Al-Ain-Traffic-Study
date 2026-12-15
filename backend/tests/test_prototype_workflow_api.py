@@ -178,14 +178,13 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import timedelta
 import asyncio
-import os
 from threading import Barrier, Lock
-from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select, text
+from postgres_test_helper import migrated_engine
+from sqlalchemy import select, text
 from sqlalchemy.orm import sessionmaker
 from traffic_api.models import (Site, Camera, VehicleClass, VehicleTrack, CountingLine,
     TurningConfiguration, TurningSession, PassageEvent, TurningEvent, OperatorReview)
@@ -208,22 +207,12 @@ class PrototypeWorkflowPostgresTests(unittest.TestCase):
     """
     @classmethod
     def setUpClass(cls):
-        url=os.environ.get('TEST_DATABASE_URL')
-        if not url: raise RuntimeError('Explicit ROOT-owned native1b private TEST_DATABASE_URL required')
-        parsed=urlsplit(url)
-        if not parsed.scheme.startswith('postgresql') or parsed.hostname!='127.0.0.1' or parsed.port!=55437:
-            raise RuntimeError('Prototype workflow tests require ROOT private loopback55437')
-        cls.engine=create_engine(url)
+        cls.engine = migrated_engine('prototype_demo')
         cls.sessions=sessionmaker(bind=cls.engine,expire_on_commit=False)
         try:
             with cls.sessions() as db:
                 if db.execute(text('SELECT version_num FROM alembic_version')).scalar_one()!='1b0d83ef5c72':
                     raise AssertionError('Native1b migration required; metadata creation is insufficient')
-                if db.execute(text('SELECT current_database(),current_user,inet_server_port()')).one()!=(
-                        'prototype_demo','prototype_owner',55437):
-                    raise AssertionError('Actual private PG identity mismatch')
-                if (parsed.path.lstrip('/'),parsed.username)!=('prototype_demo','prototype_owner'):
-                    raise AssertionError('Explicit URL disagrees with owned database identity')
         except Exception:
             cls.engine.dispose();raise
 

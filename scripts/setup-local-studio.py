@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'backend/src'))
 from traffic_api.local_studio import (  # noqa: E402
     CUDA_RUNTIME_MANIFEST, DATABASE_CONFIG, DB_NAME, DB_PORT, DB_ROLE, LOCAL_MODEL_MANIFEST, STUDIO_ROOT,
-    UVH26_RUNTIME_MANIFEST, adaptive_model, database_url, digest, prepare_cuda_manifest, start_database,
+    UVH26_RUNTIME_MANIFEST, adaptive_model, database_url, digest, prepare_cuda_manifest, studio_database,
     verify_database,
 )
 from traffic_api.prototype_run_controller import _atomic
@@ -87,6 +87,31 @@ def prepare_legacy_tinyclip(private):
     print('Verified the offline TinyCLIP classification assets.')
 
 
+def migrate_studio(private, data, credentials):
+    with psycopg.connect(host='127.0.0.1', port=DB_PORT, dbname='postgres', user='studio_admin',
+                         password=credentials['admin_password'], connect_timeout=3, autocommit=True) as connection:
+        actual = connection.execute("SELECT current_setting('data_directory')").fetchone()[0]
+        if Path(actual).resolve() != data:
+            raise SystemExit('Port 55437 is in use by a different PostgreSQL cluster')
+        if not connection.execute('SELECT 1 FROM pg_roles WHERE rolname = %s', (DB_ROLE,)).fetchone():
+            connection.execute(sql.SQL('CREATE ROLE {} LOGIN PASSWORD {}').format(
+                sql.Identifier(DB_ROLE), sql.Literal(credentials['password'])))
+        connection.execute(sql.SQL('GRANT pg_read_all_settings TO {}').format(sql.Identifier(DB_ROLE)))
+        if not connection.execute('SELECT 1 FROM pg_database WHERE datname = %s', (DB_NAME,)).fetchone():
+            connection.execute(sql.SQL('CREATE DATABASE {} OWNER {}').format(
+                sql.Identifier(DB_NAME), sql.Identifier(DB_ROLE)))
+    engine = create_engine(database_url(credentials['password']), connect_args={'connect_timeout': 3})
+    try:
+        with engine.begin() as connection:
+            verify_database(connection, private)
+            config = Config(str(ROOT / 'backend/alembic.ini'))
+            config.set_main_option('script_location', str(ROOT / 'backend/migrations'))
+            config.attributes['connection'] = connection
+            command.upgrade(config, 'head')
+    finally:
+        engine.dispose()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--classification', action='store_true', help='Provision UVH-26 for new recording classifications')
@@ -121,29 +146,8 @@ def main():
                             '--encoding=UTF8', '--locale=C'], check=True)
         finally:
             password_path.unlink(missing_ok=True)
-    start_database(ROOT)
-    with psycopg.connect(host='127.0.0.1', port=DB_PORT, dbname='postgres', user='studio_admin',
-                         password=credentials['admin_password'], connect_timeout=3, autocommit=True) as connection:
-        actual = connection.execute("SELECT current_setting('data_directory')").fetchone()[0]
-        if Path(actual).resolve() != data:
-            raise SystemExit('Port 55437 is in use by a different PostgreSQL cluster')
-        if not connection.execute('SELECT 1 FROM pg_roles WHERE rolname = %s', (DB_ROLE,)).fetchone():
-            connection.execute(sql.SQL('CREATE ROLE {} LOGIN PASSWORD {}').format(
-                sql.Identifier(DB_ROLE), sql.Literal(credentials['password'])))
-        connection.execute(sql.SQL('GRANT pg_read_all_settings TO {}').format(sql.Identifier(DB_ROLE)))
-        if not connection.execute('SELECT 1 FROM pg_database WHERE datname = %s', (DB_NAME,)).fetchone():
-            connection.execute(sql.SQL('CREATE DATABASE {} OWNER {}').format(
-                sql.Identifier(DB_NAME), sql.Identifier(DB_ROLE)))
-    engine = create_engine(database_url(credentials['password']), connect_args={'connect_timeout': 3})
-    try:
-        with engine.begin() as connection:
-            verify_database(connection, private)
-            config = Config(str(ROOT / 'backend/alembic.ini'))
-            config.set_main_option('script_location', str(ROOT / 'backend/migrations'))
-            config.attributes['connection'] = connection
-            command.upgrade(config, 'head')
-    finally:
-        engine.dispose()
+    with studio_database(ROOT):
+        migrate_studio(private, data, credentials)
     print('Review Studio database is ready.')
     if args.classification:
         prepare_recording_detector(args.cuda)

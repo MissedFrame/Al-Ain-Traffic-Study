@@ -9,12 +9,35 @@ from __future__ import annotations
 import os
 import re
 import uuid
+from contextvars import ContextVar
+from unittest import SkipTest
 from contextlib import contextmanager
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
 from traffic_api.models import Base
+
+
+# The direct-write suites never use a caller's URL. Only the test runner
+# supplies engines for these specific revisions in a verified scratch cluster.
+_migrated = ContextVar("migrated_test_engines", default=None)
+
+
+@contextmanager
+def migrated_targets(engines):
+    token = _migrated.set(engines)
+    try:
+        yield
+    finally:
+        _migrated.reset(token)
+
+
+def migrated_engine(database):
+    engines = _migrated.get()
+    if engines is None:
+        raise SkipTest("Use scripts/run-backend-tests.py for disposable migration-specific databases")
+    return engines[database]
 
 
 @contextmanager

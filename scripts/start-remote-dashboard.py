@@ -1,5 +1,6 @@
 """VS Code task entry point for the compiled owner dashboard and visitor port."""
 
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import runpy
@@ -38,20 +39,16 @@ def build_dashboard():
     subprocess.run([npm, "run", "build"], cwd=ROOT / "frontend", env=env, check=True)
 
 
-def start_local_database():
+def local_database():
     bin_dir = ROOT / ".toolchain/postgresql/pgsql/bin"
     if os.name != "nt" or not (bin_dir / "pg_ctl.exe").is_file():
         print("Using the PostgreSQL server configured in .env", flush=True)
-        return
+        return nullcontext()
     data = ROOT / "data/postgres"
     if not (data / "PG_VERSION").is_file():
         raise SystemExit("Initialize or configure PostgreSQL using the existing project setup before launching.")
-    command = [str(bin_dir / "pg_ctl.exe"), "-D", str(data)]
-    status = subprocess.run([*command, "status"], capture_output=True, check=False)
-    if status.returncode != 0:
-        log = ROOT / "data/logs/postgres.log"
-        log.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run([*command, "-l", str(log), "-o", "-h 127.0.0.1 -p 5432", "start"], check=True)
+    from traffic_api.local_postgres import managed_postgres
+    return managed_postgres(ROOT, data, 5432, ROOT / "data/logs/postgres.log")
 
 
 def main():
@@ -61,7 +58,6 @@ def main():
     except (StudioStartError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         raise SystemExit(f'Cannot start Al Ain Dashboard: {error}') from None
     build_dashboard()
-    start_local_database()
     sys.path.insert(0, str(ROOT / "backend/src"))
     sys.argv = ["traffic_api.remote_dashboard_server"]
     if not studio_ready:
@@ -71,7 +67,8 @@ def main():
         else:
             print("Review Studio is not set up. Opening Live operations.", flush=True)
             sys.argv.append("--local-operations")
-    runpy.run_module("traffic_api.remote_dashboard_server", run_name="__main__", alter_sys=True)
+    with local_database():
+        runpy.run_module("traffic_api.remote_dashboard_server", run_name="__main__", alter_sys=True)
 
 
 if __name__ == "__main__":

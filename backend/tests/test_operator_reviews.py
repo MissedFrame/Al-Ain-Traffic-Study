@@ -1,7 +1,7 @@
 """Actual migrated private-PG review primitive and in-process injectable API.
 
-Requires ROOT's explicit TEST_DATABASE_URL and native1b migration evidence. No
-create_all, normal mainapp, worker, media, deletion of prior rows or services.
+The runner supplies a disposable prototype database migrated to native1b.
+No create_all, normal mainapp, worker or media.
 """
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -9,15 +9,14 @@ import copy
 from datetime import datetime, timezone
 import hashlib
 import json
-import os
 from threading import Barrier
 import unittest
-from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select, func, text, inspect, insert, update, delete
+from postgres_test_helper import migrated_engine
+from sqlalchemy import select, func, text, inspect, insert, update, delete
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 from traffic_api.models import Site, Camera, ModelVersion, VehicleClass, AnalysisSession, VehicleTrack, OperatorReview
@@ -58,21 +57,12 @@ class OperatorReviewRouteOnlyTests(unittest.TestCase):
 class OperatorReviewPostgresTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        url = os.environ.get('TEST_DATABASE_URL')
-        if not url:
-            raise RuntimeError('Explicit ROOT-owned native migrated private TEST_DATABASE_URL required; no skip-pass')
-        parsed = urlsplit(url)
-        if not parsed.scheme.startswith('postgresql') or parsed.hostname != '127.0.0.1' or parsed.port != 55437:
-            raise RuntimeError('Review qualification requires the new private loopback55437 target')
-        cls.engine = create_engine(url)
+        cls.engine = migrated_engine('prototype_demo')
         cls.sessions = sessionmaker(bind=cls.engine, expire_on_commit=False)
         try:
             with cls.sessions() as db:
                 if db.execute(text('SELECT version_num FROM alembic_version')).scalar_one() != '1b0d83ef5c72':
                     raise AssertionError('Actual root Alembic1b migration required; ORM metadata is not migration proof')
-                if db.execute(text('SELECT current_database(),current_user,inet_server_port()')).one() != (
-                        parsed.path.lstrip('/'), parsed.username, 55437):
-                    raise AssertionError('Private database identity differs from explicit test URL')
                 triggers = set(db.execute(text("SELECT tgname FROM pg_trigger WHERE tgrelid='operator_reviews'::regclass AND NOT tgisinternal")).scalars())
                 if not {'immutable_operator_reviews', 'coherent_operator_review_target'} <= triggers:
                     raise AssertionError('Native immutable/coherent-target migration triggers are missing')
@@ -85,7 +75,7 @@ class OperatorReviewPostgresTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls.engine.dispose()  # ROOT retains/removes the disposable DB; no evidence-row cleanup.
+        cls.engine.dispose()
 
     def setUp(self):
         namespace = uuid4().hex
