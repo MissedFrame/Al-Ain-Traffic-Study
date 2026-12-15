@@ -1,138 +1,197 @@
-# Al Ain Traffic Data Collection
+# Al Ain Traffic Study
 
-Local camera capture, CPU OpenTrafficCam detection/tracking, site/camera registration and PostgreSQL track storage for the Al Ain traffic study.
+**Version-1.0.3** · [System architecture and operations handbook (PDF, 28 pages)](output/pdf/Al-Ain-Traffic-Study-Handbook.pdf) · [Windows installation](#install-on-windows) · [Troubleshooting](#troubleshooting)
 
-Run **Start Al Ain Dashboard** in VS Code and open `http://127.0.0.1:8000/`. The full dashboard combines the redesigned Recordings, Review, Results, and Reports pages with Live operations for the host camera, site setup, passage and turning counts, and the capture study workbench. [Visitor camera recording](docs/REMOTE_CAMERA.md) uses a dedicated forwardable port.
+The Al Ain Traffic Study dashboard combines **Live operations** and **Review Studio**. Use it to track vehicles from a camera or an imported recording, count directional crossings and turns, review vehicle classes, and export the evidence behind a report.
 
-For [live vehicle class estimates](docs/LIVE_UVH.md), open **Live operations** and enable **Live class estimates (UVH-26)** while stopped. The host tracks on the CPU and estimates classes on the GPU. For a camera-free comparison run **Test Live Analysis (90s + 180s simulated camera)** in VS Code. Both clips must already be available locally. The simulation uses the demo divider, bus/truck continuity and 10 Hz previews. Live cameras start with these options off. See the [audit implementation and verification](docs/AUDIT_IMPLEMENTATION.md) and [closed-session exports](docs/LIVE_UVH_EXPORT.md).
+A track ID identifies a tracked object within a session. Use crossings of a configured line for traffic volume and ordered gate crossings for turns. Automatic classes are provisional. Field acceptance still requires independent counts and reviewed Al Ain labels.
 
-The **Review Studio** features in the full dashboard include recorded-video tracking overlays, explicitly started browser-camera CPU analysis, operator-drawn counting and turning geometry, review-assisted LV/MV/HV/MC assignments, and reports from saved recordings or eligible stopped live segments. A provisioned recording profile can run YOLO detection on an NVIDIA GPU and publish exploratory automatic classes and exports from the same saved Results snapshot. These features use the configured private Studio service on port `18086`. See the [Version 1.0.1 release notes](docs/releases/Version-1.0.1.md) and [system overview](docs/SYSTEM_OVERVIEW.md).
+## Start an existing installation
 
-Experimental [CPU section-speed tracking](docs/LIVE_SPEED.md) now connects source video timestamps, two explicit measurement gates, immutable PostgreSQL evidence, and live per-track speed plus saved N/mean/P85. It is disabled until a calibration is configured. The reviewed [implementation summary](docs/evidence/SPEED_TRACKER_IMPLEMENTATION_2026_11_12.md) documents the supplied Short test. Its synthetic distance cannot establish actual road speeds or field acceptance. Raw videos, annotated frames and the embedded-video review remain local and are not redistributed here.
+1. Open the repository root in VS Code. Run **Tasks: Run Task** from the Command Palette and select **Start Al Ain Dashboard** once.
+2. Wait for the relay, frontend build and API startup. Open the [owner dashboard](http://127.0.0.1:8000/). Confirm that **Live operations**, **Recordings**, **Review**, **Results** and **Reports** are available. Camera capture starts only on request.
+3. To shut down, finish active recordings, select **Stop all** for live capture and wait for pending writes. Save any provisional report you need before restarting. Use **Tasks: Terminate Task** to stop the dashboard/API and media relay tasks. If needed, stop the live database with `.\scripts\stop-postgres.ps1` after its clients exit.
 
-[Study speed reporting](docs/LIVE_SPEED_REPORTS.md) connects saved experimental measurements to frozen study snapshots and draft PDF, Excel and CSV outputs. New schema4 selections use mapped completion observation time; measurements without retained timing enter a separate ingestion-scoped diagnostic population. Historical schema3 snapshots retain ingestion-time selection. Camera/session/calculation/direction populations stay separate. This experimental subsystem remains outside the current prototype's speed-excluded workflow.
+For an upgrade, stop the tasks first, back up local data and keep your existing `.env`. Refresh the submodule and locked dependencies, apply pending migrations to the intended live database, and rerun the [Studio setup](#5-set-up-review-studio) for your device. Skip new-cluster initialization.
 
-## Project report and repository contents
+## Features in Version-1.0.3
 
-The detailed progress report covers the presentation requirements, architecture and reasons for the stack, current capabilities, evidence and remaining acceptance work: [editable Word report](docs/reports/2026-11-12/Al_Ain_Project_Progress_Report_2026-11-12.docx) and [Markdown report](docs/reports/2026-11-12/Al_Ain_Project_Progress_Report_2026-11-12.md). It is a dated snapshot prepared before the initial repository publication; its Git/runtime observations describe that inspection, not a continuing service monitor.
+| Workflow | What you can do |
+| --- | --- |
+| [Live operations](docs/LIVE_ANALYSIS.md) | Register a site and camera, track vehicles with YOLOv8n and OpenVINO on the CPU, draw counting lines and turning gates, and inspect image quality, frame gaps and processing rate. |
+| [Live class estimates](docs/LIVE_UVH.md) | Run UVH-26 RT-DETRv2-S on a CUDA GPU alongside CPU tracking. Inspect the detector label, provisional class and supporting views for each confirmed vehicle. |
+| [Tracking and performance experiments](docs/LIVE_PROFILES.md) | Draw a divider along a visible median, enable bus/truck continuity or cap previews at 10 Hz. Compare the default `standard` profile with `review`, `performance` and `rectangular`. The rectangular detector uses 640 × 384 input. |
+| [Recording analysis](docs/SOURCE_CHECKOUT.md#start-a-fresh-review-studio-on-windows) | Track imported video with YOLOv8m at 1280 input. New local Studio runs use the 10 Hz query-aware UVH-26 profile on saved track IDs, with extra samples for unresolved tracks. Earlier runs retain their original results. |
+| [Review and evidence](docs/RECORDING_REVIEW_EVIDENCE.md) | Inspect tracking overlays and review classes for light vehicles (LV), medium vehicles (MV), heavy vehicles (HV) and motorcycles (MC). Extract selected frames or a verified log archive. Weak or conflicting evidence can remain `UNKNOWN`. |
+| [Reports and exports](docs/LIVE_UVH_EXPORT.md) | Export saved recording results as PDF, Excel and CSV. Download a separate ZIP for a closed live session with event details, a ranked review queue and a checksum manifest. Optional second opinions leave the original counts intact. |
 
-This repository contains application source, tests, dependency locks, configuration examples, documentation and pinned upstream source. Machine-local secrets, databases, study records, footage, generated diagnostics, downloaded runtimes, model weights and executable binaries are excluded and preserved on the development PC. Start with [fresh-checkout prerequisites and publication boundaries](docs/SOURCE_CHECKOUT.md). Clone with `--recurse-submodules` to retrieve the pinned OTVision source.
+Additional workflows include [browser camera invitations](docs/REMOTE_CAMERA.md), [experimental section speed](docs/LIVE_SPEED.md) using two gates and a measured distance, and [offline review and calibration](docs/LOCAL_CLASSIFIER.md). The [blind review worksheet](docs/LIVE_PROFILES.md#human-review-and-training) hides predictions while reviewers label vehicles. Training and calibration require a separate, approved dataset.
 
-The local live camera profile uses **OpenVINO CPU inference** with **YOLOv8n FP32 at 640 input**. The experimental three-request CPU pipeline supports ordered tracking with owned buffers. The [November 9 CPU follow-up](docs/CPU_30FPS_FOLLOWUP_2026_11_09.md) and [earlier 20 FPS implementation](docs/CPU_20FPS_IMPLEMENTATION_2026_11_09.md) document that live performance work. Imported recording analysis has a separate 1280-pixel YOLOv8m profile with CPU or CUDA detection. Live study-class prediction still requires an approved classifier bundle and representative validation.
+## Install on Windows
 
-The [LV/MV/HV/MC execution plans](docs/training-plans/README.md) cover the next
-classification work: dataset and taxonomy, annotation, CPU training, live
-integration, database/API/dashboard changes, and validation. Dataset,
-annotation and offline training tools are available; live study classification
-and representative model acceptance remain pending.
+Use a Windows x64 host, VS Code, Git with submodule support and PowerShell. After cloning, run the remaining commands from the project root in the same PowerShell session. Stop if a step fails. This is a source checkout. Plan disk space for downloaded models, recordings, databases and retained worker logs. The setup below follows the repository scripts. A full installation on a clean PC has yet to be verified.
 
-[Durable assessment storage](docs/DURABLE_ASSESSMENT_STORAGE.md) adds a local
-SQLite journal, immutable PostgreSQL model history, safe track attachment and
-read APIs. Generic labels remain separate; an approved real classifier is still
-required before enabling study predictions. Camera capture remains explicit.
-
-The [validation and release tools](docs/VALIDATION_RELEASE_TOOLS.md) score explicit
-passage inventories and inspect preliminary readiness without starting capture
-or activating a model. Synthetic demonstrations validate software mechanics;
-real study release remains blocked on approved evidence.
-
-The [dataset and taxonomy tools](docs/DATASET_TAXONOMY_TOOLS.md) now provide an
-empty private draft, source-rights/hash checks, split auditing and immutable
-reviewed-dataset freeze. [P1 implementation and test evidence](docs/DATASET_TAXONOMY_IMPLEMENTATION_2026_11_08.md)
-distinguishes the tested tooling from the real footage and reviewed labels
-still required. No model training or recording is enabled by these tools.
-
-The [annotation and quality review tools](docs/ANNOTATION_QA_TOOLS.md) add a
-self-hosted CVAT Community label template, native video XML checks, independent
-review/adjudication validation, deterministic crop metadata and a hash-bound
-handoff to dataset freeze. The live detector remains generic; these tools do
-not train or activate LV/MV/HV/MC classification. Approved footage is still
-required before creating the real training corpus.
-
-The [CPU training tools](docs/CPU_TRAINING_TOOLS.md) now provide a separate
-locked CPU environment, frozen-dataset gates, whole-vehicle crop loading,
-scratch MobileNetV3-Small/YOLOv8n-cls experiments, group-level validation and
-FP32 ONNX/OpenVINO export checks. [P3 implementation evidence](docs/CPU_TRAINING_IMPLEMENTATION_2026_11_08.md)
-distinguishes synthetic software tests from real classifier quality. Training
-an Al Ain-specific release candidate requires reviewed study footage. Training
-outputs remain private and exploratory.
-
-## Run locally
-
-Use **Tasks: Run Task → Start Al Ain Dashboard** in VS Code and open [the full dashboard](http://127.0.0.1:8000/). It starts the local API, PostgreSQL, and the MediaMTX relay. On a fresh Windows checkout, run **Set Up Local Review Studio** once to enable Recordings, Review, Results, and Reports alongside Live operations. The launcher also supports an existing pinned Studio profile. Old `/prototype` bookmarks on port 8000 open the full dashboard. [Studio setup](docs/SOURCE_CHECKOUT.md#start-a-fresh-review-studio-on-windows)
-
-In **Recordings**, choose a local **MP4** (H.264 or AV1, up to 5 GB), click **Add recording**, then click **Process recording**. **Review** becomes available after tracking and drainage. Local Studio classifies new recordings with UVH-26 RT-DETRv2-S. **Results → Export these results** passes the saved whole-recording snapshot to Reports for PDF, Excel, and CSV. **Reports → Recording analysis report** also supports an explicit elapsed trim for observed tracking results.
-
-Use **Set up video measurements** in the same report to draw directional counting lines and mapped turning gates on the recording. A speed section also needs a measured lane distance and its reference. The CPU worker verifies and replays the retained trajectory evidence, then saves a separate exploratory report package. Field-study exports remain available under **Existing study reports**. Start the private Studio using the versioned `StartStudioImports.cmd` launcher for the current installation.
-
-Imported recordings can take longer to process than their playback duration. The recording worker times out after 30 minutes without an accepted frame. Each accepted frame resets that timer.
-
-The [phase-4 live classifier foundation](docs/LIVE_CLASSIFICATION_TOOLS.md) is
-implemented behind a disabled feature flag: bounded CPU inference, separate
-study assessments and offline-tested worker/backend seams. It preserves the
-existing generic labels and tracking. Durable assessment storage is implemented;
-approved compatible classifier artifacts and representative live validation are still pending.
-
-The current MediaMTX launcher uses the existing free Docker Engine inside WSL
-`Ubuntu-24.04`, with a pinned official Linux image and localhost-only RTSP/HLS/API
-ports. It does not use Docker Desktop or execute the unsigned Windows binary,
-which Smart App Control blocked again on November 11. Windows security stays
-enabled. See [relay operation and verification](docs/MEDIA_RELAY.md).
-
-API startup keeps capture and inference **stopped**. Under **Live operations**, register or select the camera in **Sites and cameras**, then use **Start capture + analysis** in **Live camera** when ready. **Stop all** cancels retries, clears analysis images, and releases both owned processes. **Restart pipeline** creates a fresh tracking session. See [PostgreSQL track storage](docs/POSTGRES_TRACKING.md).
-
-The Razer Kiyo X uses the DirectShow name `USB Video Device`, 1280×720 MJPEG at 30 fps, and H.264 publishing through loopback MediaMTX. Audio and recording are disabled. The API owns FFmpeg and the separate vision worker; Windows Job Objects release each child if the parent exits.
-
-The analysis panel shows boxes, generic labels, confidence, and session-qualified track IDs drawn on the exact analyzed frame. The raw HLS preview is available below it as an opt-in comparison and stops loading when unused or hidden. Current-frame totals are not movement counts or traffic volumes. The baseline does not distinguish the study's LV/MV/HV classes.
-
-## Vision runtime
-
-`vision-openvino/.venv` is the active, separately locked CPU environment importing the pinned OpenTrafficCam source. OpenVINO 2026.4.1 compiles the selected local YOLOv8n ONNX model explicitly for CPU, requesting six performance-core inference threads and an f32 precision hint. The [November 7 CPU improvements](docs/CPU_PERFORMANCE_IMPROVEMENTS_2026_11_07.md) document scheduling, vectorized tracking, batched writes and validation. The experimental `ANALYSIS_INFERENCE_REQUESTS=3` mode overlaps CPU model computation using three owned requests and one ordered postprocessing/tracking owner. The local default stays at `1` pending live validation. A separate bounded output thread handles JPEG encoding; output order and buffer ownership are preserved. The adapter retains OTVision detection and Ultralytics preprocessing/NMS. The default application motion tracker uses Kalman prediction and global assignment. To use the original OTVision IoU tracker, first set `ANALYSIS_INFERENCE_REQUESTS=1`, then `ANALYSIS_TRACKER=iou`; three-request mode requires motion tracking. The independently locked `vision/.venv` and the stronger medium weights remain available. The local processing ceiling is 30 fps; the dashboard reports the achieved rate.
-
-The dashboard reports encoded output rate, loaded annotated images/sec, and browser-presented video FPS separately. Adaptive serial polling oversamples the worker output rate, with bounded backoff during stalls; conditional requests avoid re-sending an unchanged JPEG, and hidden tabs stop analysis polling. Image loads update refs; a stable 500 ms sampler updates the display-rate metric without another React update for every image. See [current configuration and measured limits](docs/CPU_30FPS_FOLLOWUP_2026_11_09.md), [historical USB CPU results](docs/CPU_LIVE_OPTIMIZATION.md), and [earlier performance work](docs/PERFORMANCE.md). Representative road-view accuracy and sustained throughput remain to be validated.
-
-To recreate the model/runtime without opening the camera:
+### 1. Clone the branch
 
 ```powershell
+git -c core.autocrlf=false clone --branch Version-1.0.3 --recurse-submodules https://github.com/MissedFrame/Al-Ain-Traffic-Study.git
+Set-Location Al-Ain-Traffic-Study
+git submodule status
+```
+
+The pinned OTVision source belongs in `third_party/OTVision`. For a checkout missing the submodule, run `git submodule update --init --recursive`.
+
+### 2. Prepare the local tools
+
+The [VS Code tasks](.vscode/tasks.json) and setup scripts expect the following layout. Install complete distributions, including their supporting libraries. Git excludes `.toolchain/`.
+
+| Tool | Required location or configuration |
+| --- | --- |
+| Python 3.12 x64 | `.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe` |
+| uv | `.toolchain/uv/uv.exe`, also available on `PATH` for the vision setup script |
+| Node.js and npm | Node 20.19+ within 20.x or 22.12+ on `PATH`. The dashboard task also checks `.toolchain/node/`. |
+| PostgreSQL 18 | `.toolchain/postgresql/pgsql/bin/` including `initdb.exe`, `pg_ctl.exe`, `createuser.exe` and `createdb.exe` |
+| FFmpeg and FFprobe | `.toolchain/ffmpeg/bin/ffmpeg.exe` and `.toolchain/ffmpeg/bin/ffprobe.exe` |
+| MediaMTX | Choose one relay option below. The dashboard starts the relay before the API. |
+
+Once `uv.exe` is in place, you can install Python locally with the following commands. Confirm that the resulting path matches the one used by VS Code.
+
+```powershell
+.\.toolchain\uv\uv.exe python install 3.12 --install-dir .\.toolchain\python --no-bin
+& '.\.toolchain\python\cpython-3.12-windows-x86_64-none\python.exe' --version
+```
+
+Choose the relay for this host.
+
+- **Native Windows relay** — Place a compatible MediaMTX executable at `.toolchain/mediamtx/mediamtx.exe` and a loopback configuration at `.toolchain/mediamtx/local.yml`. Copy [the native configuration](config/mediamtx.local.yml) to that location if you have no existing profile. Keep the `alain-camera-01` path and RTSP, HLS and API ports 8554, 8888 and 9997.
+- **WSL relay** — When either native file is absent, the task uses the [WSL relay](docs/MEDIA_RELAY.md). Prepare Docker Engine and Compose in WSL `Ubuntu-24.04` first. The script assumes an existing engine. Keep the relay terminal open.
+
+### 3. Install dependencies and configure live analysis
+
+```powershell
+$py = '.\.toolchain\python\cpython-3.12-windows-x86_64-none\python.exe'
+$backendArgs = @('-I', '-S', 'scripts/run-python.py', '--venv', 'backend/.venv', '--')
+$env:Path = "$PWD\.toolchain\uv;$PWD\.toolchain\node;$PWD\.toolchain\ffmpeg\bin;$env:Path"
+uv sync --project backend --frozen --python $py
+npm.cmd ci --prefix frontend
 .\scripts\setup-vision.ps1 -Engine openvino
-.\scripts\setup-accuracy-model.ps1 -Model yolov8m
+if (-not (Test-Path -LiteralPath .env)) { Copy-Item .env.example .env }
 ```
 
-These commands prepare the original nano baseline and locked CPU environments, then optionally verify/restore the retained medium checkpoint/export. They do not change runtime selection or open the camera. [Accuracy settings and rollback](docs/MODEL_ACCURACY_IMPROVEMENTS.md) describe the stronger model and its historical selection. No model or package downloads occur in the live worker. Source/export hashes and licensing are in the model manifests, LICENSE, NOTICE.md, and THIRD_PARTY_LICENSES.md.
+The vision script downloads and verifies the baseline weights, exports YOLOv8n to ONNX and prepares the CPU environments. It leaves the camera off.
 
-See [live analysis](docs/LIVE_ANALYSIS.md) and [camera controls](docs/CAMERA_CONTROLS.md) for architecture, API routes, recovery and limitations. [Validation evidence](docs/LIVE_ANALYSIS_VALIDATION.md) records the checks completed without opening the USB camera.
+Edit the local `.env`. Replace both password placeholders in [the template](.env.example) with the same strong, URL-safe password for `traffic_app`. Set the database host to `127.0.0.1` on port `5432` and the database name to `traffic` in `DATABASE_URL`. Keep credentials private.
 
-Restore the optional medium checkpoint/export with `.\scripts\setup-accuracy-model.ps1 -Model yolov8m` after preparing the locked OpenVINO environment. This verifies the pinned source and does not open the camera or select a different profile. See [accuracy results, limits and rollback](docs/MODEL_ACCURACY_IMPROVEMENTS.md).
+Set or update these keys once. Replace the example interpreter path with the absolute path to your checkout. The weight path defaults to `models/weights/yolov8n.onnx`.
 
-## Operations and data
+```dotenv
+ANALYSIS_ENGINE=openvino
+ANALYSIS_DEVICE=cpu
+ANALYSIS_PYTHON=C:/Projects/Al-Ain-Traffic-Study/vision-openvino/.venv/Scripts/python.exe
+ANALYSIS_TRACKER=motion
+ANALYSIS_INPUT_SIZE=640
+ANALYSIS_INFERENCE_REQUESTS=1
+ANALYSIS_LIVE_PROFILE=standard
+```
 
-Database credentials remain in ignored `.env`; do not overwrite an existing file with `.env.example`. On the development PC, Python 3.12.13/PostgreSQL 18.6 are under `.toolchain`, API packages are in `backend/.venv`, and dashboard packages are in `frontend/node_modules`. These local installations are not bundled in Git. OTVision and OTAnalytics use separate environments. The current relay uses the pinned Linux container; `third_party/MediaMTX` retains documentation and its licence only in the repository.
+For a different USB camera, set `CAMERA_NAME` to its Windows DirectShow name and check the supported resolution and frame rate against the [camera settings](backend/src/traffic_api/settings.py).
 
-In the original RTSP pipeline, logs rotate in ignored `data/logs` and latest annotated images remain in memory; that path does not record video/images. Validated track metadata flows through a bounded background queue and local SQLite retry outbox into PostgreSQL. Saved counts and recent tracks are visible in its dashboard. Review Studio separately retains recording copies and bounded review evidence as described in the system overview. Outbox/backup data is ignored by Git. Camera settings and URLs for the RTSP path are in `backend/src/traffic_api/settings.py`.
+### 4. Prepare the live database
 
-The optional PowerShell helpers send the same explicit control requests as the dashboard:
+**New installation only.** Confirm port 5432 is free. Use a separate administrator password for `postgres`. When `createuser` asks for the new role's password, enter the `traffic_app` password from `.env`. Connection prompts for `postgres` use the administrator password.
 
 ```powershell
-.\scripts\start-usb-camera.ps1
-.\scripts\stop-usb-camera.ps1
+$pg = '.\.toolchain\postgresql\pgsql\bin'
+if (Test-Path -LiteralPath data/postgres) { throw 'Existing data directory. Check the cluster before continuing.' }
+& "$pg\initdb.exe" -D data/postgres -U postgres -W --auth=scram-sha-256 --encoding=UTF8 --locale=C
+if ($LASTEXITCODE -ne 0) { throw 'Database initialization failed.' }
+.\scripts\start-postgres.ps1
+if ($LASTEXITCODE -ne 0) { throw 'Database startup failed.' }
+& "$pg\createuser.exe" -h 127.0.0.1 -p 5432 -U postgres --pwprompt traffic_app
+if ($LASTEXITCODE -ne 0) { throw 'Role creation failed.' }
+& "$pg\createdb.exe" -h 127.0.0.1 -p 5432 -U postgres --owner=traffic_app traffic
 ```
 
-Keep the relay terminal open so WSL stays alive. Stop PostgreSQL with
-`.\scripts\stop-postgres.ps1` and the relay with Ctrl+C or
-`.\scripts\stop-mediamtx.ps1`; use Ctrl+C in the API/dashboard terminals.
-`.\scripts\status-mediamtx.ps1` checks the relay. Relay start/stop does not operate
-the camera. `start-api.ps1 -Reload` is available for development and releases
-capture on each reload.
-
-## Checks
+**New installations and upgrades.** Start an existing cluster with `.\scripts\start-postgres.ps1` if needed. With the live database running, confirm that `DATABASE_URL` targets the right database. An environment variable set in the terminal takes precedence over `.env`. Back up an existing database before running migrations.
 
 ```powershell
-$python = '.\.toolchain\python\cpython-3.12-windows-x86_64-none\python.exe'
-& $python -I -S scripts/run-python.py --venv backend/.venv -- -m unittest discover -s backend/tests -v
-& $python -I -S scripts/run-python.py --venv vision/.venv -- -m unittest discover -s vision -p "test_*.py" -v
-& $python -I -S scripts/run-python.py --venv vision-openvino/.venv -- -m unittest discover -s vision -p "test_*.py" -v
+& $py @backendArgs -m alembic -c backend/alembic.ini upgrade head
+& $py @backendArgs -m alembic -c backend/alembic.ini current
 ```
 
-Frontend compilation: `npm run build` from `frontend`. Unit tests use fake processes and generated images/video. Offline benchmarks use a bundled OpenTrafficCam traffic fixture. Separate live USB/browser acceptance results are recorded in the CPU optimization notes; camera operation always requires an explicit Start after API startup.
+### 5. Set up Review Studio
 
-[Registration and track persistence](docs/POSTGRES_TRACKING.md), [provisional vehicle passages](docs/VEHICLE_PASSAGE_COUNTING_2026_11_09.md) and [ordered turning movements](docs/TURNING_MOVEMENTS_2026_11_10.md) are implemented. They do not establish complete field-study accuracy. Review Studio now provides draft PDF, Excel and CSV packages. Camera calibration, an accepted trained Al Ain classifier, long-duration survey coverage and field acceptance remain gaps; calibrated speed belongs to the separate experimental subsystem. [Offline event time and bounded quality diagnostics](docs/OFFLINE_REPLAY_AND_QUALITY.md) explain explicit file origins, receipt-time preview freshness and uncertainty limits. The [actual USB/PostgreSQL acceptance test](docs/USB_POSTGRES_LIVE_TEST.md) measured 27.7 analyzed fps with an earlier nano configuration over 59.5 seconds; that historical result does not establish current live performance. Camera state depends on the operator's current session, not this document. See the [November 9 CPU follow-up](docs/CPU_30FPS_FOLLOWUP_2026_11_09.md) for the selected serial CPU configuration and measured limits.
+Choose **one** setup path. Open the repository folder in VS Code for the task, or run the command from the PowerShell session in step 3. The [UVH-26 setup script](scripts/setup-uvh26.py) installs the CUDA 12.8 build of PyTorch by default. Use the CPU option if the host lacks a compatible NVIDIA GPU and driver.
+
+| Hardware and purpose | Setup |
+| --- | --- |
+| NVIDIA GPU for UVH-26, CPU for recording detection | Run **Tasks: Run Task → Set Up Local Review Studio**. This is the default setup and supports live class estimates. |
+| CPU-only recording analysis | Run `& $py @backendArgs scripts/setup-local-studio.py --classification --uvh26-device cpu`. Host tracking remains available. Live UVH-26 estimates require CUDA. |
+| NVIDIA GPU for recording detection and classification | Run `& $py @backendArgs scripts/setup-local-studio.py --classification --cuda`. This also provisions the recording detector's CUDA environment. |
+
+Setup prepares the recording models and initializes a separate Studio database on `127.0.0.1:55437`. A new catalogue is empty. No previous Studio installation is required. A configured private Studio profile takes precedence if present.
+
+Run [Start Al Ain Dashboard](#start-an-existing-installation). The owner dashboard uses port **8000**, the private Studio service uses **18086**, and visitor invitations use **5180**. Keep the owner and Studio ports local. See [visitor setup](docs/REMOTE_CAMERA.md) before forwarding the visitor port.
+
+## Analyze and export
+
+### Imported recording
+
+1. Open **Recordings**, select an MP4 file (H.264 or AV1, up to 5 GB) and click **Add recording**, then **Process recording**. Processing can take longer than playback.
+2. Wait for tracking and pending writes to finish. Open **Review** to check trajectories and ambiguous classes. **Results** shows the classifier, totals and processing time.
+3. Choose **Export these results** to use the saved snapshot in **Reports**. Use **Recording analysis report** for an elapsed time range. Choose **Set up video measurements** to draw directional lines or turning gates. Check minute and quarter-hour coverage before interpreting totals.
+
+[Example PDF report](export-samples/report-c51c179b-new-layout.pdf) · [Example Excel workbook](export-samples/study-c51c179b-new-layout.xlsx) · [Recording evidence and coverage](docs/RECORDING_REVIEW_EVIDENCE.md)
+
+### Host camera
+
+1. In **Live operations → Sites and cameras**, register or select the viewpoint. Configure lines and gates while stopped. Draw a divider only where a physical barrier is visible.
+2. For provisional classes, enable **Live class estimates (UVH-26)** before choosing **Start capture + analysis**. This option resets when the API restarts. Video recording is a separate action.
+3. Check the tracked image, image age, skipped frames and GPU sampling rate. A 10 Hz preview cap reduces JPEG traffic independently of the tracking rate.
+4. Select **Stop all** and wait for storage to finish. Check for dropped or rejected updates. Choose **Download provisional report (ZIP)** before starting another session. Keep the manifest with the event tables and inspect `review_queue.csv` for unresolved cases.
+
+## Test without a camera
+
+Run **Test Live Analysis (90s + 180s simulated camera)** in VS Code with the CUDA classifier ready and the GPU free. The paired task compares CPU tracking with and without live UVH-26. It expects the original local test files at these paths.
+
+```text
+output/vision/road-traffic-demo/road-traffic-demo-first-90-seconds.mp4
+output/vision/road-traffic-demo/road-traffic-demo-first-180-seconds.mp4
+```
+
+The videos are excluded from Git. The shorter clip is the start of the longer one, so report the runs separately. Inspect `output/vision/live-replays/` for timing, replaced frames, event counts and unknowns. The task uses a demo divider, continuity checks and a 10 Hz preview cap. Its geometry applies only to these clips.
+
+To test the optional detector, run **Build Rectangular Live Detector** followed by **Compare Production and Rectangular Live Analysis (90s + 180s)**. Read the [hardware and profile requirements](docs/LIVE_PROFILES.md) first. Compare saved results under `output/vision/comparisons/`. A lower unknown count alone cannot establish better accuracy.
+
+For software checks in a prepared checkout, reuse `$py` and `$backendArgs` from step 3.
+
+```powershell
+& $py @backendArgs -m unittest discover -s backend/tests -v
+& $py -I -S scripts/run-python.py --venv vision-openvino/.venv -- -m unittest discover -s vision -p "test_*.py" -v
+Push-Location frontend
+$tests = Get-ChildItem -Path tests -Filter *.test.mjs -File | Select-Object -ExpandProperty FullName
+node --test @tests
+npm.cmd run build
+Pop-Location
+```
+
+Some integration checks require a disposable database or local assets. The historical continuity test requires `output/vision/tracking-fix-2026-11-09/unit/main-continuity-prefix-fixture.json`, which is excluded from Git. See [simulated-camera validation](docs/LIVE_UVH_VALIDATION.md) and [release checks](docs/VALIDATION_RELEASE_TOOLS.md).
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Port 8000 or 5180 is busy | Check whether the existing dashboard is already running. Finish active work and terminate its previous VS Code task before restarting. Use `Get-NetTCPConnection -State Listen -LocalPort 8000,5180` to identify the owning process if needed. |
+| Only Live operations appears | Check the Studio setup terminal for errors and confirm that `data/studio/database.json` exists. Complete step 5, then restart the dashboard task. |
+| Relay fails before the API starts | Check both native relay files. For WSL, verify Docker Engine, Compose and `Get-Command Get-FileHash` in Windows PowerShell. Use `.\scripts\status-mediamtx.ps1` for the WSL relay. |
+| Saved runs are unavailable or a selection is locked | Allow the active operation to finish or reconcile. Check the Studio and database logs, then refresh available files and saved runs. Preserve the original run and its evidence. |
+| Classes are missing | Check the selected device, model setup and GPU availability. Live estimates require the registered host camera and the opt-in checkbox. For `UNKNOWN`, review supporting frames and conflicting labels. |
+
+## Architecture and further reading
+
+The React dashboard calls the Python API. FFmpeg publishes the host camera through MediaMTX. A separate vision worker tracks vehicles, and PostgreSQL stores the session and crossing events. A local SQLite journal retains live class revisions. Studio stores its own catalogue, imports and runs under `data/studio/`. Keep credentials, study data, recordings, review crops and runtime files private.
+
+- [Architecture and operations handbook (PDF)](output/pdf/Al-Ain-Traffic-Study-Handbook.pdf) · [System overview](docs/SYSTEM_OVERVIEW.md) · [Source checkout](docs/SOURCE_CHECKOUT.md)
+- [Camera controls](docs/CAMERA_CONTROLS.md) · [Track persistence](docs/POSTGRES_TRACKING.md) · [Speed reports](docs/LIVE_SPEED_REPORTS.md) · [Offline replay and quality](docs/OFFLINE_REPLAY_AND_QUALITY.md)
+- [Dataset and taxonomy](docs/DATASET_TAXONOMY_TOOLS.md) · [Annotation and review](docs/ANNOTATION_QA_TOOLS.md) · [CPU training](docs/CPU_TRAINING_TOOLS.md) · [Assessment storage](docs/DURABLE_ASSESSMENT_STORAGE.md)
+- [Historical progress report](docs/reports/2026-11-12/Al_Ain_Project_Progress_Report_2026-11-12.md) · [Implementation and replay evidence](docs/AUDIT_IMPLEMENTATION.md) · [Third-party licenses](THIRD_PARTY_LICENSES.md) · [Notices](NOTICE.md)
