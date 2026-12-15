@@ -1,30 +1,67 @@
-"""Reproduce the local CPU ONNX artifact; never opens video/camera input."""
+"""Verify or build the pinned live detector without modifying the release manifest."""
+from hashlib import sha256
+import json
 import os
 from pathlib import Path
-import hashlib
-import json
+import shutil
+from tempfile import TemporaryDirectory
+
+import onnx
+
+from onnx_artifact import stable_bytes
 
 ROOT = Path(__file__).resolve().parents[1]
-os.environ['CUDA_VISIBLE_DEVICES'] = ''
-os.environ['YOLO_AUTOINSTALL'] = 'false'
-os.environ['YOLO_CONFIG_DIR'] = str(ROOT / 'data/runtime/ultralytics')
-import torch
-import onnx
-from ultralytics import YOLO
 
-torch.set_num_threads(4)
-weights = ROOT / 'models/weights/yolov8n.pt'
-if hashlib.sha256(weights.read_bytes()).hexdigest() != 'f59b3d833e2ff32e194b5bb8e08d211dc7c5bdf144b90d2c8412c47ccfc83b36':
-    raise SystemExit('Source checkpoint hash mismatch')
-result = YOLO(str(weights)).export(format='onnx', imgsz=640, opset=12, simplify=False, dynamic=False, device='cpu', batch=1)
-artifact = Path(result)
-onnx.checker.check_model(str(artifact))
-manifest_path = ROOT / 'models/model-manifest.json'
-manifest = json.loads(manifest_path.read_text(encoding='utf-8-sig'))
-manifest['onnx_export'] = {
-    'file': 'weights/yolov8n.onnx', 'sha256': hashlib.sha256(artifact.read_bytes()).hexdigest(),
-    'source_sha256': manifest['sha256'], 'opset':12, 'input_size':640, 'dynamic':False,
-    'onnx_version':onnx.__version__, 'ultralytics_version':'8.3.159', 'license':'AGPL-3.0',
-}
-manifest_path.write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8')
-print('Validated CPU ONNX export:', artifact)
+
+def export(checkpoint):
+    os.environ['CUDA_VISIBLE_DEVICES'] = ''
+    os.environ['YOLO_AUTOINSTALL'] = 'false'
+    os.environ['YOLO_CONFIG_DIR'] = str(ROOT / 'data/runtime/ultralytics')
+    import torch
+    from ultralytics import YOLO
+
+    torch.set_num_threads(4)
+    result = YOLO(str(checkpoint)).export(format='onnx', imgsz=640, opset=12,
+                                         simplify=False, dynamic=False, device='cpu', batch=1)
+    return Path(result)
+
+
+def prepare(root):
+    manifest = json.loads((root / 'models/model-manifest.json').read_text(encoding='utf-8-sig'))
+    reference = manifest['onnx_export']
+    source = root / 'models/weights/yolov8n.pt'
+    target = source.with_suffix('.onnx')
+    if sha256(source.read_bytes()).hexdigest() != manifest['sha256'] or manifest['sha256'] != reference['source_sha256']:
+        raise SystemExit('Source checkpoint hash mismatch')
+    if target.is_symlink():
+        raise SystemExit('Refusing a linked ONNX model')
+
+    with TemporaryDirectory(dir=source.parent, prefix='nano-') as tmp:
+        if target.is_file():
+            # Old studies refer to exact model bytes. Never rewrite them on upgrade.
+            candidate = target
+        else:
+            checkpoint = Path(tmp) / source.name
+            shutil.copyfile(source, checkpoint)
+            candidate = export(checkpoint)
+        normalized = stable_bytes(onnx.load(str(candidate), load_external_data=False))
+        digest = sha256(normalized).hexdigest()
+        if digest != reference['sha256']:
+            raise SystemExit(f'ONNX content mismatch: {digest}. Check the pinned vision environment. '
+                             'Preserve any existing model before rebuilding in a clean checkout.')
+        if candidate != target:
+            candidate.write_bytes(normalized)
+            candidate.rename(target)
+
+    # The local receipt identifies the bytes used by this installation, including
+    # a preserved timestamp on a pre-existing, otherwise identical export.
+    receipt = root / '.toolchain/local-model-manifest.json'
+    reference['canonical_sha256'] = digest
+    reference['sha256'] = sha256(target.read_bytes()).hexdigest()
+    receipt.parent.mkdir(exist_ok=True)
+    receipt.write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+    print('Verified CPU ONNX:', target, reference['sha256'])
+
+
+if __name__ == '__main__':
+    prepare(ROOT)

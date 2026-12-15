@@ -600,13 +600,49 @@ class MotionTrackerTests(unittest.TestCase):
 
 
 class IdentityContinuityRegressions(unittest.TestCase):
+    def test_synthetic_shape_outlier_keeps_main_person_identity(self):
+        # Synthetic, rounded observations. After a narrow outlier and two
+        # empty frames the main box overlaps the last box by only 0.24 IoU.
+        # The prediction still clears the 0.38 rescue gate. A last-box-only
+        # tracker splits this trajectory on frame 24.
+        def person(left, right):
+            return {'label': 'person', 'confidence': .91, 'box': [left, .20, right, .80]}
+
+        for reverse_order in (False, True):
+            with self.subTest(reverse_order=reverse_order):
+                tracker, ids = MotionTracker(), count(1)
+                history = [[person(.29, .71)] for _ in range(20)]
+                history.extend([[person(.50, .80)], [], []])
+                for _ in range(3):
+                    pair = [person(.01, .16), person(.22, .64)]
+                    history.append(pair[::-1] if reverse_order else pair)
+                for number, observations in enumerate(history, 1):
+                    result = tracker.update(observations, number, T0 + timedelta(seconds=number / 30), ids)
+                    objects = result['objects']
+                    self.assertCountEqual(
+                        [(o['label'], o['confidence'], o['box']) for o in objects],
+                        [(o['label'], o['confidence'], o['box']) for o in observations],
+                        msg=f'observation fidelity at {number}')
+                    if number <= 21:
+                        self.assertEqual(objects[0]['track_id'], 1)
+                    elif number >= 24:
+                        edge, main = sorted(objects, key=lambda o: o['box'][0])
+                        self.assertEqual(main['track_id'], 1, msg=f'main trajectory at {number}')
+                        self.assertEqual(main['track_hits'], number - 2)
+                        self.assertEqual(edge['track_id'], 2)
+                self.assertTrue(edge['confirmed'])
+
     def test_saved_rounded_shape_outlier_keeps_main_person_identity(self):
         # Preserve the full preceding observation/time history, including empty
         # updates: a shortened prefix changes Kalman state and is not an exact
         # replay of this failure. No prior IDs or tracker state are input.
         fixture_path = (Path(__file__).resolve().parents[1] / 'output' / 'vision' /
                         'tracking-fix-2026-11-09' / 'unit' / 'main-continuity-prefix-fixture.json')
+        if not fixture_path.exists():
+            self.skipTest('Optional historical USB observation prefix is not distributed')
         rows = json.loads(fixture_path.read_text(encoding='utf-8-sig'))['frames']
+        self.assertTrue({3224, 3227}.issubset(row['frame_id'] for row in rows),
+                        'Historical replay must include both transition frames')
         tracker, ids = MotionTracker(), count(1)
         main_identity = None
         for row in rows:

@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from uuid import UUID, uuid4
@@ -24,6 +23,9 @@ from traffic_api.persistence import LABEL_CODES, TrackWriter
 from traffic_api.python_runtime import python_command
 from traffic_api.settings import settings
 from traffic_api.tracking import TrackPersistence
+
+if not __debug__:
+    raise SystemExit('Run the offline checks without Python optimization to enable assertions')
 
 output = ROOT / 'output/vision/offline-pipeline-checks' / uuid4().hex
 output.mkdir(parents=True, exist_ok=True)
@@ -53,11 +55,36 @@ with isolated_postgres_schema(before_cleanup=safe_cleanup) as (_, engine, sessio
     persistence.prepare_capture()
     session_id = str(uuid4())
     events = []
+    listener_errors = []
 
     def consume(frame):
-        assert set(frame).issubset({'session_id', 'frame_id', 'timestamp', 'objects', 'tracking'})
-        events.append(frame)
-        assert persistence.submit_frame(frame)
+        # AnalysisSupervisor validates both envelopes before calling us. This
+        # fixture uses the offline test clock and no speed calibration. Keep
+        # the metadata-only boundary strict (no image or preview bytes).
+        try:
+            assert set(frame) == {'session_id', 'frame_id', 'timestamp', 'objects',
+                                  'tracking', 'source_time', 'speed'}, sorted(frame)
+            assert frame['session_id'] == session_id
+            assert frame['frame_id'] == len(events) + 1
+            clock = frame['source_time']
+            assert clock['observation_anchor']['origin_kind'] == 'test'
+            if events:
+                first = events[0]['source_time']
+                assert clock['observation_anchor'] == first['observation_anchor']
+                assert clock['pts'] > events[-1]['source_time']['pts']
+            else:
+                assert clock['pts'] == clock['observation_anchor']['anchor_pts']
+            speed = frame['speed']
+            assert speed['status'] == 'disabled' and not speed['measurements']
+            if not persistence.submit_frame(frame):
+                raise RuntimeError('Offline frame was not accepted by persistence')
+            events.append(frame)
+        except Exception as error:
+            # The supervisor deliberately isolates listener failures. Surface
+            # the original problem before checking the final database watermark.
+            listener_errors.append(error)
+            return False
+        return True
 
     supervisor = AnalysisSupervisor(settings.analysis_python, settings.analysis_worker, settings.analysis_weights,
         settings.camera_publish_url, ROOT / 'data/logs', lambda: True,
@@ -84,6 +111,8 @@ with isolated_postgres_schema(before_cleanup=safe_cleanup) as (_, engine, sessio
             supervisor._desired_running = True
             supervisor._read_messages(process, session_id)
             assert process.wait(timeout=10) == 0
+        if listener_errors:
+            raise RuntimeError(f'Offline frame {len(events) + 1} failed validation or persistence') from listener_errors[0]
         runtime = supervisor.snapshot()
         assert runtime['execution_provider'] == 'OpenVINOCPU', runtime
         assert runtime['runtime_properties']['precision'] == 'FP32', runtime
@@ -126,6 +155,7 @@ with isolated_postgres_schema(before_cleanup=safe_cleanup) as (_, engine, sessio
                       'runtime': runtime, 'frames_received': len(events), 'saved_tracks': len(tracks),
                       'saved_observations': sum(track.observation_count for track in tracks),
                       'labels': sorted({track.observed_label for track in tracks}),
+                      'offline_clock_and_disabled_speed_verified': True,
                       'ordered_frames_correct_counts_and_closure': True, 'persistence': state,
                       'analysis_session_closed_and_watermark_verified': True,
                       'test_schema_removed_on_exit': True}

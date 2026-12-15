@@ -12,7 +12,7 @@
   "purpose": "Baseline detection, not validated Al Ain LV/MV/HV classes",
   "onnx_export": {
     "file": "weights/yolov8n.onnx",
-    "sha256": "2978db707f219624d58e58e72d9819d6fd205da7807d9959a852beaedbe95009",
+    "sha256": "ca4e73abc6daafe213add2e93a18937d9bf7fdc1e416594c7a9068586a4a897b",
     "source_sha256": "f59b3d833e2ff32e194b5bb8e08d211dc7c5bdf144b90d2c8412c47ccfc83b36",
     "opset": 12,
     "input_size": 640,

@@ -2,7 +2,7 @@
   "model": "YOLOv8n",
   "manifest": "models/model-manifest.json",
   "weights": "models/weights/yolov8n.onnx",
-  "weights_sha256": "2978db707f219624d58e58e72d9819d6fd205da7807d9959a852beaedbe95009",
+  "weights_sha256": "ca4e73abc6daafe213add2e93a18937d9bf7fdc1e416594c7a9068586a4a897b",
   "engine": "openvino",
   "device": "cpu",
   "profile": "standard",

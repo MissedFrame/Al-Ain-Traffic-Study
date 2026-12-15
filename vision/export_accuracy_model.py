@@ -33,6 +33,7 @@ def main():
         return
     import torch
     import onnx
+    from onnx_artifact import stable_bytes
     from ultralytics import YOLO
     torch.set_num_threads(4)
     temporary_root=ROOT/'output/vision/model-export-tmp'
@@ -49,9 +50,10 @@ def main():
         dims = [d.dim_value for d in model.graph.input[0].type.tensor_type.shape.dim]
         if dims != [1,3,input_size,input_size]:
             raise SystemExit('Unexpected exported input dimensions')
+        if args.local_manifest is not None:
+            result.write_bytes(stable_bytes(model))
         shutil.copyfile(result,artifact)
-    # Export metadata can include a current timestamp, so a fresh local export
-    # may have a new binary hash. Record that derivative explicitly.
+    # Keep regenerated provenance in the local receipt for Studio exports.
     manifest['onnx_export'].update(sha256=sha256(artifact),bytes=artifact.stat().st_size,
         regenerated_at=datetime.now(timezone.utc).isoformat())
     receipt = args.local_manifest or manifest_path
