@@ -10,7 +10,7 @@ A track ID identifies a tracked object within a session. Use crossings of a conf
 
 1. Open the repository root in VS Code. Run **Tasks: Run Task** from the Command Palette and select **Start Al Ain Dashboard** once.
 2. Wait for the relay, frontend build and API startup. Open the [owner dashboard](http://127.0.0.1:8000/). Confirm that **Live operations**, **Recordings**, **Review**, **Results** and **Reports** are available. Camera capture starts only on request.
-3. To shut down, finish active recordings, select **Stop all** for live capture and wait for pending writes. Save any provisional report you need before restarting. Use **Tasks: Terminate Task** to stop the dashboard/API and media relay tasks. If needed, stop the live database with `.\scripts\stop-postgres.ps1` after its clients exit.
+3. To shut down, finish active recordings, select **Stop all** for live capture and wait for pending writes. Save any provisional report you need before restarting. Use **Tasks: Terminate Task** to stop the dashboard/API and media relay tasks. Allow a few seconds for PostgreSQL to finish shutting down before relaunching. The dashboard stops only the project clusters it started. A live database that you started manually stays running until you stop it with `.\scripts\stop-postgres.ps1` after its clients exit.
 
 For an upgrade, stop the tasks first, back up local data and keep your existing `.env`. Refresh the submodule and locked dependencies, apply pending migrations to the intended live database, and rerun the [Studio setup](#5-set-up-review-studio) for your device. Skip new-cluster initialization.
 
@@ -80,6 +80,8 @@ if (-not (Test-Path -LiteralPath .env)) { Copy-Item .env.example .env }
 
 The vision script downloads and verifies the baseline weights, exports YOLOv8n to ONNX and prepares the CPU environments. It leaves the camera off.
 
+Fresh installations verify a fixed SHA-256 for the YOLOv8n export in [the model manifest](models/model-manifest.json). The installer removes only the variable export date before comparing the model. It preserves equivalent older files byte for byte so existing studies keep their original model references. The ignored `.toolchain/local-model-manifest.json` records both the installed and normalized hashes. If the content differs, preserve the existing files and check the pinned environment before rebuilding. Studio also omits the variable date on fresh YOLOv8m exports.
+
 Edit the local `.env`. Replace both password placeholders in [the template](.env.example) with the same strong, URL-safe password for `traffic_app`. Set the database host to `127.0.0.1` on port `5432` and the database name to `traffic` in `DATABASE_URL`. Keep credentials private.
 
 Set or update these keys once. Replace the example interpreter path with the absolute path to your checkout. The weight path defaults to `models/weights/yolov8n.onnx`.
@@ -119,6 +121,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Role creation failed.' }
 & $py @backendArgs -m alembic -c backend/alembic.ini current
 ```
 
+If you started a new cluster just for migration, stop it with `.\scripts\stop-postgres.ps1` once migration succeeds and all clients exit. The dashboard will then manage that cluster on subsequent starts.
+
 ### 5. Set up Review Studio
 
 Choose **one** setup path. Open the repository folder in VS Code for the task, or run the command from the PowerShell session in step 3. The [UVH-26 setup script](scripts/setup-uvh26.py) installs the CUDA 12.8 build of PyTorch by default. Use the CPU option if the host lacks a compatible NVIDIA GPU and driver.
@@ -129,7 +133,7 @@ Choose **one** setup path. Open the repository folder in VS Code for the task, o
 | CPU-only recording analysis | Run `& $py @backendArgs scripts/setup-local-studio.py --classification --uvh26-device cpu`. Host tracking remains available. Live UVH-26 estimates require CUDA. |
 | NVIDIA GPU for recording detection and classification | Run `& $py @backendArgs scripts/setup-local-studio.py --classification --cuda`. This also provisions the recording detector's CUDA environment. |
 
-Setup prepares the recording models and initializes a separate Studio database on `127.0.0.1:55437`. A new catalogue is empty. No previous Studio installation is required. A configured private Studio profile takes precedence if present.
+Setup prepares the recording models and initializes a separate Studio database on `127.0.0.1:55437`. The setup task releases its own database before provisioning the models and exits after verification. A new catalogue is empty. No previous Studio installation is required. A configured private Studio profile takes precedence if present.
 
 Run [Start Al Ain Dashboard](#start-an-existing-installation). The owner dashboard uses port **8000**, the private Studio service uses **18086**, and visitor invitations use **5180**. Keep the owner and Studio ports local. See [visitor setup](docs/REMOTE_CAMERA.md) before forwarding the visitor port.
 
@@ -163,10 +167,14 @@ The videos are excluded from Git. The shorter clip is the start of the longer on
 
 To test the optional detector, run **Build Rectangular Live Detector** followed by **Compare Production and Rectangular Live Analysis (90s + 180s)**. Read the [hardware and profile requirements](docs/LIVE_PROFILES.md) first. Compare saved results under `output/vision/comparisons/`. A lower unknown count alone cannot establish better accuracy.
 
-For software checks in a prepared checkout, reuse `$py` and `$backendArgs` from step 3.
+### Automated checks
+
+Run **Test Backend (isolated PostgreSQL)** in VS Code or use the first command below. The runner starts a temporary loopback server on a free port. It creates separate databases for the current schema, operator reviews and speed timing, then verifies shutdown and removes its scratch directory. It ignores inherited database URLs. The task requires the project PostgreSQL binaries and backend dependencies. No dashboard or camera is needed.
+
+Reuse `$py` and `$backendArgs` from step 3 in the project root.
 
 ```powershell
-& $py @backendArgs -m unittest discover -s backend/tests -v
+& $py @backendArgs scripts/run-backend-tests.py
 & $py -I -S scripts/run-python.py --venv vision-openvino/.venv -- -m unittest discover -s vision -p "test_*.py" -v
 Push-Location frontend
 $tests = Get-ChildItem -Path tests -Filter *.test.mjs -File | Select-Object -ExpandProperty FullName
@@ -175,12 +183,17 @@ npm.cmd run build
 Pop-Location
 ```
 
-Some integration checks require a disposable database or local assets. The historical continuity test requires `output/vision/tracking-fix-2026-11-09/unit/main-continuity-prefix-fixture.json`, which is excluded from Git. See [simulated-camera validation](docs/LIVE_UVH_VALIDATION.md) and [release checks](docs/VALIDATION_RELEASE_TOOLS.md).
+- Add `--migrated-only` to the backend command to run only the three database-specific suites. Use `--with-live-gpu` for the full suite plus the optional CUDA worker tests after provisioning the 90-second clip, CUDA classifier and rectangular detector.
+- The vision suite includes a synthetic regression for tracking after a shape outlier and missed frames. The separate historical USB replay skips explicitly unless the original `output/vision/tracking-fix-2026-11-09/unit/main-continuity-prefix-fixture.json` is present.
+- For a 40-frame end-to-end check, start your **local test** database and run `& $py @backendArgs scripts/validate-offline-pipeline.py`. This separate command uses the configured `DATABASE_URL` and a disposable schema in that database. It checks the OTVision clip, frame clock, disabled speed measurements, ordered tracks and database closure. Use a test database where you can create and drop schemas.
+
+See [simulated-camera validation](docs/LIVE_UVH_VALIDATION.md) and [release checks](docs/VALIDATION_RELEASE_TOOLS.md).
 
 ## Troubleshooting
 
 | Symptom | What to check |
 | --- | --- |
+| PostgreSQL is still starting or stopping | Wait for the previous task to release the cluster. Check `data/logs/postgres.supervisor.log` or `data/studio/postgres.supervisor.log` and the corresponding `postgres.log`. Keep any manually managed server under its original owner. |
 | Port 8000 or 5180 is busy | Check whether the existing dashboard is already running. Finish active work and terminate its previous VS Code task before restarting. Use `Get-NetTCPConnection -State Listen -LocalPort 8000,5180` to identify the owning process if needed. |
 | Only Live operations appears | Check the Studio setup terminal for errors and confirm that `data/studio/database.json` exists. Complete step 5, then restart the dashboard task. |
 | Relay fails before the API starts | Check both native relay files. For WSL, verify Docker Engine, Compose and `Get-Command Get-FileHash` in Windows PowerShell. Use `.\scripts\status-mediamtx.ps1` for the WSL relay. |
