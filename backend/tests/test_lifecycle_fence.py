@@ -131,7 +131,8 @@ class CloseFenceTests(unittest.TestCase):
         self.assertEqual(result['journal_pending'],2)
         self.assertEqual(result['session_close']['state'],'journaled')
         with closing(sqlite3.connect(self.writer.outbox_path)) as db:
-            self.assertEqual(db.execute('PRAGMA journal_mode').fetchone()[0], 'delete')
+            self.assertEqual(db.execute('PRAGMA journal_mode').fetchone()[0],
+                             self.writer.snapshot()['sqlite_journal_mode'])
 
     def test_never_opened_shutdown_does_not_claim_accepted_ingress_completed(self):
         self.assertTrue(self.send(1))

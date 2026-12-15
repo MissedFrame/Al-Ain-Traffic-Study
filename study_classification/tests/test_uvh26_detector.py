@@ -104,5 +104,9 @@ class UVH26QueryTests(unittest.TestCase):
         self.assertEqual([label for label, _, _ in legacy], ['Sedan', 'Hatchback', 'Hatchback'])
         self.assertEqual(query_aware, legacy[:2])
         self.assertEqual(model._model.call_count, 2)
+        [evidence] = model.predict_query_evidence(images)
+        # Query 1 shares query 0's coordinates. Its evidence must remain distinct.
+        self.assertEqual(evidence, list(zip([0, 1, 0], legacy, strict=True)))
+        self.assertEqual(model._model.call_count, 3)
         model._postprocessor.assert_called_once()
         self.assertEqual(model.predict_query_aware([]), [])

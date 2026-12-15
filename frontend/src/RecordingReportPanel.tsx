@@ -594,7 +594,7 @@ function MeasurementEditor({run, scopeKey, disabled, onMeasure}: {
   </details>
 }
 
-const fileLabels: Record<string, string> = {'report.pdf': 'Download PDF', 'study.xlsx': 'Download Excel', 'recording_summary.csv': 'Download summary CSV', 'tracks.csv': 'Download track CSV', 'recording_tracks.csv': 'Download track CSV', 'measurement_classes.csv': 'Download measurement class CSV', 'line_counts_by_minute.csv': 'Download per-minute count CSV'}
+const fileLabels: Record<string, string> = {'report.pdf': 'Download PDF', 'study.xlsx': 'Download Excel', 'recording_summary.csv': 'Download summary CSV', 'tracks.csv': 'Download track CSV', 'recording_tracks.csv': 'Download track CSV', 'measurement_classes.csv': 'Download measurement class CSV', 'line_counts_by_minute.csv': 'Download per-minute count CSV', 'minute_coverage.csv': 'Download minute coverage CSV'}
 
 function MeasurementResults({value}: {value: Metrics}) {
   function section(rows: Movement[], label:string) {

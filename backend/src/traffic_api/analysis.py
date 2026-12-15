@@ -17,7 +17,10 @@ from datetime import datetime, timedelta, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
+
+from traffic_api.picture_quality import PICTURE_SIGNALS, PictureQuality
+from traffic_api.live_profile import ROOT, worker_environment
 
 
 _MAX_MESSAGE_BYTES = 2 * 1024 * 1024
@@ -60,6 +63,8 @@ class AnalysisSupervisor:
         tracker: str = 'motion',
         detection_profile: str = 'standard',
         input_size: int = 640,
+        input_height: int | None = None,
+        review_evidence: bool = False,
         inference_requests: int = 1,
         frame_consumer: Callable[[dict[str, Any]], Any] | None = None,
         session_consumer: Callable[[str, str], Any] | None = None,
@@ -110,6 +115,11 @@ class AnalysisSupervisor:
             raise ValueError('Only the validated single-pass profile is available for live analysis')
         if input_size not in {640,1280} or (input_size != 640 and (requested_engine != 'openvino' or requested_device != 'cpu')):
             raise ValueError('1280 input requires the OpenVINO CPU runtime')
+        if input_height is not None and (type(input_height) is not int or input_height != 384
+                or (input_size, requested_engine, requested_device, tracker, inference_requests)
+                != (640, 'openvino', 'cpu', 'motion', 1)
+                or study_enabled or speed_calibration is not None or pipelined_output):
+            raise ValueError('384x640 requires serial OpenVINO CPU motion tracking without calibration')
         if retry_initial_seconds <= 0 or retry_max_seconds < retry_initial_seconds:
             raise ValueError("Retry delays must be positive and max >= initial")
         if min(
@@ -137,6 +147,8 @@ class AnalysisSupervisor:
         self.tracker = tracker
         self.detection_profile = detection_profile
         self.input_size = input_size
+        self.input_height = input_height
+        self.review_evidence = review_evidence
         self.inference_requests = inference_requests
         self._speed_calibration = Path(speed_calibration) if speed_calibration else None
         self._speed_camera_id = speed_camera_id
@@ -162,6 +174,9 @@ class AnalysisSupervisor:
         self._unaccepted_close: tuple[str, str] | None = None
 
         self._process_factory = process_factory
+        from traffic_api.live_uvh_preview import LivePreview
+        self._live = LivePreview()
+        self._live.input_height = input_height
         self._job_factory = job_factory
         self._clock = clock
         self._retry_initial = retry_initial_seconds
@@ -192,6 +207,9 @@ class AnalysisSupervisor:
         self._process_started_monotonic: float | None = None
         self._last_frame_id = -1
         self._last_frame_at: datetime | None = None
+        self.preview_hz = None
+        self._preview_at = None
+        self._latest_stats = {}
         self._last_frame_monotonic: float | None = None
         self._last_frame: dict[str, Any] | None = None
         self._last_error: str | None = None
@@ -266,10 +284,70 @@ class AnalysisSupervisor:
             self._join_readers(readers)
             self._study_handoff.drain(timeout=.5)
             with self._lock:
+                self._live.finish()
                 self._study_draining=None
                 self._study_handoff.reset()
                 self._study_context_queued=False
                 return self._snapshot_locked()
+
+    def configure_live_classes(self, enabled, store, *, divider=None, camera_id=None,
+                               continuity=False, preview_hz=None):
+        with self._action_lock, self._lock:
+            if self._desired_running or self._process is not None:
+                raise ValueError('Stop the camera before changing live estimates')
+            if (enabled or divider is not None or continuity or preview_hz is not None) and (
+                    (self.requested_engine, self.requested_device, self.tracker, self.inference_requests)
+                    != ('openvino', 'cpu', 'motion', 1) or self.input_size not in (640, 1280)):
+                raise ValueError('Live estimates require the serial CPU OpenVINO 640 or 1280 motion profile')
+            if (divider is not None or continuity or preview_hz is not None) and (
+                    self._study_requested or self._speed_calibration is not None):
+                raise ValueError('Custom tracking and preview settings require an uncalibrated live profile')
+            if preview_hz is not None and self.pipelined_output:
+                raise ValueError('Preview sampling requires serial image output')
+            if preview_hz is not None and (type(preview_hz) is not int or not 1 <= preview_hz <= 30):
+                raise ValueError('Use an integer preview rate from 1 to 30')
+            if divider is not None:
+                if (not isinstance(divider, (list, tuple)) or len(divider) != 4
+                        or any(type(v) not in (int, float) or not 0 <= v <= 1 for v in divider)
+                        or math.dist(divider[:2], divider[2:]) < .05):
+                    raise ValueError('Set two distinct normalized points at least 0.05 apart')
+                if not camera_id or str(UUID(camera_id)) != camera_id:
+                    raise ValueError('Select the registered camera for this divider')
+            self._live.divider = list(divider) if divider is not None else None
+            self._live.divider_camera_id = camera_id if divider is not None else None
+            self._live.continuity = continuity
+            self._live.input_size = self.input_size
+            self.preview_hz = self._live.preview_hz = preview_hz
+            self._live.enabled = enabled
+            self._live.store = store
+
+    def bind_live_camera(self, camera_id):
+        with self._lock:
+            if self._live.divider_camera_id and camera_id != self._live.divider_camera_id:
+                raise ValueError('Clear or reset the divider for the selected camera before starting')
+            if self._live.enabled:
+                self._live.store.bind_camera(camera_id)
+            self._live.camera_id = camera_id
+
+    def live_classes(self, *, after_session=None, after_revision=None, totals_only=False):
+        with self._lock:
+            process = self._process if self._live.enabled else None
+        try:
+            available = process is not None and process.poll() is None and self.source_available()
+        except Exception:
+            available = False
+        with self._lock:
+            fresh = (available and process is self._process and self._desired_running
+                     and self._last_frame_monotonic is not None
+                     and self._clock()-self._last_frame_monotonic <= self._frame_ttl)
+            preview = self._live.snapshot(fresh, after_session=after_session,
+                                          after_revision=after_revision, totals_only=totals_only)
+            preview['preview_hz'] = self.preview_hz
+            if not self._live.enabled:
+                preview['session_id'] = self._session_id
+                if self._session_id:
+                    preview['picture_quality'] = self._live.picture.snapshot()
+            return preview
 
     def bind_study_camera(self,camera_id):
         """Called only after explicit Start pins a registered camera."""
@@ -350,8 +428,8 @@ class AnalysisSupervisor:
                 and self._session_id is not None
                 and frame is not None
                 and frame.get("session_id") == self._session_id
-                and self._last_frame_monotonic is not None
-                and self._clock() - self._last_frame_monotonic <= self._frame_ttl
+                and self._preview_at is not None
+                and self._clock() - self._preview_at <= self._frame_ttl
             )
             unchanged = bool(
                 fresh
@@ -372,8 +450,8 @@ class AnalysisSupervisor:
         except Exception:
             pid = None
         age_ms = None
-        if self._last_frame_monotonic is not None:
-            age_ms = max(0, int((self._clock() - self._last_frame_monotonic) * 1000))
+        if self._preview_at is not None:
+            age_ms = max(0, int((self._clock() - self._preview_at) * 1000))
         return {
             "desired_running": self._desired_running,
             **self._close_snapshot_locked(),
@@ -391,6 +469,8 @@ class AnalysisSupervisor:
             'requested_tracker':self.tracker,
             'detection_profile': self.detection_profile,
             'input_size':self.input_size,
+            **({'input_height':self.input_height} if self.input_height else {}),
+            **({'review_evidence':True} if self.review_evidence else {}),
             "requested_device": self.requested_device,
             "requested_engine": self.requested_engine,
             "runtime_backend": self._runtime_backend,
@@ -401,10 +481,10 @@ class AnalysisSupervisor:
                 'requested_threads': self.cpu_threads, 'effective_threads': None,
                 'core_type': None, 'num_streams': None, 'precision': None,
             },
-            "stages_ms": copy.deepcopy(self._last_frame.get('stages_ms', {})) if self._last_frame else {},
-            "source_frames_decoded": self._last_frame.get('source_frames_decoded', 0) if self._last_frame else 0,
-            "frames_replaced": self._last_frame.get('frames_replaced', 0) if self._last_frame else 0,
-            "decode_age_ms": self._last_frame.get('decode_age_ms') if self._last_frame else None,
+            "stages_ms": copy.deepcopy(self._latest_stats.get('stages_ms', {})),
+            "source_frames_decoded": self._latest_stats.get('source_frames_decoded', 0),
+            "frames_replaced": self._latest_stats.get('frames_replaced', 0),
+            "decode_age_ms": self._latest_stats.get('decode_age_ms'),
             "frame_age_ms": age_ms,
             "next_retry_at": self._iso(self._next_retry_at),
             'study_classification':{**copy.deepcopy(self._study_status),'handoff':self._study_handoff.snapshot(),
@@ -521,10 +601,15 @@ class AnalysisSupervisor:
             job = None
             try:
                 self.log_dir.mkdir(parents=True, exist_ok=True)
+                evidence = None
+                if self.review_evidence and self._live.enabled:
+                    evidence = ROOT / 'output/vision/live-review' / session_id / 'uvh-review.ndjson'
+                    evidence.parent.mkdir(parents=True, exist_ok=False)
                 process = self._process_factory(
                     self._worker_args(session_id),
+                    env=worker_environment(evidence),
                     shell=False,
-                    stdin=subprocess.DEVNULL,
+                    stdin=subprocess.PIPE if self._live.enabled else subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     bufsize=64 * 1024,
@@ -542,6 +627,10 @@ class AnalysisSupervisor:
                 return
 
             self._process = process
+            if self._live.enabled:
+                self._live.begin(session_id)
+            else:
+                self._live.picture = PictureQuality()
             self._job = job
             self._last_error = None
             self._worker_ready = False
@@ -589,10 +678,22 @@ class AnalysisSupervisor:
             '--detection-profile', self.detection_profile,
             '--input-size',str(self.input_size),
         ]
+        if self.input_height is not None:
+            args.extend(['--input-height', str(self.input_height)])
         if self.allow_cpu_fallback:
             args.append("--allow-cpu-fallback")
         if self.pipelined_output:
             args.append("--pipelined-output")
+        if self._live.divider is not None:
+            if self._live.camera_id != self._live.divider_camera_id:
+                raise ValueError('Camera does not match the configured divider')
+            args.extend(['--live-divider', *map(str, self._live.divider)])
+        if self._live.continuity:
+            args.append('--live-continuity')
+        if self.preview_hz:
+            args.extend(['--live-preview-hz', str(self.preview_hz)])
+        if self._live.enabled:
+            args.extend(['--live-uvh-hz',str(self._live.hz),'--stop-on-stdin'])
         if self.inference_requests == 3:
             args.extend(['--inference-requests', '3'])
         if self._speed_calibration is not None:
@@ -648,7 +749,19 @@ class AnalysisSupervisor:
             elif kind == "frame":
                 frame = self._validate_frame(message, session_id)
                 if frame is not None:
+                    if self._live.enabled:
+                        # The generic validator also serves historical recordings with
+                        # predicted boxes. Only observed boxes may receive a live vote.
+                        for obj, raw_obj in zip(frame['objects'], message['objects']):
+                            if raw_obj.get('observed') is not True:
+                                obj['observed'] = False
                     self._record_frame(process, session_id, frame)
+            elif kind == 'live_uvh' and len(raw)<=32*1024:
+                with self._lock:
+                    if self._live.enabled and ((process is self._process and self._worker_ready
+                            and self._desired_running and self._session_id==session_id)
+                            or self._study_draining==(process,session_id)):
+                        self._live.packet(message)
             elif kind == 'assessment':
                 if len(raw)<=32*1024:
                     with self._lock:
@@ -683,6 +796,9 @@ class AnalysisSupervisor:
             self._device = runtime["device"]
             self._fallback_reason = runtime["fallback_reason"]
             self._runtime_properties = runtime.get('runtime_properties')
+            if self._live.enabled and self._live.bind_profile(message.get('live_tracking_profile')) is False:
+                self._last_error = 'Mismatched live tracking profile'
+                return
             self._worker_ready = True
             self._worker_ready_monotonic = self._clock()
             self._state = "waiting"
@@ -715,6 +831,10 @@ class AnalysisSupervisor:
     def _validate_runtime(self, message: dict[str, Any], session_id: str) -> dict[str, Any] | None:
         """Accept only bounded, truthful provider details for the active worker."""
         if message.get("session_id") != session_id:
+            return None
+        profile = message.get('live_tracking_profile')
+        if (profile is not None and not isinstance(profile, dict)
+                or (profile or {}).get('input_height') != self.input_height):
             return None
         backend = message.get("runtime_backend")
         provider = message.get("execution_provider")
@@ -848,15 +968,19 @@ class AnalysisSupervisor:
             tracking = {'algorithm':raw_tracking['algorithm'],'min_hits':min_hits,'max_lost_seconds':retention,'ended_ids':ended}
 
         encoded_jpeg = message.get("image_jpeg_base64")
-        max_encoded_length = ((_MAX_JPEG_BYTES + 2) // 3) * 4
-        if not isinstance(encoded_jpeg, str) or len(encoded_jpeg) > max_encoded_length:
-            return None
-        try:
-            jpeg = base64.b64decode(encoded_jpeg, validate=True)
-        except (ValueError, binascii.Error):
-            return None
-        if len(jpeg) > _MAX_JPEG_BYTES or not jpeg.startswith(b"\xff\xd8") or not jpeg.endswith(b"\xff\xd9"):
-            return None
+        if 'preview_omitted' in message:
+            if not self.preview_hz or message['preview_omitted'] is not True or 'image_jpeg_base64' in message:
+                return None
+        else:
+            max_encoded_length = ((_MAX_JPEG_BYTES + 2) // 3) * 4
+            if not isinstance(encoded_jpeg, str) or len(encoded_jpeg) > max_encoded_length:
+                return None
+            try:
+                jpeg = base64.b64decode(encoded_jpeg, validate=True)
+            except (ValueError, binascii.Error):
+                return None
+            if len(jpeg) > _MAX_JPEG_BYTES or not jpeg.startswith(b"\xff\xd8") or not jpeg.endswith(b"\xff\xd9"):
+                return None
 
         result = {
             "frame_id": frame_id,
@@ -867,7 +991,7 @@ class AnalysisSupervisor:
             "inference_ms": inference_ms,
             "inference_fps": inference_fps,
             "objects": objects,
-            "image_jpeg_base64": encoded_jpeg,
+            **({"image_jpeg_base64": encoded_jpeg} if encoded_jpeg else {"preview_omitted": True}),
             **telemetry,
         }
         if tracking is not None:
@@ -886,6 +1010,11 @@ class AnalysisSupervisor:
     def _validate_telemetry(self, message: dict[str, Any], frame_id: int) -> dict[str, Any] | None:
         """Bound optional diagnostics independently of persisted track metadata."""
         result: dict[str, Any] = {}
+        if 'picture_signal' in message:
+            signal = message['picture_signal']
+            if not isinstance(signal, str) or signal not in PICTURE_SIGNALS:
+                return None
+            result['picture_signal'] = signal
         if 'stages_ms' in message:
             stages = message['stages_ms']
             allowed = {'preprocess', 'forward', 'postprocess', 'tracking', 'annotate',
@@ -970,16 +1099,28 @@ class AnalysisSupervisor:
                 or not self._desired_running
                 or frame["frame_id"] <= self._last_frame_id
             ):
+                # Complete in-flight vote verification without admitting frames
+                # to the passage writer after its end-of-session fence.
+                if self._live.enabled and self._study_draining == (process, session_id):
+                    self._live.frame(frame, admitted=False)
                 return
             self._last_frame_id = frame["frame_id"]
             self._last_frame_at = datetime.now(timezone.utc)
             # Receipt time belongs to this supervisor, never to worker input.
             frame['received_at'] = self._iso(self._last_frame_at)
             self._last_frame_monotonic = now
-            self._last_frame = frame
+            self._latest_stats = {k: frame[k] for k in (
+                'stages_ms','source_frames_decoded','frames_replaced','decode_age_ms') if k in frame}
+            if not frame.get('preview_omitted'):
+                self._last_frame = frame
+                self._preview_at = now
             self._inference_ms = frame["inference_ms"]
             self._inference_fps = frame["inference_fps"]
             self._frames_processed += 1
+            if self._live.enabled:
+                self._live.frame(frame)
+            else:
+                self._live.picture.observe(frame)
             if self._healthy_since is None:
                 self._healthy_since = now
             self._state = "running"
@@ -991,8 +1132,11 @@ class AnalysisSupervisor:
                 for key in ('source_time','speed'):
                     if key in frame:metadata[key] = copy.deepcopy(frame[key])
                 try:
-                    self._frame_consumer(metadata)
+                    if self._frame_consumer(metadata) is False and self._live.enabled:
+                        self._live.frame_errors += 1
                 except Exception as error:
+                    if self._live.enabled:
+                        self._live.frame_errors += 1
                     logging.getLogger(__name__).warning('Track metadata listener failed (%s)', type(error).__name__)
 
     def _notify_session_end_locked(self, session_id: str | None, reason: str,*,reset_handoff=True) -> None:
@@ -1108,6 +1252,9 @@ class AnalysisSupervisor:
             self._join_readers(readers)
             self._study_handoff.drain(timeout=.5)
             with self._lock:
+                if self._live.session:
+                    self._live.error = self._live.error or 'interrupted'
+                self._live.finish()
                 self._study_draining=None
                 self._study_handoff.reset()
                 self._study_context_queued=False
@@ -1149,6 +1296,8 @@ class AnalysisSupervisor:
         self._last_frame_at = None
         self._last_frame_monotonic = None
         self._last_frame = None
+        self._preview_at = None
+        self._latest_stats = {}
         self._inference_ms = None
         self._inference_fps = None
         self._healthy_since = None
@@ -1170,6 +1319,14 @@ class AnalysisSupervisor:
     def _terminate_owned_process(self, process: Any | None) -> None:
         if process is None:
             return
+        if self._live.enabled and getattr(process,'stdin',None) is not None:
+            try:
+                # EOF requests a bounded classifier drain. Keep the existing
+                # Windows job termination path if a native call does not return.
+                process.stdin.close()
+                process.wait(timeout=self._terminate_timeout)
+            except (OSError, subprocess.TimeoutExpired, TimeoutError):
+                pass
         try:
             if process.poll() is None:
                 process.terminate()

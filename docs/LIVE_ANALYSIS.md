@@ -1,6 +1,6 @@
 # Live OpenTrafficCam detection and tracking
 
-The development profile selects YOLOv8n FP32 at 640 input with OpenVINO CPU, six performance-core threads and one inference request. The [YOLOv8m accuracy comparison](MODEL_ACCURACY_IMPROVEMENTS.md) remains historical evidence and an available stronger checkpoint; it is not the active model. Earlier USB rates are not guarantees for the current workload. CUDA/GPU inference is disabled. The API reports the configured checkpoint/input size; an initialized worker reports its actual provider/device. See `models/active-model.json`, the root README and [fresh-checkout prerequisites](SOURCE_CHECKOUT.md).
+The development profile selects YOLOv8n FP32 at 640 input with OpenVINO CPU, six CPU threads and one inference request. The [YOLOv8m accuracy comparison](MODEL_ACCURACY_IMPROVEMENTS.md) remains historical evidence and an available stronger checkpoint; it is not the active model. Earlier USB rates are not guarantees for the current workload. The optional [UVH-26 preview](LIVE_UVH.md) estimates classes on CUDA in a separate process. It starts disabled. The API reports the configured checkpoint/input size; an initialized worker reports its actual provider/device. See `models/active-model.json`, the root README and [fresh-checkout prerequisites](SOURCE_CHECKOUT.md).
 
 ## Start and stop
 

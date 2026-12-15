@@ -176,7 +176,10 @@ def pilot_runner(root, python, worker_env):
                                            run_directory.name, trajectory.stem, request_id])
         _atomic(request, facts)
         try:
-            _run_classification_child(argv, root, env, run_directory / 'recording-pilot.log', cancelled)
+            from study_classification.live_uvh_lock import gpu_reservation
+            from contextlib import nullcontext
+            with gpu_reservation(root) if env.get('ALAIN_UVH26_DEVICE') == 'cuda' else nullcontext():
+                _run_classification_child(argv, root, env, run_directory / 'recording-pilot.log', cancelled)
         finally:
             request.unlink(missing_ok=True)
     return run

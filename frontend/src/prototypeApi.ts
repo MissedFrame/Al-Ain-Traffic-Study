@@ -450,7 +450,7 @@ async function getProcessingFrame(runId: string, signal?: AbortSignal): Promise<
 
 export const api = {
   processingFrame: getProcessingFrame,
-  catalog: (signal?: AbortSignal) => get('/api/prototype/catalog', (raw): Catalog => {
+  catalog: (signal?: AbortSignal) => requestPrototypeJson('/api/prototype/catalog', {signal}, (raw): Catalog => {
     const value = object(raw)
     ensure(value.schema_version === 1, 'catalog')
     ensure(value.can_import === undefined || typeof value.can_import === 'boolean', 'recording import availability')
@@ -460,7 +460,7 @@ export const api = {
     return { schema_version: 1, config_sha256: sha(value.config_sha256), timezone: text(value.timezone),
       ...(value.can_import === undefined ? {} : { can_import: value.can_import }),
       ...(onlyRecording === undefined ? {} : { only_recording: onlyRecording }), inputs }
-  }, signal),
+  }),
   importRecording: (recording: File, signal?: AbortSignal) =>
     requestPrototypeJson('/api/prototype/inputs', { method: 'POST', recording, signal, timeoutMs: 32 * 60_000 },
       (raw) => {
@@ -469,14 +469,20 @@ export const api = {
           'recording import receipt')
         return input
       }),
-  runs: (signal?: AbortSignal) => get('/api/prototype/runs', (v) => array(object(v).items).map(run), signal),
+  runs: (signal?: AbortSignal, cursor?: string) => requestPrototypeJson('/api/prototype/runs' +
+    (cursor ? '?cursor=' + uuid(cursor) : ''), {signal}, (raw) => {
+      const page = object(raw), items = array(page.items).map(run)
+      const next = page.next_cursor == null ? null : uuid(page.next_cursor)
+      ensure(next === null || (next !== cursor && items.at(-1)?.run_id === next), 'saved runs cursor')
+      return {items, next_cursor: next}
+    }),
   run: (id: string, signal?: AbortSignal) => get(runPath(id), (v) => { const r = run(object(v).run); ensure(r.run_id === id, 'run identity'); return r }, signal),
   start: (request: RunRequest, signal?: AbortSignal) => post('/api/prototype/runs', request, (v) => { const r = run(object(v).run); ensure(r.input_id === request.input_id && r.config_sha256 === request.expected_config_sha256, 'accepted run'); return r }, signal),
   stop: (id: string, signal?: AbortSignal) => post(runPath(id) + '/stop', {}, (v) => { const r = run(object(v).run); ensure(r.run_id === id, 'stopped run'); return r }, signal),
   cohort: (r: FileRun, cursor: string | null, signal?: AbortSignal, limit = 25) => get(runPath(r.run_id) + '/tracks?' + new URLSearchParams({ limit: String(limit), ...(cursor ? { cursor } : {}) }), (raw): Cohort => { const v = object(raw); ensure(v.run_id === r.run_id && v.session_id === r.session_id, 'cohort identity'); return { run_id: r.run_id, session_id: r.session_id, next_cursor: nullableText(v.next_cursor), items: array(v.items).map((item) => { const i = object(item), t = cohortTarget(i.target,r), current = i.current_review === null ? null : review(i.current_review); ensure(t.camera_id === r.camera_id && t.session_id === r.session_id && (!current || current.track_id === t.track_id), 'cohort target'); return { target: t, current_review: current, head_revision: count(i.head_revision), persisted_passages: count(i.persisted_passages), persisted_turns: count(i.persisted_turns) } }) } }, signal),
   review: (runId: string, trackId: string, signal?: AbortSignal) => get(`/api/prototype/tracks/${encodeURIComponent(trackId)}/reviews?` + new URLSearchParams({ run_id: runId }), (v) => { const h = history(v); ensure(h.target.track_id === trackId, 'target identity'); return h }, signal),
   assign: (runId: string, trackId: string, request: OperatorReviewRequest, signal?: AbortSignal) => post(`/api/prototype/tracks/${encodeURIComponent(trackId)}/reviews?` + new URLSearchParams({ run_id: runId }), operatorReviewRequest(request), (raw) => { const v = object(raw), r = review(v.review); ensure(r.track_id === trackId && r.operation_id === request.operation_id && r.target_identity_sha256 === request.target_identity_sha256 && typeof v.reattached === 'boolean', 'saved review'); return { review: r, reattached: v.reattached as boolean, head_revision: count(v.head_revision) } }, signal),
-  studies: (signal?: AbortSignal) => get('/api/studies', (v) => array(object(v).items).map(study), signal),
+  studies: (signal?: AbortSignal) => requestPrototypeJson('/api/studies', {signal}, (v) => array(object(v).items).map(study)),
   study: (id: string, signal?: AbortSignal) => get(studyPath(id), (v) => { const s = study(object(v).study); ensure(s.study_id === id, 'study identity'); return s }, signal),
   create: (doc: PrototypeStudy, signal?: AbortSignal) => post('/api/studies', doc, (v) => { const s = study(object(v).study); ensure(s.study_id === doc.study_id, 'created study'); return s }, signal),
   save: (doc: PrototypeStudy, signal?: AbortSignal) => requestPrototypeJson(studyPath(doc.study_id), { method: 'PUT', body: { expected_revision: doc.revision, study: doc }, signal, timeoutMs: 90_000 }, (v) => { const s = study(object(v).study); ensure(s.study_id === doc.study_id && s.revision === doc.revision + 1, 'saved study revision'); return s }),

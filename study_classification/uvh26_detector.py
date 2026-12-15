@@ -48,9 +48,9 @@ Box = tuple[float, float, float, float]
 Detection = tuple[str, float, Box]
 
 
-def _merge_query_detections(queries: list[int], detections: list[Detection], min_score: float,
-                            class_map: dict[str, str]) -> list[Detection]:
-    """Keep one detection when a query's eligible labels share one study class."""
+def _duplicate_query_indices(queries: list[int], detections: list[Detection], min_score: float,
+                             class_map: dict[str, str]) -> set[int]:
+    """Discard duplicates only if one query's eligible labels share a study class."""
     groups = defaultdict(list)
     for index, (query, detection) in enumerate(zip(queries, detections, strict=True)):
         if detection[1] >= min_score:
@@ -63,6 +63,12 @@ def _merge_query_detections(queries: list[int], detections: list[Detection], min
         if len(classes) == 1 and None not in classes:
             strongest = max(indices, key=lambda index: detections[index][1])
             duplicate_indices.update(index for index in indices if index != strongest)
+    return duplicate_indices
+
+
+def _merge_query_detections(queries: list[int], detections: list[Detection], min_score: float,
+                            class_map: dict[str, str]) -> list[Detection]:
+    duplicate_indices = _duplicate_query_indices(queries, detections, min_score, class_map)
     return [detection for index, detection in enumerate(detections) if index not in duplicate_indices]
 
 
@@ -169,6 +175,10 @@ class UVH26Detector:
         """Emit detections with duplicate study-class hypotheses from one query collapsed."""
         return self._predict(images, query_aware=True)
 
+    def predict_query_evidence(self, images: list[np.ndarray]) -> list[list[tuple[int, Detection]]]:
+        """Retain true decoder query identities for the opt-in review comparison."""
+        return self._predict(images, query_aware=True, keep_queries=True)
+
     def _query_postprocess(self, outputs):
         from torchvision.ops import box_convert
 
@@ -184,7 +194,7 @@ class UVH26Detector:
         boxes = boxes.gather(1, query_ids.unsqueeze(-1).expand(-1, -1, boxes.shape[-1]))
         return labels, boxes, scores, query_ids
 
-    def _predict(self, images: list[np.ndarray], *, query_aware: bool) -> list[list[Detection]]:
+    def _predict(self, images: list[np.ndarray], *, query_aware: bool, keep_queries=False):
         if not images:
             return []
         torch = self._torch
@@ -204,7 +214,7 @@ class UVH26Detector:
                 sizes = torch.ones((len(images), 2), dtype=torch.int64, device=self._device)
                 labels, boxes, scores = self._postprocessor(outputs, sizes)
             labels, boxes, scores = labels.tolist(), boxes.clamp(0, 1).tolist(), scores.tolist()
-        result: list[list[Detection]] = []
+        result = []
         for frame, (frame_labels, frame_boxes, frame_scores) in enumerate(zip(labels, boxes, scores, strict=True)):
             detections: list[Detection] = []
             accepted_queries = []
@@ -214,6 +224,9 @@ class UVH26Detector:
                     detections.append((self._labels[label], score, (x1, y1, x2, y2)))
                     if query_aware:
                         accepted_queries.append(queries[frame][index])
+            if keep_queries:
+                result.append(list(zip(accepted_queries, detections, strict=True)))
+                continue
             if query_aware:
                 detections = _merge_query_detections(accepted_queries, detections, policy["min_detection_score"],
                                                      policy["class_map"])

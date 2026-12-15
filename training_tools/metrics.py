@@ -17,6 +17,15 @@ def _number(value, *, low=0.0, high=1.0):
     return result
 
 
+def checked_probabilities(probability):
+    if len(probability) != 4:
+        raise ValueError('Each probability row must have exactly four values')
+    values = [_number(value) for value in probability]
+    if not math.isclose(sum(values), 1.0, rel_tol=0.0, abs_tol=1e-5):
+        raise ValueError('Probabilities must sum to one')
+    return values
+
+
 def aggregate_groups(probabilities, labels, groups):
     """Average views within each group, rejecting conflicting hard labels."""
     if not (len(probabilities) == len(labels) == len(groups)) or not groups:
@@ -29,11 +38,7 @@ def aggregate_groups(probabilities, labels, groups):
             raise ValueError('Class index must be an integer in the fixed four-way order')
         if not isinstance(group, str) or not group.strip() or len(group) > 128:
             raise ValueError('Group must be a bounded nonempty identifier')
-        if len(probability) != 4:
-            raise ValueError('Each probability row must have exactly four values')
-        values = [_number(value) for value in probability]
-        if not math.isclose(sum(values), 1.0, rel_tol=0.0, abs_tol=1e-5):
-            raise ValueError('Probabilities must sum to one')
+        values = checked_probabilities(probability)
         if group not in accumulators:
             accumulators[group] = [int(label), [0.0] * 4, 0]
         entry = accumulators[group]
@@ -59,7 +64,7 @@ def _wilson(successes, total):
 
 
 def group_metrics(probabilities, labels, groups, threshold=0.0, *,
-                  majority_class_index=None, accept_none=False, group_metadata=None):
+                  majority_class_index=None, accept_none=False, group_metadata=None, abstain_ties=False):
     """Report closed-set and rejection metrics without multiplying view counts.
 
     Abstained groups remain in recall/F1 denominators. Confidence is a closed-
@@ -87,7 +92,8 @@ def group_metrics(probabilities, labels, groups, threshold=0.0, *,
         all_confusion[truth][predicted] += 1
         closed_correct += int(truth == predicted)
         nll -= math.log(max(scores[truth], 1e-12))
-        is_accepted = not accept_none and confidence >= threshold
+        is_accepted = (not accept_none and confidence >= threshold
+                       and not (abstain_ties and scores.count(confidence) > 1))
         if is_accepted:
             accepted += 1
             correct += int(truth == predicted)

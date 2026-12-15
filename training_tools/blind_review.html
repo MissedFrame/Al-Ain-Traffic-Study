@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'">
+<title>Blind vehicle review · Al Ain</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f3ed;color:#172b2a;font:16px/1.45 system-ui,sans-serif}
+main{max-width:1060px;margin:auto;padding:3vh 24px 40px}
+header,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{font-size:clamp(24px,3vw,38px);letter-spacing:-1.2px;margin:5px 0}
+.eyebrow{font-size:12px;letter-spacing:2px;font-weight:750;text-transform:uppercase;color:#156256}
+small,p{font-size:14px;color:#4b605f}
+progress{accent-color:#127765;width:100%;height:8px;margin:14px 0}
+#views,.buttons{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+#views{background:#183334;border-radius:15px;padding:16px;margin:16px 0;min-height:180px}
+figure{margin:0;display:grid;grid-template-rows:1fr auto}
+img{width:100%;height:clamp(140px,26vh,270px);object-fit:contain}
+figcaption{color:#c2d7d2;font:13px monospace;text-align:center;margin-top:14px}
+button,input{font:inherit;color:inherit;border-radius:8px;border:1px solid #acb9b4;background:white;padding:10px 14px}
+button{cursor:pointer;font-weight:600}
+button:hover{border-color:#186657;background:#edf8f3}
+button:focus-visible,input:focus-visible{outline:3px solid #d38a24}
+button[aria-pressed=true],.primary{background:#095c50;color:white;border-color:#095c50}
+.primary:hover{background:#074d42}
+button:disabled{opacity:.5;cursor:default}
+.buttons{grid-template-columns:repeat(5,1fr);margin:12px 0}
+.buttons button{padding:12px 6px;text-align:center;font-size:19px}
+.buttons span{display:block;font-size:12px;font-weight:400}
+footer{border-top:1px solid #ccd4cd;padding-top:16px;margin-top:18px}
+#pos{width:90px;padding:5px 9px}
+#group{max-width:220px}
+#message{color:#8b4200;min-height:1.4em}
+@media(max-width:680px){.buttons{grid-template-columns:repeat(2,1fr)}#views{padding:8px;gap:6px;min-height:auto}figcaption{font-size:11px}}
+</style>
+<main>
+<header><div><div class="eyebrow">Al Ain · traffic study</div><h1>Blind vehicle review</h1></div>
+<div class="row"><input hidden type="file" id="file" accept=".csv">
+<button id="resume">Resume CSV</button>
+<button id="download" class="primary">Export review CSV</button></div></header>
+<progress id="bar"></progress>
+<div class="row"><div><label for="pos">Track </label><input type="number" min="1" id="pos"> <span id="total"></span></div><div id="count" aria-live="polite"></div></div>
+<div id="views"></div>
+<div class="row"><strong>Which vehicle is visible?</strong><small id="track"></small></div>
+<div class="buttons" id="choices"></div>
+<p>Use the study definitions. Choose Unknown for an unclear vehicle, a mixed track or an uncertain boundary. Check that all views show the same vehicle before assigning a class.</p>
+<div class="row"><label>Vehicle group <input id="group" autocomplete="off" placeholder="Optional dataset ID" maxlength="96"></label>
+<button id="clear">Clear label</button><button id="nextblank">Next unreviewed</button></div>
+<footer><button id="back">← Previous</button><small>1–5 to label · Arrow keys to navigate</small><button id="next">Next →</button></footer>
+<p id="message" role="status"></p>
+<small>Source views stay on this device. Export before closing and use Resume CSV with the unchanged file to continue. Your choices are draft human review records. Training requires matching verified annotations and a separate dataset check.</small>
+</main>
+<script type="application/json" id="data">__REPLAY_DATA__</script>
+<script>
+'use strict'
+const $=id=>document.getElementById(id)
+const {session,tracks,columns}=JSON.parse($('data').textContent)
+const choices=[['LV','Light vehicle'],['MV','Medium vehicle'],['HV','Heavy vehicle'],['MC','Motorcycle'],['UNKNOWN','Unclear or mixed']]
+const labels=tracks.map(()=>''), groups=tracks.map(()=>'')
+let index=0,dirty=false
+function refresh(){
+ const reviewed=labels.filter(Boolean).length
+ $('bar').max=tracks.length
+ $('bar').value=reviewed
+ $('count').textContent=reviewed+' reviewed · '+(tracks.length-reviewed)+' remaining'
+ Array.from($('choices').children).forEach((btn,n)=>btn.setAttribute('aria-pressed',String(choices[n][0]===labels[index])))
+ $('nextblank').disabled=reviewed===tracks.length
+}
+function render(i){
+ index=Math.max(0,Math.min(tracks.length-1,i))
+ const views=tracks[index]
+ $('views').replaceChildren()
+ for(const v of views){
+  const fig=document.createElement('figure'),img=document.createElement('img'),cap=document.createElement('figcaption')
+  img.alt='Vehicle at '+v.source_seconds+' seconds'
+  img.src='data:image/jpeg;base64,'+v.jpeg
+  cap.textContent=v.source_seconds.toFixed(2)+' s'
+  fig.append(img,cap)
+  $('views').append(fig)
+ }
+ $('pos').value=index+1
+ $('group').value=groups[index]
+ $('track').textContent='Source track '+views[0].source_track_id
+ $('back').disabled=index===0
+ $('next').disabled=index===tracks.length-1
+ $('message').textContent=''
+ refresh()
+}
+function label(value){labels[index]=value;dirty=true;refresh()}
+choices.forEach(([code,detail],n)=>{
+ const button=document.createElement('button'),caption=document.createElement('span')
+ button.textContent=code
+ caption.textContent=(n+1)+' · '+detail
+ button.append(caption)
+ button.onclick=()=>label(code)
+ $('choices').append(button)
+})
+$('pos').max=tracks.length
+$('total').textContent='of '+tracks.length
+$('pos').onchange=()=>render(Math.round(Number($('pos').value)||1)-1)
+$('back').onclick=()=>render(index-1)
+$('next').onclick=()=>render(index+1)
+$('nextblank').onclick=()=>{
+ for(let k=1;k<=tracks.length;k++){
+  const j=(index+k)%tracks.length
+  if(!labels[j]){render(j);break}
+ }
+}
+$('clear').onclick=()=>label('')
+$('group').oninput=e=>{
+ const value=e.target.value
+ if(value&&!/^[a-z0-9_][a-z0-9_.-]*$/i.test(value)){
+  $('message').textContent='Use a dataset ID starting with a letter, digit or underscore.'
+  e.target.value=groups[index];return
+ }
+ groups[index]=value;dirty=true;$('message').textContent=''
+}
+document.addEventListener('keydown',e=>{
+ if(e.target.tagName==='INPUT'||e.ctrlKey||e.altKey||e.metaKey)return
+ if(/^[1-5]$/.test(e.key))label(choices[Number(e.key)-1][0])
+ if(e.key==='ArrowRight')render(index+1)
+ if(e.key==='ArrowLeft')render(index-1)
+})
+window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=''}})
+$('resume').onclick=()=>{
+ if(!dirty||confirm('Replace unsaved edits with a saved review?'))$('file').click()
+}
+$('file').onchange=async e=>{
+ const file=e.target.files[0]
+ e.target.value=''
+ if(!file)return
+ try{
+  if(file.size>16*1024*1024)throw Error()
+  const lines=(await file.text()).trimEnd().split(/\r?\n/)
+  if(lines[0]!==columns.join(','))throw Error()
+  let line=1
+  const saved=tracks.map(views=>{
+   let first
+   for(const view of views){
+    // Accept only unchanged exports from these exact frames and this session.
+    const raw=lines[line++]
+    if(!raw.startsWith('"')||!raw.endsWith('"'))throw Error()
+    const cells=raw.slice(1,-1).split('","')
+    if(cells.length!==columns.length||columns.slice(0,-3).some((key,i)=>String(view[key])!==cells[i]))throw Error()
+    const [group,label,status]=cells.slice(-3)
+    if(group&&!/^[a-z0-9_][a-z0-9_.-]{0,95}$/i.test(group))throw Error()
+    if(label&&!choices.some(([code])=>label===code))throw Error()
+    if(status!==(label?'reviewed':''))throw Error()
+    if(first&&(first.group!==group||first.label!==label))throw Error()
+    first={group,label}
+   }
+   return first
+  })
+  if(line!==lines.length)throw Error()
+  saved.forEach(({group,label},i)=>{groups[i]=group;labels[i]=label})
+  dirty=false
+  render(Math.max(0,labels.indexOf('')))
+  $('message').textContent='Saved review restored.'
+ }catch{
+  $('message').textContent='This file does not match this review. Your entries are unchanged.'
+ }
+}
+$('download').onclick=()=>{
+ const quote=v=>'"'+String(v??'').replaceAll('"','""')+'"'
+ const lines=[columns.join(',')]
+ tracks.forEach((views,i)=>views.forEach(v=>{
+  const row={...v,physical_vehicle_group_id:groups[i],review_class:labels[i],human_label_status:labels[i]?'reviewed':''}
+  lines.push(columns.map(k=>quote(row[k])).join(','))
+ }))
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob([lines.join('\r\n')+'\r\n'],{type:'text/csv'}))
+ a.download='blind-review-'+session+'.csv'
+ a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)
+ dirty=false
+ $('message').textContent='CSV export requested. Confirm the file was saved before closing this page.'
+}
+render(0)
+</script></html>

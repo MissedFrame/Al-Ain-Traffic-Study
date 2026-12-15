@@ -104,6 +104,94 @@ class MotionTrackerTests(unittest.TestCase):
     def update(self, frame: int, seconds: float, detections: list[dict]):
         return self.tracker.update(detections, frame, T0 + timedelta(seconds=seconds), self.ids)
 
+    def test_live_bus_truck_flicker_does_not_split_one_crossing(self):
+        # Replay the alternating labels observed around the test line at
+        # 110 seconds. Baseline splits the two sets of observations.
+        labels = ['truck'] * 3 + ['bus', 'truck', 'bus', 'bus', 'bus', 'truck', 'truck', 'bus', 'truck']
+        for enabled in [False, True]:
+            tracker = MotionTracker(live_continuity=enabled)
+            ids = count(1)
+            observed = []
+            for n, label in enumerate(labels):
+                raw = detection(label, .7 + .004*n, .51 + .01*n, .15, .22)
+                row, = tracker.update([raw], n, T0 + timedelta(seconds=.04*n), ids)['objects']
+                self.assertEqual(row['box'], raw['box'])
+                if enabled:
+                    self.assertEqual(row['detector_label'], label)
+                    self.assertEqual(row['label'], 'truck')
+                if row['confirmed']:
+                    observed.append(row['track_id'])
+            self.assertEqual(set(observed), {1} if enabled else {1, 2})
+
+    def test_live_continuity_vetoes_adjacent_and_ambiguous_pairs(self):
+        for first, following in [
+            ([detection('bus', .5)], [detection('truck', .5), detection('truck', .51)]),
+            ([detection('truck', .5), detection('truck', .51)], [detection('bus', .5)]),
+            ([detection('truck', .5)], [detection('bus', .53)]),
+            ([detection('car', .5)], [detection('truck', .5)]),
+            ([detection('truck', .5)], [detection('motorcycle', .5)]),
+        ]:
+            with self.subTest(first=first, following=following):
+                self.tracker = MotionTracker(live_continuity=True)
+                self.ids = count(1)
+                for n in range(3):
+                    self.update(n, .04*n, first)
+                rows = self.update(3, .12, following)['objects']
+                self.assertTrue(all(not t['confirmed'] for t in rows))
+                self.assertEqual(len(rows), len(following))
+
+    def test_live_continuity_preserves_two_neighbours_and_rejects_stale_tracks(self):
+        self.tracker = MotionTracker(live_continuity=True)
+        for n in range(3):
+            self.update(n, .04*n, [detection('bus', .4), detection('bus', .5)])
+        rows = self.update(3, .12, [detection('truck', .4), detection('truck', .5)])['objects']
+        self.assertEqual([t['track_id'] for t in rows], [1, 2])
+        rows = self.update(4, .25, [detection('truck', .4), detection('truck', .5)])['objects']
+        self.assertEqual([t['track_id'] for t in rows], [3, 4])
+        with self.assertRaises(ValueError):
+            self.tracker.configure_live(False, None)
+
+    def test_sustained_raw_label_spans_decode_gap_only_with_unambiguous_evidence(self):
+        # 180 s replay frame 2840 reached the line 120.58 ms after the
+        # preceding observation, following five consecutive truck detections.
+        for streak, gap, reset, keep in [
+                (5, .12058, None, True), (3, .20, None, True), (2, .12058, None, False),
+                (5, .201, None, False), (4, .15, 'miss', False),
+                (4, .15, 'bus', False), (4, .15, 'competing', False)]:
+            with self.subTest(streak=streak, gap=gap, reset=reset):
+                self.tracker = MotionTracker(live_continuity=True)
+                self.ids = count(1)
+                for n in range(3 + streak):
+                    self.update(n, n*.04, [detection('bus' if n < 3 else 'truck', .65)])
+                last = n*.04
+                if reset in ('miss', 'bus'):
+                    self.update(n+1, last+.04, [] if reset == 'miss' else [detection('bus', .65)])
+                    last += .04
+                boxes = [detection('truck', .65)]
+                if reset == 'competing':
+                    boxes.append(detection('truck', .655))
+                objects = self.update(n+2, last+gap, boxes)['objects']
+                self.assertEqual(any(t['track_id'] == 1 for t in objects), keep)
+                if keep:
+                    self.assertEqual((objects[0]['label'], objects[0]['detector_label']), ('bus', 'truck'))
+                policy = self.tracker.config['bus_truck_continuity']
+                self.assertEqual(policy['policy_id'], 'bus_truck_v2')
+
+    def test_live_divider_retains_last_side_and_blocks_cross_label_bridge(self):
+        for label in ('bus', 'truck'):
+            for points in [(.5, 0, .5, 1), (.5, 1, .5, 0)]:
+                self.tracker = MotionTracker(live_continuity=True, live_divider=points)
+                self.ids = count(1)
+                for n, x in enumerate([.48, .48, .48, .5]):
+                    row, = self.update(n, .04*n, [detection('bus', x, width=.25)])['objects']
+                    self.assertEqual(row['track_id'], 1)
+                row, = self.update(4, .16, [detection(label, .515, width=.25)])['objects']
+                self.assertEqual(row['track_id'], 2)
+                self.assertEqual(self.tracker.config['divider']['anchor'], 'bottom_center')
+        for invalid in [(.5, 0, .5, 0), (.5, 0, math.nan, .5), (True, .1, .2, .8), (1, .2, .1), (1.1, 0, .5, 1)]:
+            with self.assertRaises(ValueError):
+                MotionTracker(live_divider=invalid)
+
     def test_opt_in_recovery_is_anchored_to_recent_primary_confirmed_evidence(self):
         self.tracker = MotionTracker(recovery_min_confidence=.10)
         for frame_id in range(1, 4):

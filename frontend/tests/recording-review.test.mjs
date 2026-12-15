@@ -87,7 +87,7 @@ test('Chrome paused seeks can present before seeked and stale seek positions are
 })
 
 test('manual playback cancels a dispatched automatic seek before its target or metadata arrives', async () => {
-  function mount(automatic, duration = Number.NaN) {
+  function mount(automatic, duration = Number.NaN, visible = true) {
     const effects = [], listeners = new Map()
     const video = {currentTime: 42, duration, readyState: 0, videoWidth: 1920, videoHeight: 1080, pauseCalls: 0,
       addEventListener(name, fn) {listeners.set(name, fn)}, removeEventListener(name) {listeners.delete(name)},
@@ -107,12 +107,18 @@ test('manual playback cancels a dispatched automatic seek before its target or m
         return new Promise((resolve) => {resolveTarget = () => resolve(decode(target))})
       }},
     })
-    RecordingTrajectoryPlayer({run,focusedTrack:1868,jump:{trackId,sourceTrackId:1868,serial:1,automaticSignal:automatic?.signal}})
+    RecordingTrajectoryPlayer({run,visible,focusedTrack:1868,jump:{trackId,sourceTrackId:1868,serial:1,automaticSignal:automatic?.signal}})
     const cleanup = effects.map((effect) => effect())
     return {video,requestSignal,resolveTarget,loadedMetadata: () => listeners.get('loadedmetadata')(),
       close: () => cleanup.forEach((dispose) => dispose?.())}
   }
   const settle = () => new Promise(setImmediate)
+
+  const hidden = mount(null, 120, false)
+  assert.equal(hidden.video.pauseCalls, 1)
+  assert.equal(hidden.video.currentTime, 42)
+  assert.equal(hidden.requestSignal, undefined)
+  hidden.close()
 
   const loading = new AbortController(), waitingForTarget = mount(loading, 120)
   loading.abort()

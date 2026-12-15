@@ -139,6 +139,8 @@ class NativeFileDecoderTests(unittest.TestCase):
                 with self.subTest(pin=key),self.assertRaises(decoder.NativeDecodeError):self.module(**{key:'0'*64})
             module=self.module()
             for source,kwargs in ((str(self.source),{'mode':'w'}),(str(self.source),{'options':{'seek':'1'}}),
+                    (str(self.source),{'options':{'protocol_whitelist':'file,http','enable_drefs':'0'}}),
+                    (str(self.source),{'options':{'protocol_whitelist':'file','enable_drefs':'1'}}),
                     ('https://example.invalid/video.mp4',{}),(str(self.root/'other.mp4'),{})):
                 with self.subTest(source=source,kwargs=kwargs),self.assertRaises((decoder.NativeDecodeError,FileNotFoundError)):
                     module.open(source,**kwargs)

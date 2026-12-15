@@ -11,11 +11,15 @@ import numpy as np
 
 
 def configure_openvino_cpu(detector, weights: Path, threads: int, input_size: int = 640, core_type: str = 'any',
-                           inference_requests: int = 1):
+                           inference_requests: int = 1, input_height: int | None = None):
     if type(inference_requests) is not int or inference_requests not in {1,3}:
         raise ValueError('Expected one or three CPU inference requests')
     if input_size not in {640,1280}:
         raise ValueError('Expected a validated static 640 or 1280 input size')
+    if input_height is not None and (type(input_height) is not int or
+                                     (input_height, input_size, inference_requests) != (384, 640, 1)):
+        raise ValueError('Rectangular detection requires a serial 384 x 640 model')
+    shape = (1, 3, input_height if input_height is not None else input_size, input_size)
     if core_type not in {'any','performance'}:
         raise ValueError('Expected any or performance CPU core selection')
     import onnx
@@ -43,8 +47,17 @@ def configure_openvino_cpu(detector, weights: Path, threads: int, input_size: in
             devices = list(self.compiled.get_property('EXECUTION_DEVICES'))
             if not devices or any(not str(device).startswith('CPU') for device in devices):
                 raise RuntimeError(f'OpenVINO did not select CPU exclusively: {devices}')
-            if tuple(self.compiled.input().shape) != (1,3,input_size,input_size) or self.imgsz != [input_size,input_size]:
+            if tuple(self.compiled.input().shape) != shape or self.imgsz != list(shape[-2:]):
                 raise RuntimeError('OpenVINO model input shape/metadata does not match the configured input size')
+            road_users = {0: 'person', 1: 'bicycle', 2: 'car', 3: 'motorcycle', 5: 'bus', 7: 'truck'}
+            if input_height is not None and (
+                    self.stride != 32 or not isinstance(self.names, dict) or len(self.names) != 80
+                    or any(self.names.get(idx) != name for idx, name in road_users.items())
+                    or len(self.compiled.outputs) != 1
+                    or self.compiled.input().element_type != ov.Type.f32
+                    or self.compiled.output().element_type != ov.Type.f32
+                    or tuple(self.compiled.output().shape) != (1, 84, 5040)):
+                raise RuntimeError('Expected the FP32 384 x 640 YOLOv8n COCO detection head')
             if self.compiled.get_property('INFERENCE_PRECISION_HINT') != ov.Type.f32:
                 raise RuntimeError('OpenVINO did not accept FP32 inference')
             self.request = self.compiled.create_infer_request()
@@ -65,6 +78,8 @@ def configure_openvino_cpu(detector, weights: Path, threads: int, input_size: in
         def forward(self, image, *args, **kwargs):
             if image.device.type != 'cpu' or image.dtype != torch.float32:
                 raise RuntimeError('CPU OpenVINO input must be a float32 CPU tensor')
+            if tuple(image.shape) != shape:
+                raise RuntimeError(f'Expected a static input tensor of shape {shape}')
             started=time.perf_counter()
             self.request.infer({self.compiled.input():image.contiguous().numpy()}, share_inputs=True)
             # Give results their own storage: another inference must not modify
@@ -75,9 +90,17 @@ def configure_openvino_cpu(detector, weights: Path, threads: int, input_size: in
             return result
 
         def warmup(self, imgsz=None):
-            self(torch.zeros(imgsz or (1,3,input_size,input_size), dtype=torch.float32))
+            self(torch.zeros(imgsz or shape, dtype=torch.float32))
 
     class OpenVinoCpuPredictor(DetectionPredictor):
+        def setup_source(self, source):
+            # OTVision passes a scalar imgsz on every predict() call. Restore
+            # (height, width) before Ultralytics sets up letterbox and warmup.
+            # Its native postprocessor maps boxes back to the original frame.
+            if input_height is not None:
+                self.args.imgsz = list(shape[-2:])
+            return super().setup_source(source)
+
         def preprocess(self,*args,**kwargs):
             started=time.perf_counter()
             result=super().preprocess(*args,**kwargs)

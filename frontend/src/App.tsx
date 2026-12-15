@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react'
 import { executionProviderLabel, getSystemStatus, sendCameraAction } from './api'
 import type { AnalysisSnapshot, CameraAction, CameraSnapshot, HealthStatus, RegistryPersistenceStatus, SystemStatus } from './api'
 import { AnalysisPanel } from './AnalysisPanel'
+import { LiveClassControl, LiveClassEvents, LivePictureQuality, LiveTrackingControl, useLiveClasses } from './LiveClasses'
 import { LiveCameraPlayer } from './LiveCameraPlayer'
 import { RegistryPanel } from './RegistryPanel'
 import type { RegistrySummary } from './RegistryPanel'
@@ -86,6 +87,13 @@ function formatKilobytes(value: number | undefined) {
 }
 
 export function DashboardOperations({ visible, section, onSectionChange }: DashboardOperationsProps) {
+  const [pageVisible, setPageVisible] = useState(() => !document.hidden)
+  const active = visible && pageVisible
+  useEffect(() => {
+    const update = () => setPageVisible(!document.hidden)
+    document.addEventListener('visibilitychange', update)
+    return () => document.removeEventListener('visibilitychange', update)
+  }, [])
   const [system, setSystem] = useState<SystemStatus | null>(null)
   const [apiUnavailable, setApiUnavailable] = useState(false)
   const [apiError, setApiError] = useState<string | null>(null)
@@ -103,6 +111,7 @@ export function DashboardOperations({ visible, section, onSectionChange }: Dashb
   const statusControllerRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
+    if (!active) return
     let disposed = false
     let timer = 0
     let activeRequest: AbortController | null = null
@@ -158,7 +167,7 @@ export function DashboardOperations({ visible, section, onSectionChange }: Dashb
       finishActivePoll?.()
       refreshRef.current = null
     }
-  }, [])
+  }, [active])
 
   const camera = system?.camera ?? null
   const analysis = system?.analysis ?? null
@@ -171,11 +180,22 @@ export function DashboardOperations({ visible, section, onSectionChange }: Dashb
     && camera.state === 'stopped' && !camera.desired_running
     && analysis.state === 'stopped' && !analysis.desired_running,
   )
+  const liveClasses = useLiveClasses(
+    active && (section === 'live' || section === 'counts') && !!system && !apiUnavailable && !visitorActive,
+    analysis?.session_id ?? null,
+    section === 'counts',
+  )
+  const snapshot = liveClasses.view?.snapshot
+  const classRun = pipelineStopped ? snapshot?.last_run
+    : snapshot?.session_id && camera?.desired_running && analysis?.desired_running && !action ? snapshot : null
+  const classEvents = classRun && (pipelineStopped || snapshot?.enabled
+    ? <LiveClassEvents run={classRun} closed={pipelineStopped}/>
+    : <LivePictureQuality run={classRun} closed={false} standalone/>)
 
   const runCameraAction = useCallback(async (requestedAction: CameraAction) => {
     if (visitorActive || action !== null || passageConfigBusy || turningConfigBusy || apiUnavailable
       || (requestedAction !== 'stop' && captureStartBlocked)
-      || (requestedAction === 'start' && (!registryCanStart || !pipelineStopped))) return
+      || (requestedAction === 'start' && (!registryCanStart || !pipelineStopped || liveClasses.saving))) return
     statusGenerationRef.current += 1
     statusControllerRef.current?.abort()
     setAction(requestedAction)
@@ -189,11 +209,11 @@ export function DashboardOperations({ visible, section, onSectionChange }: Dashb
       setAction(null)
       void refreshRef.current?.()
     }
-  }, [action, passageConfigBusy, turningConfigBusy, apiUnavailable, pipelineStopped, registryCanStart, captureStartBlocked, visitorActive])
+  }, [action, passageConfigBusy, turningConfigBusy, apiUnavailable, pipelineStopped, registryCanStart, captureStartBlocked, visitorActive, liveClasses.saving])
 
   const canControl = system !== null && !apiUnavailable && action === null && !passageConfigBusy && !turningConfigBusy && !visitorActive
   const cameraDesired = camera?.desired_running === true
-  const liveViewVisible = visible && section === 'live'
+  const liveViewVisible = active && section === 'live'
   const previewDesired = liveViewVisible && cameraDesired && action !== 'stop' && action !== 'restart'
   const cameraStarting = camera?.state === 'starting'
   const lastChecked = system?.checked_at ? formatTime(system.checked_at) : 'Never'
@@ -226,7 +246,7 @@ export function DashboardOperations({ visible, section, onSectionChange }: Dashb
 
   const registry = <RegistryPanel
         surveyOnly
-        apiAvailable={system !== null && !apiUnavailable}
+        apiAvailable={active && system !== null && !apiUnavailable}
         pipelineStopped={pipelineStopped}
         onStartEligibilityChange={setRegistryCanStart}
         onSummaryChange={setRegistrySummary}
@@ -336,7 +356,7 @@ export function DashboardOperations({ visible, section, onSectionChange }: Dashb
               </div>
             </li>)}
           </ol>
-          <p className="subtle-copy">Counting lines and turning gates are set in <button type="button" className="ns-live__link" onClick={() => onSectionChange('counts')}>Counts and movements</button>. Detector labels are not LV/MV/HV/MC classes.</p>
+          <p className="subtle-copy">Set counting lines and turning gates in <button type="button" className="ns-live__link" onClick={() => onSectionChange('counts')}>Counts and movements</button>. UVH-26 estimates vehicle classes separately from detector labels.</p>
         </>}
 
         <details className="ns-live__services" open>
@@ -378,10 +398,11 @@ export function DashboardOperations({ visible, section, onSectionChange }: Dashb
         <div className="camera-controls" aria-label="Camera controls">
           <div>
             <h3>Capture and analysis lifecycle</h3>
+            {!visitorActive && !statusUnknown && <LiveClassControl control={liveClasses} allowed={canControl && pipelineStopped && !captureStartBlocked}/>}
             {visitorActive && <p className="subtle-copy" role="status">Host controls are locked while the visitor capture is active.</p>}
           </div>
           <div className="button-row ns-actions ns-actions--end">
-            <button type="button" className="ns-btn--primary" aria-busy={action === 'start' || undefined} onClick={() => void runCameraAction('start')} disabled={!canControl || !registryCanStart || !pipelineStopped || captureStartBlocked || cameraDesired || cameraStarting}>
+            <button type="button" className="ns-btn--primary" aria-busy={action === 'start' || undefined} onClick={() => void runCameraAction('start')} disabled={!canControl || liveClasses.saving || !registryCanStart || !pipelineStopped || captureStartBlocked || cameraDesired || cameraStarting}>
               <Icon name="play" size={16}/>{action === 'start' ? 'Starting…' : 'Start capture + analysis'}
             </button>
             <button className="button button--secondary" type="button" onClick={() => void runCameraAction('restart')} disabled={!canControl || !cameraDesired || captureStartBlocked}>
@@ -392,10 +413,15 @@ export function DashboardOperations({ visible, section, onSectionChange }: Dashb
             </button>
           </div>
         </div>
+        {!visitorActive && !statusUnknown && <LiveTrackingControl control={liveClasses}
+          cameraId={registrySummary?.status?.active_camera_id ?? null}
+          allowed={canControl && pipelineStopped && !captureStartBlocked}/>}
       </section>
 
   const liveAnalysis = <AnalysisPanel
         surveyOnly
+        classView={liveClasses.view}
+        cameraFps={camera?.fps}
         apiAvailable={system !== null && !apiUnavailable}
         cameraDesired={previewDesired}
         analysis={analysis}
@@ -403,7 +429,7 @@ export function DashboardOperations({ visible, section, onSectionChange }: Dashb
 
   const counts = <>
       <PassagePanel surveyOnly
-        apiAvailable={system !== null && !apiUnavailable}
+        apiAvailable={system !== null && !apiUnavailable && (active && section === 'counts' || passageConfigBusy)}
         pipelineStopped={pipelineStopped}
         controlPending={action !== null || turningConfigBusy}
         sessionId={analysis?.session_id ?? null}
@@ -411,7 +437,7 @@ export function DashboardOperations({ visible, section, onSectionChange }: Dashb
       />
 
       <TurningPanel surveyOnly
-        apiAvailable={system !== null && !apiUnavailable}
+        apiAvailable={system !== null && !apiUnavailable && (active && section === 'counts' || turningConfigBusy)}
         pipelineStopped={pipelineStopped}
         controlPending={action !== null || passageConfigBusy}
         sessionId={analysis?.session_id ?? null}
@@ -419,7 +445,7 @@ export function DashboardOperations({ visible, section, onSectionChange }: Dashb
       />
   </>
 
-  const studies = <StudyPanel apiAvailable={system !== null && !apiUnavailable} surveyOnly />
+  const studies = <StudyPanel apiAvailable={active && section === 'reports' && system !== null && !apiUnavailable} surveyOnly />
 
   const playback = <LiveCameraPlayer
         camera={camera ? { ...camera, desired_running: previewDesired } : null}
@@ -452,9 +478,9 @@ export function DashboardOperations({ visible, section, onSectionChange }: Dashb
         onClick={() => onSectionChange(value)}>{label}</button>)}
     </nav>
     <div className="dashboard-operations__content">
-      <div hidden={section !== 'live'}>{health}{liveAnalysis}{playback}</div>
+      <div hidden={section !== 'live'}>{health}{liveAnalysis}{section === 'live' && classEvents}{playback}</div>
       <div hidden={section !== 'registry'}>{registry}</div>
-      <div hidden={section !== 'counts'}>{counts}</div>
+      <div hidden={section !== 'counts'}>{section === 'counts' && classEvents}{counts}</div>
       <div hidden={section !== 'reports'}>{studies}</div>
     </div>
   </div>

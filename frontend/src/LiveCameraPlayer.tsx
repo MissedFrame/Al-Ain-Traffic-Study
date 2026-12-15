@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import Hls from 'hls.js'
+import type HlsPlayer from 'hls.js'
 import type { CameraSnapshot } from './api'
 import { StatusIcon } from './ui/icons'
 import type { StatusState } from './ui/icons'
@@ -49,6 +49,7 @@ export function LiveCameraPlayer({ camera, stream, apiAvailable, onPlaybackState
   const [displayedFps, setDisplayedFps] = useState<number | null>(null)
   const [generation, setGeneration] = useState(0)
   const [rawPreviewEnabled, setRawPreviewEnabled] = useState(false)
+  const [Hls, setHls] = useState<typeof HlsPlayer | null>(null)
   const [pageVisible, setPageVisible] = useState(() => !document.hidden)
 
   const desiredRunning = camera?.desired_running === true
@@ -81,7 +82,7 @@ export function LiveCameraPlayer({ camera, stream, apiAvailable, onPlaybackState
       return
     }
 
-    let hls: Hls | undefined
+    let hls: HlsPlayer | undefined
     let watchdogId = 0
     let fpsSampleId = 0
     let reconnectTimer = 0
@@ -156,6 +157,12 @@ export function LiveCameraPlayer({ camera, stream, apiAvailable, onPlaybackState
 
     setState('connecting')
     reportPlaybackFps(null)
+    if (!Hls) {
+      void import('hls.js').then(module => {
+        if (!disposed) setHls(() => module.default)
+      }).catch(() => { if (!disposed) setState('error') })
+      return () => { disposed = true }
+    }
     lastProgressAt = Date.now()
 
     const scheduleReconnect = () => {
@@ -332,7 +339,7 @@ export function LiveCameraPlayer({ camera, stream, apiAvailable, onPlaybackState
       setDisplayedFps(null)
       onPlaybackFpsChange?.(null)
     }
-  }, [apiAvailable, desiredRunning, generation, onPlaybackFpsChange, pageVisible, rawPreviewEnabled, streamReady, streamUrl])
+  }, [Hls, apiAvailable, desiredRunning, generation, onPlaybackFpsChange, pageVisible, rawPreviewEnabled, streamReady, streamUrl])
 
   const retryPlayback = () => {
     retryCountRef.current = 0

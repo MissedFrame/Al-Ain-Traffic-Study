@@ -386,6 +386,16 @@ def main(argv=None):
     recovery_frames = 128 if args.recovery_frames is None else args.recovery_frames
     if not 0 <= recovery_frames <= 512:
         parser.error('--recovery-frames must be between 0 and 512')
+    from contextlib import nullcontext
+    from study_classification.live_uvh_lock import gpu_reservation
+    try:
+        with gpu_reservation(ROOT) if args.device == 'cuda' else nullcontext():
+            return _run(args, parser, recovery_frames)
+    except BlockingIOError as error:
+        parser.exit(1, f'{error}\n')
+
+
+def _run(args, parser, recovery_frames):
     try:
         if str(UUID(args.run_id)) != args.run_id:
             raise ValueError('Expected the canonical saved run UUID')

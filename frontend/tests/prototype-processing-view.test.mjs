@@ -87,7 +87,7 @@ function mountParent({ autoDecode = true } = {}) {
   const forbidden = (name) => () => { violations.push(name); throw new Error(`Forbidden boundary: ${name}`) }
   const api = new Proxy({
     catalog: async () => ({ schema_version: 1, config_sha256: 'c'.repeat(64), timezone: 'UTC', inputs: [] }),
-    runs: async () => [run()], studies: async () => [],
+    runs: async () => ({items:[run()],next_cursor:null}), studies: async () => [],
     cohort(selected) { return Promise.resolve({ run_id: selected.run_id, session_id: selected.session_id, items: [], next_cursor: null }) },
     run(id, signal) {
       assert.ok(id === RUN || id === NEXT_RUN)

@@ -113,7 +113,7 @@ export function ReviewStudio(props:ReviewStudioProps) {
     queue.complete?'End of queue. Choose a new decision to correct this track.':
     !review.draft.decision_made?'Choose LV, MV, HV, MC, or explicitly leave the track unresolved.':
     needsEvidence?'View the verified vehicle image or use Show track in recording before saving a class.':
-    missingActor||missingReason?'A fresh reviewer name and reason are required.':null
+    missingActor?'Enter a reviewer name and reason.':missingReason?'Enter a reason for this track.':null
   const metaParts=meta?[
     meta.durationSeconds!==null&&meta.durationSeconds>0?clock(meta.durationSeconds):null,
     meta.acceptedFrames!==null?`${meta.acceptedFrames.toLocaleString('en')} frames`:null,
@@ -146,7 +146,7 @@ export function ReviewStudio(props:ReviewStudioProps) {
           {meta?.runId&&<p className="review-studio__meta ns-mono"><span>Run</span> <ShortHash value={meta.runId} label="run ID"/>{metaParts.map((part)=><span key={part}> · {part}</span>)}</p>}
         </div>
         <div className="review-studio__header-actions">
-          <HealthChip/>
+          {!props.operations?.active&&<HealthChip/>}
           {!surveyOnly && <>{props.activeView==='review'&&<button type="button" className="review-studio__secondary" onClick={openReviewDetails}>Details</button>}<button type="button" className="review-studio__report" disabled={props.reportAction.disabled} onClick={props.reportAction.onClick}><Icon name="reports" size={20}/>{props.reportAction.label}</button></>}
         </div>
       </header>

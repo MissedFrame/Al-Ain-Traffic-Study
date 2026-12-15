@@ -153,6 +153,12 @@ class PrototypeWorkflowReportTests(unittest.TestCase):
         self.assertEqual(evaluation['state'],'prototype_draft');self.assertFalse(evaluation['field_acceptance'])
         self.assertNotIn('speed',evaluation)
         with PrototypeTables(self.root,study,snapshot) as tables:
+            classes={row['study_class']:row for row in tables.rows('class_summary')}
+            self.assertEqual(classes['LV']['operator_entry'],0)
+            self.assertEqual(classes['LV']['synthetic_fixture'],5)
+            self.assertEqual(classes['UNKNOWN']['unreviewed'],2)
+            self.assertEqual({row['entry_origin'] for row in tables.rows('raw_passages')},
+                             {'synthetic_fixture','unreviewed'})
             volumes=[row for row in tables.rows('volumes') if row['interval_minutes']==15]
             self.assertEqual([row['observed_passages'] for row in volumes],[2,3,4,3])
             self.assertTrue(all(row['coverage']=='not_certified' for row in volumes))

@@ -2,6 +2,9 @@
 import asyncio
 import logging
 import threading
+import shutil
+import tempfile
+from uuid import UUID
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
@@ -9,7 +12,9 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from starlette.background import BackgroundTask
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictFloat, StrictInt
 
 from traffic_api.analysis import AnalysisSupervisor, CaptureStartBlocked
 from traffic_api.camera import CameraSupervisor
@@ -54,6 +59,15 @@ def configure_logging() -> None:
         logger.setLevel(logging.INFO)
 
 
+class LiveClassSelection(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    enabled: StrictBool
+    divider: list[StrictFloat] | None = None
+    camera_id: str | None = None
+    continuity: StrictBool = False
+    preview_hz: StrictInt | None = None
+
+
 def create_app(supervisor=None, database_probe=None, relay_probe=None, analysis_supervisor=None,
                persistence=None, session_factory=SessionLocal, *, enable_remote=False,
                remote_root: Path | None = None, remote_worker_factory=None,
@@ -73,12 +87,14 @@ def create_app(supervisor=None, database_probe=None, relay_probe=None, analysis_
         state = camera.snapshot()
         return bool(state["desired_running"] and state["state"] == "streaming")
 
+    from traffic_api.live_profile import host_profile
+    profile = host_profile(settings)
     analysis = analysis_supervisor or AnalysisSupervisor(
         python_path=settings.analysis_python, worker_path=settings.analysis_worker,
-        weights_path=settings.analysis_weights, source_url=settings.camera_publish_url,
+        weights_path=profile.weights, source_url=settings.camera_publish_url,
         log_dir=PROJECT_ROOT / "data" / "logs", source_available=capture_available,
-        max_fps=settings.analysis_max_fps, cpu_threads=settings.analysis_cpu_threads,
-        cpu_core_type=settings.analysis_cpu_core_type,
+        max_fps=settings.analysis_max_fps, cpu_threads=profile.threads,
+        cpu_core_type=profile.core_type, input_height=profile.input_height, review_evidence=profile.review,
         opencv_threads=settings.analysis_opencv_threads,
         pipelined_output=settings.analysis_pipelined_output,
         requested_engine=settings.analysis_engine,
@@ -98,6 +114,8 @@ def create_app(supervisor=None, database_probe=None, relay_probe=None, analysis_
         speed_calibration=settings.analysis_speed_calibration,
     )
     action_lock = threading.RLock()
+    from traffic_api.live_uvh_store import LiveUVHStore
+    live_store = LiveUVHStore(PROJECT_ROOT / 'data/live-uvh.sqlite3', session_factory)
 
     def host_stopped():
         snapshots = (camera.snapshot(), analysis.snapshot())
@@ -153,7 +171,10 @@ def create_app(supervisor=None, database_probe=None, relay_probe=None, analysis_
                         try:
                             await asyncio.to_thread(camera.close)
                         finally:
-                            await asyncio.to_thread(persistence.close)
+                            try:
+                                await asyncio.to_thread(live_store.close)
+                            finally:
+                                await asyncio.to_thread(persistence.close)
 
     application = FastAPI(
         title="Al Ain Traffic Data Collection API", version="0.4.0",
@@ -219,6 +240,8 @@ def create_app(supervisor=None, database_probe=None, relay_probe=None, analysis_
         require_capture_admission()
         try:
             camera_id=persistence.prepare_capture()
+            if hasattr(analysis,'bind_live_camera'):
+                analysis.bind_live_camera(str(camera_id))
             if hasattr(analysis,'bind_speed_camera'):
                 analysis.bind_speed_camera(str(camera_id))
             if settings.study_classification_enabled:
@@ -226,6 +249,9 @@ def create_app(supervisor=None, database_probe=None, relay_probe=None, analysis_
         except CaptureRegistrationError as error:
             detail = {'code': error.code, 'message': str(error)} if error.code else str(error)
             raise HTTPException(status_code=error.status_code, detail=detail) from None
+
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from None
 
     @application.get("/health", tags=["operations"])
     def health() -> dict:
@@ -254,6 +280,63 @@ def create_app(supervisor=None, database_probe=None, relay_probe=None, analysis_
             "stream": {"hls_url": settings.camera_hls_url,
                        "ready": bool(snapshot["desired_running"] and relay.get("stream_ready", False))},
         }
+
+    @application.get('/api/analysis/live-classes', dependencies=[Depends(require_local_camera_origin)], tags=['analysis'])
+    def live_classes(response: Response, after_session: str | None = None,
+                     after_revision: int | None = None, totals_only: bool = False) -> dict:
+        response.headers['Cache-Control'] = 'no-store'
+        if not totals_only and after_session is None and after_revision is None:
+            return analysis.live_classes()
+        return analysis.live_classes(after_session=after_session, after_revision=after_revision,
+                                     totals_only=totals_only)
+
+    export_lock = threading.Lock()
+
+    @application.get('/api/analysis/live-classes/export/{camera_id}/{session_id}',
+                     dependencies=[Depends(require_local_camera_origin)], tags=['analysis'])
+    def live_class_export(camera_id: UUID, session_id: UUID):
+        from traffic_api.live_uvh_export import freeze, export
+        from traffic_api.live_review_priority import include_host_review
+        from sqlalchemy.exc import SQLAlchemyError
+        import sqlite3
+        if not export_lock.acquire(blocking=False):
+            raise HTTPException(409, 'A live review package is already being built')
+        temp = None
+        try:
+            temp = tempfile.TemporaryDirectory(prefix='live-review-')
+            snapshot = freeze(live_store.path, session_factory, str(camera_id), str(session_id))
+            include_host_review(snapshot, PROJECT_ROOT)
+            package = Path(temp.name) / 'review'
+            export(snapshot, package)
+            archive = shutil.make_archive(str(package), 'zip', package)
+            response = FileResponse(archive, media_type='application/zip',
+                                    filename=f'live-review-{session_id}.zip',
+                                    headers={'Cache-Control':'no-store'},
+                                    background=BackgroundTask(temp.cleanup))
+            temp = None  # FileResponse now owns the temporary directory
+            return response
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from None
+        except (OSError, sqlite3.Error, SQLAlchemyError):
+            raise HTTPException(503, 'The review journal, database or export directory is unavailable') from None
+        finally:
+            export_lock.release()
+            if temp:
+                temp.cleanup()
+
+    @application.put('/api/analysis/live-classes', dependencies=[Depends(require_camera_control)], tags=['analysis'])
+    def set_live_classes(selection: LiveClassSelection, response: Response) -> dict:
+        with action_lock:
+            if pipeline_running() or not host_stopped():
+                raise HTTPException(409, 'Stop the camera before changing live estimates')
+            try:
+                analysis.configure_live_classes(selection.enabled, live_store,
+                    **selection.model_dump(exclude={'enabled'}, exclude_unset=True))
+            except ValueError as error:
+                raise HTTPException(409, str(error)) from None
+            if selection.enabled:
+                live_store.open()
+            return live_classes(response)
 
     @application.get("/api/analysis/latest", tags=["analysis"])
     def latest_analysis(

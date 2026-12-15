@@ -196,6 +196,15 @@ def main(argv=None):
     parser.add_argument('--output', type=Path, help='New JSON file outside Studio data')
     parser.add_argument('--max-frames', type=int, help='Benchmark a chronological prefix instead of the whole run')
     args = parser.parse_args(argv)
+    from study_classification.live_uvh_lock import gpu_reservation
+    try:
+        with gpu_reservation(ROOT):
+            return _run(args, parser)
+    except BlockingIOError as error:
+        parser.exit(1, f'{error}\n')
+
+
+def _run(args, parser):
     try:
         if str(UUID(args.run_id)) != args.run_id:
             raise ValueError('Expected a canonical saved run UUID')

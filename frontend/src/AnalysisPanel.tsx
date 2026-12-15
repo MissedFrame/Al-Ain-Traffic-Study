@@ -4,6 +4,8 @@ import { analysisNextPollDelayMs } from './analysisPolling'
 import { analysisFrameAgeMs, staleAnalysisFrameNotice } from './analysisFrameTime'
 import { speedNotice } from './speedPresentation'
 import { SpeedSummary } from './SpeedSummary'
+import { LiveClassTracks } from './LiveClasses'
+import type { useLiveClasses } from './LiveClasses'
 import type { AnalysisSnapshot, AnnotatedFrame, LatestAnalysisResponse, LatestFrameCursor } from './api'
 import { Icon, StatusIcon, VehicleIcon } from './ui/icons'
 import type { StatusState } from './ui/icons'
@@ -18,6 +20,8 @@ function analysisStatusState(state: string, apiAvailable: boolean): StatusState 
 
 type Props = {
   surveyOnly?: boolean
+  classView?: ReturnType<typeof useLiveClasses>['view']
+  cameraFps?: number | null
   apiAvailable: boolean
   cameraDesired: boolean
   analysis: AnalysisSnapshot | null
@@ -69,6 +73,8 @@ function sameDisplayedStatus(left: AnalysisSnapshot | null, right: AnalysisSnaps
     && left.tracker === right.tracker
     && left.detection_profile === right.detection_profile
     && left.input_size === right.input_size
+    && left.input_height === right.input_height
+    && left.review_evidence === right.review_evidence
     && left.device === right.device
     && left.runtime_backend === right.runtime_backend
     && left.execution_provider === right.execution_provider
@@ -100,7 +106,7 @@ const stageLabels: Record<string, string> = {
   output_queue_wait: 'Send queue wait',
 }
 
-export function AnalysisPanel({ apiAvailable, cameraDesired, analysis, surveyOnly = false }: Props) {
+export function AnalysisPanel({ apiAvailable, cameraDesired, analysis, surveyOnly = false, classView, cameraFps }: Props) {
   const [frame, setFrame] = useState<AnnotatedFrame | null>(null)
   const [latestStatus, setLatestStatus] = useState<AnalysisSnapshot | null>(null)
   const [pollError, setPollError] = useState<string | null>(null)
@@ -114,6 +120,7 @@ export function AnalysisPanel({ apiAvailable, cameraDesired, analysis, surveyOnl
 
   const analysisDesired = analysis?.desired_running === true
   const sessionId = analysis?.session_id ?? null
+  const previewLimit = classView?.snapshot.preview_hz
   const shouldPoll = pageVisible && apiAvailable && cameraDesired && analysisDesired && activeStates.has(analysis?.state ?? '')
   const displayFrame = shouldPoll && sessionId !== null && frame?.session_id === sessionId ? frame : null
 
@@ -243,7 +250,8 @@ export function AnalysisPanel({ apiAvailable, cameraDesired, analysis, surveyOnl
         if (controller === currentController) controller = null
         if (active) {
           const elapsed = performance.now() - startedAt
-          const delay = analysisNextPollDelayMs(observedFps, elapsed, unchangedPolls)
+          const previewFps = previewLimit ? Math.min(observedFps ?? previewLimit, previewLimit) : observedFps
+          const delay = analysisNextPollDelayMs(previewFps, elapsed, unchangedPolls)
           timer = window.setTimeout(() => { void poll() }, delay)
         }
       }
@@ -269,7 +277,7 @@ export function AnalysisPanel({ apiAvailable, cameraDesired, analysis, surveyOnl
       cursorRef.current = null
       setLatestStatus(null)
     }
-  }, [analysis?.state, analysisDesired, apiAvailable, cameraDesired, sessionId, shouldPoll])
+  }, [analysis?.state, analysisDesired, apiAvailable, cameraDesired, sessionId, shouldPoll, previewLimit])
 
   const recordDisplayedFrame = (loaded: AnnotatedFrame) => {
     const current = frameRef.current
@@ -411,6 +419,19 @@ export function AnalysisPanel({ apiAvailable, cameraDesired, analysis, surveyOnl
         </div>
 
         <div className="analysis-details">
+          {surveyOnly && shouldPoll && <>
+            <dl className="live-class-metrics" aria-label="Analysis rates">
+              <div><dt>Camera setting</dt><dd>{formatNumber(cameraFps)} fps</dd></div>
+              <div><dt>Tracked output</dt><dd>{formatNumber(displayFrame?.inference_fps)} fps</dd></div>
+              <div><dt>Image age</dt><dd>{formatNumber(frameAgeMs, 0)} ms</dd></div>
+              <div><dt>Frames skipped</dt><dd>{status?.frames_replaced?.toLocaleString() ?? '—'}</dd></div>
+            </dl>
+            {classView?.snapshot.enabled && classView.snapshot.session_id === sessionId
+              ? <LiveClassTracks view={classView} frame={status?.state === 'running' ? displayFrame : null}/>
+              : counts.length > 0 && <ul className="class-counts" aria-label="Detector labels in this frame">
+                  {counts.map(([label, count]) => <li key={label}><VehicleIcon kind={label} size={18}/>{label} <strong>{count}</strong></li>)}
+                </ul>}
+          </>}
           {!surveyOnly && <><div className="analysis-metrics" aria-label="Analysis metrics">
             <Metric label="Frame age" value={imageAgeText} />
             <Metric label="Frame processing latency" value={`${formatNumber(displayFrame?.inference_ms ?? (shouldPoll ? status?.inference_ms : null))} ms`} />
@@ -421,7 +442,8 @@ export function AnalysisPanel({ apiAvailable, cameraDesired, analysis, surveyOnl
 
           <div className="analysis-model-row">
             <span><strong>Model</strong> {status?.model || 'Not reported'}</span>
-            <span><strong>Model input</strong> {status?.input_size ? `${status.input_size} × ${status.input_size}` : 'Not reported'}</span>
+            <span><strong>Model input (W × H)</strong> {status?.input_size ? `${status.input_size} × ${status.input_height ?? status.input_size}` : 'Not reported'}</span>
+            {status?.review_evidence && <span><strong>UVH review</strong> Second opinions in closed-session exports</span>}
             <span><strong>Detection mode</strong> {status?.detection_profile === 'standard' ? 'Full frame · single pass' : 'Not reported'}</span>
             <span><strong>Tracker</strong> {status?.tracker || 'Not reported'}</span>
             <span><strong>Execution provider</strong> {apiAvailable ? providerLabel : 'Unknown · API unavailable'}</span>

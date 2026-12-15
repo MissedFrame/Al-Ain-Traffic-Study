@@ -508,22 +508,24 @@ def _event(track, source_track_id, *, kind, name, direction, elapsed_us, frame_b
             'frame_after': frame_after, **details}
 
 
-def _elapsed_coverage(observed_ranges, start, end):
+def _elapsed_coverage(observed_ranges, start, end, *, width_us=_QUARTER_US):
+    """Intersect half-open observed ranges with elapsed bins at the requested resolution."""
     rows = []
-    start_of_quarter = start - (start % _QUARTER_US)
+    first_bin = start - (start % width_us)
     index = 0
-    for quarter in range(start_of_quarter, end, _QUARTER_US):
-        lower, upper = max(start, quarter), min(end, quarter + _QUARTER_US)
+    for bucket in range(first_bin, end, width_us):
+        lower, upper = max(start, bucket), min(end, bucket + width_us)
         observed = 0
         while index < len(observed_ranges) and observed_ranges[index][1] <= lower:
             index += 1
-        for range_start, range_end in observed_ranges[index:]:
+        for offset in range(index, len(observed_ranges)):
+            range_start, range_end = observed_ranges[offset]
             if range_start >= upper:
                 break
             observed += max(0, min(range_end, upper) - max(range_start, lower))
         rows.append({'start_us': lower, 'end_us': upper, 'observed_us': observed,
                      'status': 'incomplete' if observed < upper - lower else
-                               'partial' if upper - lower < _QUARTER_US else 'observed'})
+                               'partial' if upper - lower < width_us else 'observed'})
     return rows
 
 
@@ -665,9 +667,10 @@ def _replay(compact, source, status, tracks, geometry, start, end, cancelled):
              'Cached trajectory does not match its sealed projection')
     ranges.append((range_start, last_us + 1))
     coverage = _elapsed_coverage(ranges, start, end)
+    minutes = _elapsed_coverage(ranges, start, end, width_us=60 * _SECOND_US)
     events.sort(key=lambda row: (row['elapsed_us'], row['kind'], row['line_or_route'], row['direction'],
                                  row['source_track_id'], row['frame_after']))
-    return events, coverage, _directional_summaries(geometry, events, coverage, approaches)
+    return events, coverage, minutes, _directional_summaries(geometry, events, coverage, approaches)
 
 
 def measure_recording(run_directory: Path, cache_directory: Path, run: dict, tracks: list[dict], config: dict,
@@ -690,8 +693,9 @@ def measure_recording(run_directory: Path, cache_directory: Path, run: dict, tra
         _require(end_us <= _microseconds(_instant(status['observed_end']) - _instant(status['observed_start'])) + 1,
                  'The selected measurement range exceeds the analyzed video')
         compact, source = _projection(directory, cache, status, ready, track_map, receipts, cancelled)
-        events, coverage, summaries = _replay(compact, source, status, track_map, geometry, start_us, end_us, cancelled)
-        return {'events': events, 'coverage': coverage, 'summaries': summaries, 'config': geometry,
+        events, coverage, minutes, summaries = _replay(
+            compact, source, status, track_map, geometry, start_us, end_us, cancelled)
+        return {'events': events, 'coverage': coverage, 'minute_coverage': minutes, 'summaries': summaries, 'config': geometry,
                 'source': {**source, 'geometry_sha256': _digest(geometry), 'geometry_policy_version': _VERSION,
                            'selected_start_us': start_us, 'selected_end_us': end_us,
                            'scope': 'operator_configured_video_view_elapsed_only', 'field_accepted': False}}

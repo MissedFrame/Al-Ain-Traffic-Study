@@ -55,6 +55,8 @@ export type AnalysisSnapshot = {
   tracker: string
   detection_profile?: 'standard'
   input_size?: 640 | 1280
+  input_height?: 384
+  review_evidence?: boolean
   // These are optional because an older, already-running API may not yet
   // include provider telemetry until it is restarted.
   runtime_backend?: string | null
@@ -88,6 +90,7 @@ export function executionProviderLabel(analysis: AnalysisSnapshot | null | undef
 export type AnalysisObject = {
   track_id: string
   label: string
+  observed?: boolean
   confidence: number
   box: [number, number, number, number]
   confirmed?: boolean
@@ -313,6 +316,101 @@ export function getLatestAnalysis(signal?: AbortSignal, cursor: LatestFrameCurso
 }
 
 export type CameraAction = 'start' | 'stop' | 'restart'
+
+export type LiveClassEstimate = {
+  track_id: string
+  study_class: 'LV' | 'MV' | 'HV' | 'MC' | 'UNKNOWN' | 'PENDING'
+  reason: string
+  revision: number
+  frame_id: number
+  epoch: string
+  supporting_views: number
+  elapsed_us: number
+}
+
+type LiveClassTotals = Record<LiveClassEstimate['study_class'] | 'UNAVAILABLE' | 'total', number>
+export type Divider = [number, number, number, number]
+export type LiveSettings = { continuity?: boolean; divider?: Divider | null; camera_id?: string; preview_hz?: number | null }
+export type MeasurementStatus = 'observed' | 'partial' | 'unconfigured' | 'no_coverage' | 'unavailable'
+export type LiveExportReason = 'verification_pending' | 'journal_unavailable' | 'journal_integrity_failed'
+  | 'journal_unsealed' | 'journal_incomplete' | 'event_counts_unavailable' | 'frame_mismatch' | 'session_open'
+type PictureIssue = 'blackout' | 'whiteout' | 'frozen' | 'obstructed'
+export type PictureQuality = {
+  state: 'ok' | 'unknown' | PictureIssue
+  samples: number
+  impaired_ms: number
+  truncated: boolean
+  intervals: {
+    start_utc: string
+    impaired_ms: number
+    max_gap_ms: number
+    issues: (PictureIssue | 'gap')[]
+  }[]
+}
+
+export type LiveClassRun = {
+  session_id: string | null
+  camera_id?: string | null
+  state: string
+  error: string | null
+  metrics: Record<string, number>
+  picture_quality?: PictureQuality | null
+  export_eligible?: boolean
+  export_reason?: LiveExportReason | null
+  storage?: {
+    journaled: number
+    pending: number
+    dropped: number
+    conflicts: number
+    error: string | null
+  } | null
+  counts?: {
+    session_id: string
+    as_of: string
+    measurement_status?: Record<'turns' | 'passages', MeasurementStatus>
+    passages: LiveClassTotals
+    turns: LiveClassTotals
+  } | null
+}
+
+export type LiveClassSnapshot = LiveClassRun & {
+  enabled: boolean
+  continuity: boolean
+  preview_hz?: number | null
+  divider: Divider | null
+  divider_camera_id: string | null
+  delta?: boolean
+  revision: number
+  updates: LiveClassEstimate[]
+  last_run?: LiveClassRun | null
+}
+
+export function getLiveClasses(signal?: AbortSignal, totalsOnly=false, previous?: LiveClassSnapshot): Promise<LiveClassSnapshot> {
+  const query = totalsOnly ? '?totals_only=true' : previous?.session_id && previous.enabled
+    ? '?' + new URLSearchParams({after_session: previous.session_id, after_revision: String(previous.revision)}) : ''
+  return requestJson('/api/analysis/live-classes'+query, { signal, cache: 'no-store' }, 2_000)
+}
+
+export function setLiveClassesEnabled(enabled: boolean, settings?: LiveSettings): Promise<LiveClassSnapshot> {
+  return requestJson('/api/analysis/live-classes', { method: 'PUT', body: JSON.stringify({ enabled, ...settings }) })
+}
+
+export async function downloadLiveClasses(camera: string, session: string, signal: AbortSignal) {
+  const path = '/api/analysis/live-classes/export/' + encodeURIComponent(camera) + '/' + encodeURIComponent(session)
+  const response = await fetch(apiBase + path, {signal, cache:'no-store'})
+  if (!response.ok || !response.headers.get('content-type')?.startsWith('application/zip')) {
+    const problem = await response.json().catch(() => null)
+    throw new Error(typeof problem?.detail === 'string' ? problem.detail : 'The provisional export is unavailable. Check the session and retry.')
+  }
+  const url = URL.createObjectURL(await response.blob())
+  if (!signal.aborted) {
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'provisional-' + session + '.zip'
+    link.click()
+  }
+  window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
+}
 
 export function sendCameraAction(action: CameraAction): Promise<CameraSnapshot> {
   return requestJson<CameraSnapshot>(`/api/camera/${action}`, {

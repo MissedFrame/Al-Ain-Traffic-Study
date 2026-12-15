@@ -45,7 +45,9 @@ class TrackPersistence:
                                            code='prior_session_close_pending')
         if self.settings.analysis_device != 'cpu':
             raise CaptureRegistrationError('This project is configured for CPU-only capture')
-        weights = Path(self.settings.analysis_weights)
+        from traffic_api.live_profile import host_profile
+        live = host_profile(self.settings)
+        weights = Path(live.weights)
         if not weights.is_file():
             raise CaptureRegistrationError('Prepare the local model before starting capture')
         try:
@@ -72,11 +74,13 @@ class TrackPersistence:
                                       'classes':sorted(['person','bicycle','car','motorcycle','bus','truck'])}
                                      if self.settings.analysis_tracker == 'motion' else {'missed_frames':10}),
                 'engine':self.settings.analysis_engine,
-                'runtime_requested':{'cpu_threads':self.settings.analysis_cpu_threads,
-                                     'cpu_core_type':self.settings.analysis_cpu_core_type,
+                'runtime_requested':{'cpu_threads':live.threads,
+                                     'cpu_core_type':live.core_type,
                                      'opencv_threads':self.settings.analysis_opencv_threads},
                 'device':'cpu',
             }
+            if live.input_height is not None:
+                model_settings['input_height'] = live.input_height
             if getattr(self.settings, 'analysis_inference_requests', 1) == 3:
                 model_settings['runtime_requested']['inference_requests'] = 3
             config_digest = hashlib.sha256(json.dumps(model_settings, sort_keys=True).encode()).hexdigest()[:8]

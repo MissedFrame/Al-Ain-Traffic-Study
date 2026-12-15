@@ -40,6 +40,25 @@ class StudyFixture(unittest.TestCase):
 
 
 class StudyTests(StudyFixture):
+    def test_matching_turn_labels_stay_with_their_camera_and_configuration(self):
+        from study_tools.spool import Summaries
+        from study_tools.reporting import _diagram, _turning_sources
+        from xml.etree import ElementTree
+        summary = Summaries(':memory:', 'Asia/Dubai')
+        self.addCleanup(summary.close)
+        for camera, config in [('A', '1'), ('B', '2'), ('B', '3'), ('A', '1')]:
+            summary.turn(dict(camera_id=camera, configuration_id=config, route='north:left:east',
+                              occurred_at='2026-01-01T08:00:00Z', from_approach='north',
+                              to_approach='east', turn='left', observed_label='car'))
+        rows = summary.tables()['turning_summary']
+        self.assertEqual([(r['camera_id'], r['configuration_id'], r['observed_turning_events']) for r in rows],
+                         [('A', '1', 2), ('B', '2', 1), ('B', '3', 1)])
+        self.assertEqual(len(list(_turning_sources(rows))), 3)
+        diagram = self.root / 'turns.svg'
+        _diagram(diagram, rows)
+        svg = ElementTree.parse(diagram).getroot()
+        self.assertEqual(len(svg.findall(".//*[@data-route='north:left:east']")), 3)
+
     def test_create_reload_revision_conflict_and_no_lost_update(self):
         saved = self.store.create(self.document)
         self.assertEqual(StudyStore(self.root).read(saved['study_id']),self.document)

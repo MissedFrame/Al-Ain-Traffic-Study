@@ -75,7 +75,7 @@ class ProtocolWriter:
 
     def write(self,payload):
         kind=payload.get('type')
-        if kind not in {'ready','frame','assessment','status'}:
+        if kind not in {'ready','frame','assessment','status','live_uvh'}:
             raise ValueError('Unknown worker protocol envelope')
         if kind=='assessment':payload=validate_assessment(payload)
         elif kind=='status':payload=self._status(payload)

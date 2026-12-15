@@ -58,7 +58,8 @@ def runtime_provenance(candidate: str) -> dict:
         raise ValueError('Installed architecture code differs from provenance')
     files = [lock, PROJECT_ROOT / 'vision-training/pyproject.toml', manifest_path, architecture,
              *(PROJECT_ROOT / 'training_tools' / name for name in
-               ('__init__.py', 'data.py', 'gates.py', 'cli.py', 'models.py', 'metrics.py', 'engine.py', 'export.py'))]
+               ('__init__.py', 'data.py', 'gates.py', 'cli.py', 'models.py', 'metrics.py', 'engine.py',
+                'export.py', 'calibration.py', 'review.py'))]
     hashes = {str(path.relative_to(PROJECT_ROOT)).replace('\\', '/'): file_sha256(path) for path in files}
     if (hashes['config/training/candidate-provenance.json'] != original_manifest_hash
             or hashes['vision-training/uv.lock'] != source['environment_lock_sha256']
@@ -74,6 +75,14 @@ def run_training(args) -> dict:
     plan = prepare_training(args.root, candidate=args.candidate, protocol_path=args.protocol)
     if not plan['valid']:
         return {**plan, 'operation': 'train_rejected'}
+    from .calibration import partition_calibration
+    from .review import reviewed_training_rows
+    selections = getattr(args, 'reviewed_crops', None)
+    sessions = getattr(args, 'calibration_session', None)
+    budget = getattr(args, 'max_accepted_error', None)
+    train_rows, review_hashes = (reviewed_training_rows(plan, selections) if selections
+                                 else (plan['rows_train'], {}))
+    tuning_rows, held_rows = partition_calibration(train_rows, plan['rows_validation'], sessions, budget)
     activity = live_activity()
     if activity['busy']:
         raise ValueError('Stop live capture and analysis before running offline CPU training')
@@ -110,13 +119,21 @@ def run_training(args) -> dict:
                   'settings_sha256': settings_hash, 'runtime': runtime,
                   'annotation_gate_counts': plan['counts'], 'live_activity_at_start': activity}
     metadata_snapshot = {args.settings.resolve(): provenance['settings_sha256']}
+    if review_hashes:
+        metadata_snapshot.update(review_hashes)
+        provenance['reviewed_crops_sha256'] = sorted(review_hashes.values())
+        provenance['selected_training_groups'] = len({row['physical_vehicle_group_id'] for row in train_rows})
+    if sessions:
+        provenance['held_out_calibration_sessions'] = sorted(sessions)
+        provenance['max_accepted_error'] = budget
+        provenance['calibration_views_per_group'] = config['validation_views_per_group']
     if args.protocol:
         metadata_snapshot[args.protocol.resolve()] = plan['provenance']['protocol']['sha256']
     root = _absolute_path_without_reparse(args.root)
     if not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', args.run_id) or args.run_id.split('.')[0] in {'con', 'prn', 'aux', 'nul', *(f'com{i}' for i in range(1, 10)), *(f'lpt{i}' for i in range(1, 10))}:
         raise ValueError('Run ID must be a new lowercase slug, excluding Windows device names')
     outdir = None
-    training_data = validation_data = None
+    training_data = validation_data = calibration_data = None
     with single_training_process():
         # Recheck after expensive imports and lock acquisition. Subsequent
         # batches poll at most once per two seconds; a user-started live pipeline
@@ -140,11 +157,16 @@ def run_training(args) -> dict:
         try:
             write_json(outdir / 'provenance.json', provenance)
             write_json(outdir / 'preprocessing.json', prep.manifest())
-            training_data = GroupCropDataset(root, plan['rows_train'], plan['assets'], prep,
+            training_data = GroupCropDataset(root, train_rows, plan['assets'], prep,
                 training=True, seed=settings.seed, max_views=config['validation_views_per_group'], activity_guard=ensure_idle)
-            validation_data = GroupCropDataset(root, plan['rows_validation'], plan['assets'], prep,
+            validation_data = GroupCropDataset(root, tuning_rows, plan['assets'], prep,
                 training=False, seed=settings.seed, max_views=config['validation_views_per_group'], activity_guard=ensure_idle)
-            report = train_model(training_data, validation_data, settings, outdir, provenance)
+            options = {}
+            if held_rows:
+                calibration_data = GroupCropDataset(root, held_rows, plan['assets'], prep,
+                    training=False, seed=settings.seed, max_views=config['validation_views_per_group'], activity_guard=ensure_idle)
+                options.update(calibration_dataset=calibration_data, max_accepted_error=budget)
+            report = train_model(training_data, validation_data, settings, outdir, provenance, **options)
             parity = None
             if args.export:
                 ensure_idle(force=True)
@@ -165,7 +187,7 @@ def run_training(args) -> dict:
                     raise ValueError('Code/environment changed during training; run cannot complete')
             for path, expected in metadata_snapshot.items():
                 if file_sha256(path) != expected:
-                    raise ValueError('Training settings or evaluation protocol changed during training')
+                    raise ValueError('Training settings, evaluation protocol or review selections changed during training')
             model_card = {'schema_version': 1, 'candidate': args.candidate, 'class_order': ['LV', 'MV', 'HV', 'MC'],
                 'precision': 'float32', 'device': 'cpu', 'pretrained': False,
                 'dataset_version': plan['provenance']['dataset_version'],
@@ -201,6 +223,8 @@ def run_training(args) -> dict:
                 training_data.close()
             if validation_data is not None:
                 validation_data.close()
+            if calibration_data is not None:
+                calibration_data.close()
 
 
 def main(command: str, argv=None) -> int:
@@ -212,6 +236,12 @@ def main(command: str, argv=None) -> int:
     if command == 'train':
         parser.add_argument('--run-id', required=True)
         parser.add_argument('--settings', type=Path, default=DEFAULT_SETTINGS)
+        parser.add_argument('--reviewed-crops', type=Path, action='append',
+                            help='Select frozen training groups with reviewed replay worksheets (repeatable)')
+        parser.add_argument('--calibration-session', action='append',
+                            help='Reserve a validation session from early stopping (repeatable)')
+        parser.add_argument('--max-accepted-error', type=float,
+                            help='Empirical error budget [0,1] for held-out calibration')
         parser.add_argument('--export', action='store_true', help='Export static FP32 probabilities and require ONNX/OpenVINO CPU parity')
     args = parser.parse_args(argv)
     try:

@@ -141,8 +141,8 @@ async function readTracking<T>(path:string,signal:AbortSignal,decode:(value:unkn
   }
 }
 
-export function RecordingTrajectoryPlayer({run,jump,focusedTrack,onTrackPresented}:{
-  run:FileRun;jump:RecordingTrackJump|null;focusedTrack:number|null;onTrackPresented?(jump:RecordingTrackJump):void
+export function RecordingTrajectoryPlayer({run,jump,focusedTrack,onTrackPresented,visible=true}:{
+  run:FileRun;jump:RecordingTrackJump|null;focusedTrack:number|null;onTrackPresented?(jump:RecordingTrackJump):void;visible?:boolean
 }) {
   const video=useRef<HTMLVideoElement|null>(null)
   const runtime=useRef<{seek(target:JumpTarget):boolean;clearJump():void;retry():void}|null>(null)
@@ -153,14 +153,19 @@ export function RecordingTrajectoryPlayer({run,jump,focusedTrack,onTrackPresente
   const [videoFailed,setVideoFailed]=useState(false)
   const [overlayFailed,setOverlayFailed]=useState(false)
   const [presentedJump,setPresentedJump]=useState<{jump:RecordingTrackJump;frameId:number}|null>(null)
+  const completedJump=useRef<RecordingTrackJump|null>(null)
 
   useEffect(()=>{
-    if(jump===presentedJump?.jump&&!jump?.automaticSignal?.aborted&&shown?.frame.frame_id===presentedJump.frameId&&!videoFailed)onTrackPresented?.(jump)
-  },[jump,presentedJump,shown?.frame.frame_id,videoFailed,onTrackPresented])
+    if(visible&&jump===presentedJump?.jump&&!jump?.automaticSignal?.aborted&&shown?.frame.frame_id===presentedJump.frameId&&!videoFailed){
+      completedJump.current=jump
+      onTrackPresented?.(jump)
+    }
+  },[jump,presentedJump,shown?.frame.frame_id,videoFailed,onTrackPresented,visible])
 
   useEffect(()=>{
     const node=video.current
     if(!node)return
+    if(!visible){node.pause();return}
     const base=recordingUrl(run).replace(/\/recording$/,'')
     const cache=new Map<number,Window>(),requests=new Map<number,AbortController>(),errors=new Map<number,string>()
     let disposed=false,callback:number|null=null,presented:number|null=null,duringSeek:number|null=null
@@ -321,10 +326,11 @@ export function RecordingTrajectoryPlayer({run,jump,focusedTrack,onTrackPresente
       if(callback!==null&&supported)node.cancelVideoFrameCallback(callback)
       for(const [name,handler] of [['loadedmetadata',size],['resize',size],['seeking',seeking],['seeked',seeked]] as const)node.removeEventListener(name,handler)
     }
-  },[run])
+  },[run,visible])
 
   useEffect(()=>{
     runtime.current?.clearJump()
+    if(!visible||(jump&&completedJump.current===jump))return
     if(!jump||jump.automaticSignal?.aborted){setJumpMessage('');return}
     const abort=new AbortController(),base=recordingUrl(run).replace(/\/recording$/,'')
     const cancelAutomatic=()=>{abort.abort();runtime.current?.clearJump()}
@@ -340,7 +346,7 @@ export function RecordingTrajectoryPlayer({run,jump,focusedTrack,onTrackPresente
       if(!abort.signal.aborted)setJumpMessage('This track could not be located. You can still use recording playback.')
     })
     return()=>{jump.automaticSignal?.removeEventListener('abort',cancelAutomatic);abort.abort()}
-  },[run,jump])
+  },[run,jump,visible])
 
   const frame=videoFailed?null:shown?.frame
   return <figure className="review-studio__trajectory">

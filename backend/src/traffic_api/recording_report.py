@@ -450,6 +450,9 @@ def _tables(facts, source_label, provenance, measurement, class_rows, minute_row
                _values(measurement['events'], EVENT_COLUMNS))
         yield ('Measurement coverage', 'measurement_coverage.csv', COVERAGE_COLUMNS,
                _values(measurement['coverage'], COVERAGE_COLUMNS))
+        if measurement.get('minute_coverage'):
+            yield ('Minute coverage', 'minute_coverage.csv', COVERAGE_COLUMNS,
+                   _values(measurement['minute_coverage'], COVERAGE_COLUMNS))
         if class_rows:
             yield ('Measurement classes', 'measurement_classes.csv', CLASS_COUNT_COLUMNS, class_rows)
         if minute_rows:
@@ -585,6 +588,26 @@ def _minute_counts(measurement):
     bins = [(max(first, minute * MINUTE_US), min(last, (minute + 1) * MINUTE_US))
             for minute in range(first // MINUTE_US, (last - 1) // MINUTE_US + 1)]
     starts = [lower for lower, _ in bins]
+    minutes = measurement.get('minute_coverage')
+    if minutes is not None:
+        # Validate each clipped quarter independently. A session-wide sum
+        # can conceal missing time transferred across a quarter boundary.
+        quarter = 15 * MINUTE_US
+        quarters = [(max(first, t), min(last, t + quarter))
+                    for t in range(first - first % quarter, last, quarter)]
+        try:
+            for rows, expected in ((minutes, bins), (coverage, quarters)):
+                if ([(r['start_us'], r['end_us']) for r in rows] != expected or
+                        any(type(r[k]) is not int for r in rows for k in COVERAGE_COLUMNS[:3]) or
+                        any(not 0 <= r['observed_us'] <= r['end_us'] - r['start_us'] for r in rows)):
+                    raise ValueError
+            observed = Counter()
+            for row in minutes:
+                observed[row['start_us'] // quarter] += row['observed_us']
+            if any(observed[r['start_us'] // quarter] != r['observed_us'] for r in coverage):
+                raise ValueError
+        except (TypeError, KeyError, ValueError) as exc:
+            raise RecordingReportError('recording_report_measurement_interval_conflict') from exc
     counts = Counter()
     for event in measurement['events']:
         if event['kind'] not in ('passage', 'turn'):
@@ -597,8 +620,12 @@ def _minute_counts(measurement):
     targets = [('passage', row) for row in summaries['passages']] + [('turn', row) for row in summaries['turns']]
     rows = []
     for index, (lower, upper) in enumerate(bins):
-        covered = all(row['status'] in ('observed', 'partial') for row in coverage
-                      if row['start_us'] < upper and row['end_us'] > lower)
+        if minutes is not None:
+            covered = minutes[index]['observed_us'] == upper - lower
+        else:
+            # Legacy packages only retained quarter coverage. Do not infer where a gap occurred.
+            covered = sum(max(0, min(upper, row['end_us']) - max(lower, row['start_us']))
+                          for row in coverage if row['status'] in ('observed', 'partial')) == upper - lower
         for kind, target in targets:
             for study_class in (*STUDY_CLASSES, 'unclassified'):
                 count = counts[index, kind, target['line_or_route'], target['direction'], study_class]
@@ -752,8 +779,11 @@ def _sections(facts, provenance, measurement, class_rows, minute_rows):
                      'same turn are combined. The diagram is in turning-diagram.svg.')
 
         if class_rows:
+            complete = bool(measurement['coverage']) and all(
+                row['status'] in ('observed', 'partial') for row in measurement['coverage'])
             rows = [(kind.capitalize(), name.replace('→', 'to'), direction.replace('_', ' '), *counts,
-                     None if None in counts else sum(counts)) for kind, name, direction, _, *counts in class_rows]
+                     sum(counts) if complete and None not in counts else None)
+                    for kind, name, direction, _, *counts in class_rows]
             add('lines', 'Passages and turns by operator study class',
                 ('Event', 'Line or route', 'Direction', *STUDY_CLASSES, 'Unclassified', 'Total'), rows, numeric_from=3,
                 weights=[50, 112, 88, 34, 34, 34, 34, 67, 46],

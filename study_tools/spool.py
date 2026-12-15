@@ -377,6 +377,20 @@ def speed_timing_diagnostic_rows(reader):
         yield row
 
 
+def turning_key(row):
+    return canonical([row.get('camera_id'), row.get('configuration_id'), row.get('route') or 'UNKNOWN']).decode()
+
+
+def turning_rows(counts):
+    """One stable source number per camera and immutable turning configuration."""
+    sources = {}
+    for key, count in counts:
+        camera, config, route = json.loads(key)
+        index = sources.setdefault((camera, config), len(sources) + 1)
+        yield dict(source_index=index, camera_id=camera, configuration_id=config, route=route,
+                   observed_turning_events=count)
+
+
 class Summaries:
     """Disk-backed grouping keeps identity/label populations out of process memory."""
     def __init__(self,path,timezone_name):
@@ -401,7 +415,7 @@ class Summaries:
         self.add('class',row['study_class'] or 'UNKNOWN')
 
     def turn(self,row):
-        self.add('route',row['route'] or 'UNKNOWN')
+        self.add('route',turning_key(row))
         self.db.execute('INSERT INTO turns VALUES(?,?,?,?,?,?)',(row['configuration_id'],aware(row['occurred_at']).timestamp(),row['from_approach'],row['to_approach'],row['turn'],row['observed_label']))
 
     def coverage(self,row,start,end):
@@ -433,7 +447,7 @@ class Summaries:
     def tables(self):
         from itertools import islice
         volumes=list(islice(self.volume_rows(),100))
-        routes=[{'route':key,'observed_turning_events':n} for key,n in self.db.execute("SELECT k,n FROM totals WHERE kind='route' ORDER BY k LIMIT 10001")]
+        routes=list(turning_rows(self.db.execute("SELECT k,n FROM totals WHERE kind='route' ORDER BY k LIMIT 10001")))
         classes=[{'study_class':key,'observed_passages':n,'classifier_acceptance':'unverified'} for key,n in self.db.execute("SELECT k,n FROM totals WHERE kind='class' ORDER BY k LIMIT 6")]
         # Full volume groups remain on disk; PDF holds an explicitly labelled preview.
         if len(routes)>10000 or len(classes)>5: raise ValueError('Summary domain exceeds explicit bound')

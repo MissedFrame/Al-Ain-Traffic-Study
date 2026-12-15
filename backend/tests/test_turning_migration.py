@@ -118,7 +118,8 @@ class TurningSchemaTests(unittest.TestCase):
                 functions=connection.execute(text("SELECT proname FROM pg_proc JOIN pg_namespace n ON n.oid=pronamespace WHERE n.nspname=current_schema() AND pronargs=0")).scalars().all()
                 for function in functions:
                     self.assertTrue(function.startswith(('assessment_','passage_','turning_'))
-                                    or function=='speed_reject_mutation')
+                                    or function in {'speed_reject_mutation', 'operator_review_reject_mutation',
+                                                    'operator_review_check_target'})
                     connection.execute(text(f'DROP FUNCTION "{function}"()'))
                 self.migrate(connection,'c6d8e012b741')
                 old_tables=inspect(connection).get_table_names()
@@ -146,13 +147,14 @@ class TurningSchemaTests(unittest.TestCase):
                 functions=connection.execute(text("SELECT proname FROM pg_proc JOIN pg_namespace n ON n.oid=pronamespace WHERE n.nspname=current_schema() AND pronargs=0")).scalars().all()
                 for function in functions:
                     self.assertTrue(function.startswith(('assessment_','passage_','turning_'))
-                                    or function=='speed_reject_mutation')
+                                    or function in {'speed_reject_mutation', 'operator_review_reject_mutation',
+                                                    'operator_review_check_target'})
                     connection.execute(text(f'DROP FUNCTION "{function}"()'))
                 self.migrate(connection,'f810ab3d9624')
             ids=seed(factory)
             with factory() as db:
-                # This DB migration fixture tests durability, not producer validity.
-                db.add(SpeedMeasurement(id='a'*64,camera_id=ids['camera_id'],session_id=ids['sid'],
+                # Bind only columns present at f810, before the later observation-time migration.
+                db.execute(SpeedMeasurement.__table__.insert().values(id='a'*64,camera_id=ids['camera_id'],session_id=ids['sid'],
                     source_track_id=1,source_epoch='migration-fixture',calibration_id='fixture',
                     calculation_sha256='b'*64,direction='a_to_b',observed_label='car',
                     speed_kmh=18,elapsed_seconds=2,payload_sha256='c'*64,

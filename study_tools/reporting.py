@@ -18,7 +18,7 @@ from .contracts import CLASSES
 from .spool import SpoolReader, Summaries, VOLUME_COLUMNS, SOURCE_MAP_COLUMNS, file_hash, disk_preflight, durable_json, check_cancelled
 from .spool import (SPEED_RAW_COLUMNS, SPEED_SUMMARY_COLUMNS, SPEED_GROUP_COLUMNS,
                     SPEED_TIME_BASIS, speed_summary_rows, SnapshotIntegrityError)
-from .spool import speed_timing_diagnostic_rows
+from .spool import speed_timing_diagnostic_rows, turning_key, turning_rows
 from .speed_reports import (OBSERVATION_SPEED_RAW_COLUMNS, SPEED_TIMING_DIAGNOSTIC_COLUMNS,
     speed_time_basis, timing_report_metadata)
 
@@ -95,14 +95,14 @@ def tables_for(study,evaluation):
         volumes.extend({'interval_minutes':minutes,'bucket_start_local':key,'observed_passages':value,
                         'coverage':'not_certified','timezone':study['timezone']} for key,value in sorted(bins.items()))
         if sum(bins.values())!=len(events):raise ValueError('Volume reconciliation failed')
-    movement=Counter(row.get('route') or 'UNKNOWN' for row in turns)
+    movement=Counter(turning_key(row) for row in turns)
     classes=Counter(row.get('study_class') or 'UNKNOWN' for row in events)
     if sum(movement.values())!=len(turns) or sum(classes.values())!=len(events):raise ValueError('Subtotal reconciliation failed')
     # No row for absent observation buckets: unknown coverage is never manufactured as zero.
     tables={
         'raw_passages':events,'raw_turning_events':turns,'raw_assessments':assessments,
         'volumes':volumes,
-        'turning_summary':[{'route':key,'observed_turning_events':value} for key,value in sorted(movement.items())],
+        'turning_summary':list(turning_rows(sorted(movement.items()))),
         'peak_eligibility':snapshot.get('peaks',[]) if snapshot and snapshot.get('peaks') else [
             {'period':period,'status':'no_candidate','observed_count':None,'window_start':None,'window_end':None,
              'reason':'Approved observation coverage and configured period evidence not supplied'} for period in ('am','pm','site')],
@@ -147,13 +147,37 @@ def _route_layout(rows):
     return result,unknown
 
 
+def _turning_sources(rows):
+    groups=defaultdict(list)
+    for row in rows:
+        groups[(row.get('camera_id'),row.get('configuration_id'))].append(row)
+    if not groups:
+        yield 'No scoped turning events', []
+    for (camera,config), selected in groups.items():
+        index=selected[0].get('source_index',1)
+        yield f'Turning source {index}   Camera {camera or "unavailable"}   Configuration {config or "unavailable"}', selected
+
+
 def _diagram(path,rows):
+    sources=list(_turning_sources(rows))
+    height=750*len(sources)
+    text=[f'<svg xmlns="http://www.w3.org/2000/svg" width="660" height="{height}" viewBox="0 0 660 {height}">',
+          '<title>DRAFT turning movements by camera and configuration</title>',
+          '<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10Z" fill="#235b8e"/></marker></defs>']
+    for index,(label,selected) in enumerate(sources):
+        text.append(f'<g transform="translate(0,{index*750})">')
+        text.extend(_source_diagram(label,selected))
+        text.append('</g>')
+    text.append('</svg>')
+    path.write_text('\n'.join(text),encoding='utf-8')
+
+
+def _source_diagram(label,rows):
     routes,unknown=_route_layout(rows)
-    text=['<svg xmlns="http://www.w3.org/2000/svg" width="660" height="750" viewBox="0 0 660 750">',
-        '<title>DRAFT turning movements by labelled approach</title>',
+    text=[
         '<desc>Configured compass positions are schematic, not geographically calibrated. Counts are observed source turning events, not complete survey volumes.</desc>',
-        '<rect width="100%" height="100%" fill="white"/>',
-        '<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10Z" fill="#235b8e"/></marker></defs>',
+        '<rect width="660" height="750" fill="white"/>',
+        f'<text x="15" y="43" font-family="sans-serif" font-size="9">{escape(label)}</text>',
         '<text x="15" y="25" font-family="sans-serif" font-size="18">DRAFT — observed turning movement schematics</text>']
     for entry_index,entry in enumerate(POINTS):
         ox=10+(entry_index%2)*325;oy=55+(entry_index//2)*325
@@ -168,8 +192,8 @@ def _diagram(path,rows):
             text.append(f'<rect x="92" y="{112+index*25}" width="115" height="22" fill="white" opacity=".95"/><text x="99" y="{127+index*25}" font-family="sans-serif" font-size="12">{row["turn"]}: {row["count"]}</text>')
         if not visible:text.append('<text x="65" y="150" font-family="sans-serif" font-size="12">N/A — no scoped route rows</text>')
         text.append('</g>')
-    text.append(f'<text x="15" y="725" font-family="sans-serif" font-size="11">Unmapped topology rows: {len(unknown)}. See turning_summary.csv. Missing periods are unknown.</text></svg>')
-    path.write_text('\n'.join(text),encoding='utf-8')
+    text.append(f'<text x="15" y="725" font-family="sans-serif" font-size="11">Unmapped topology rows: {len(unknown)}. See turning summary tables. Missing periods are unknown.</text>')
+    return text
 
 
 def _pdf_diagram(rows):
@@ -232,7 +256,10 @@ def _pdf(path,study,evaluation,tables,accounting):
     paragraph('Selected cameras: '+(', '.join(selection['camera_ids']) or 'none'))
     paragraph('The following pages are summary previews. Full source UUIDs and editable populations are in study.xlsx and CSV parts; snapshot-manifest.json binds the retained local snapshot and detailed configuration/coverage provenance when supplied.')
     story.append(PageBreak())
-    paragraph('Turning movement diagrams','Heading2');story.append(_pdf_diagram(tables['turning_summary']))
+    paragraph('Turning movement diagrams','Heading2')
+    for label, selected in _turning_sources(tables['turning_summary']):
+        paragraph(label)
+        story.append(_pdf_diagram(selected))
     paragraph('Operator-labelled schematic; these positions are not calibrated geography and these observed counts are not certified survey peaks.')
     story.append(PageBreak())
     def readable(value):
@@ -253,7 +280,7 @@ def _pdf(path,study,evaluation,tables,accounting):
             ('GRID',(0,0),(-1,-1),0.3,colors.lightgrey)]));story.append(table);story.append(Spacer(1,12))
     layouts={
         'volumes':(['interval_minutes','source_display','direction','bucket_start_local','observed_passages','coverage'],['Interval (min)','Source / line revision','Direction','Local start','Passages','Coverage'],[45,75,85,110,55,80]),
-        'turning_summary':(['route','observed_turning_events'],['Configured route','Turning events'],[330,120]),
+        'turning_summary':(['source_index','route','observed_turning_events'],['Turning source','Configured route','Turning events'],[95,235,120]),
         'peak_eligibility':(['date','period','status','observed_count'],['Local date','Period','Eligibility','Count'],[100,65,205,80]),
         'class_summary':(['study_class','observed_passages','classifier_acceptance'],['Study class','Passages','Classifier acceptance'],[100,100,250]),
     }

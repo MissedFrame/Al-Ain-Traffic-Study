@@ -120,10 +120,11 @@ not automatically approve a model for release. The initial closed-set
 threshold is reported as exploratory; validation-only rejection fitting cannot
 establish unknown-class recognition or held-out quality.
 
-The library also provides an explicit exploratory validation-threshold fitting
-helper. The default CLI does not call it or invent an accepted-error target;
-its metadata reports `none_exploratory_closed_set`. Performance measurements
-of that optional helper must not be presented as training-loop or live FPS gains.
+The [local review workflow](LOCAL_CLASSIFIER.md) adds optional replay crop
+selection, temperature scaling on reserved validation sessions and selective
+second opinions. By default the CLI leaves calibration disabled and reports
+`none_exploratory_closed_set`. The opt-in workflow needs an explicit
+empirical error budget. Calibration timing does not measure live FPS.
 
 The [protocol example](../config/training/evaluation-protocol.example.json) is
 deliberately a draft with null targets and no approval. Replace its dataset ID

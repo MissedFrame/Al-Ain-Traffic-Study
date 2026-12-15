@@ -253,7 +253,7 @@ function mountPlayer({ callbacks = true, cancelCallback = true, nativeSize = [72
   const original = evaluate(context, 'prototypeApi.ts')
   const api = new Proxy({
     catalog: async () => ({ schema_version: 1, config_sha256: 'd'.repeat(64), timezone: 'UTC', inputs: [] }),
-    runs: async () => [selectedRun(), selectedRun(NEXT_RUN)], studies: async () => [],
+    runs: async () => ({items:[selectedRun(), selectedRun(NEXT_RUN)],next_cursor:null}), studies: async () => [],
     run: async (runId) => selectedRun(runId),
     cohort: async (selected) => ({ run_id: selected.run_id, session_id: selected.session_id, items: [], next_cursor: null }),
     processingFrame: async (runId) => ({ schema_version: 1, run_id: runId, session_id: run(runId).session_id,

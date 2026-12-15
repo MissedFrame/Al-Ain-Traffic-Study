@@ -87,7 +87,12 @@ class NativeFileModule:
         self._lock = threading.Lock()
 
     def open(self, source, mode='r', options=None, timeout=(5, 5)):
-        if mode != 'r' or options not in (None, {}) or not isinstance(timeout, (tuple, list)) or len(timeout) != 2:
+        # LatestFrameReader supplies this exact local-file policy to PyAV.
+        # Native decoding still uses its pinned file-only input and pipe output
+        # argv. Never forward arbitrary reader options to FFmpeg.
+        local_file = {'protocol_whitelist': 'file', 'enable_drefs': '0'}
+        if (mode != 'r' or options not in (None, {}, local_file)
+                or not isinstance(timeout, (tuple, list)) or len(timeout) != 2):
             raise NativeDecodeError('Unsupported native decoder options')
         if any(type(value) not in (int, float) or not math.isfinite(value) or not 0 < value <= PAIR_TIMEOUT for value in timeout):
             raise NativeDecodeError('Native decoder timeout must be finite and bounded')

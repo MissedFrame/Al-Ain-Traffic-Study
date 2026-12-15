@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     analysis_tracker: Literal['motion', 'iou'] = 'motion'
     analysis_detection_profile: Literal['standard'] = 'standard'
     analysis_input_size: Literal[640,1280] = 640
+    analysis_live_profile: Literal['standard', 'review', 'performance', 'rectangular'] = 'standard'
     analysis_inference_requests: Literal[1,3] = 1
     study_classification_enabled: bool = False
     study_classification_bundle: Path | None = None
@@ -68,6 +69,12 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def matching_paths(self):
+        if self.analysis_live_profile != 'standard' and (
+                self.analysis_engine != 'openvino' or self.analysis_device != 'cpu'
+                or self.analysis_tracker != 'motion' or self.analysis_input_size != 640
+                or self.analysis_inference_requests != 1 or self.analysis_pipelined_output
+                or self.study_classification_enabled or self.analysis_speed_calibration is not None):
+            raise ValueError('Live candidate profiles require serial OpenVINO CPU motion tracking at 640 without study or speed calibration')
         if self.analysis_inference_requests == 3 and (
                 self.analysis_engine != 'openvino' or self.analysis_device != 'cpu'
                 or self.analysis_input_size != 640 or self.analysis_detection_profile != 'standard'

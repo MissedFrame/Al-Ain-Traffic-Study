@@ -106,7 +106,8 @@ def _decisive(candidates: list[tuple[float, int]]) -> int | None:
     return identity
 
 
-def match_frame(tracks: Mapping[int, Box], detections: Iterable[Detection]) -> dict[int, TrackMatch]:
+def match_frame(tracks: Mapping[int, Box], detections: Iterable[Detection], *,
+                matched_indices: dict[int, int] | None = None) -> dict[int, TrackMatch]:
     """Accept only mutually decisive one-to-one associations on this frame.
 
     Unmapped detections may make a competing association ambiguous, but never
@@ -139,6 +140,8 @@ def match_frame(tracks: Mapping[int, Box], detections: Iterable[Detection]) -> d
         detection_id = _decisive(by_track[track_id])
         if detection_id is not None and _decisive(by_detection[detection_id]) == track_id:
             result[track_id] = matches[track_id, detection_id]
+            if matched_indices is not None:
+                matched_indices[track_id] = detection_id
     return result
 
 

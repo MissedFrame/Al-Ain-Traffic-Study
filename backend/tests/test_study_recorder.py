@@ -11,10 +11,39 @@ from uuid import uuid4
 
 from traffic_api.study_recorder import (_json, _write, _read, _directory, _lock,
     _reconcile, record, recover_recording, request_stop, validate_source,read_manifest_segments,
-    _inspect_copy_source)
+    _inspect_copy_source, preflight)
 
 
 class RecorderTests(unittest.TestCase):
+    @patch('traffic_api.study_recorder.shutil.disk_usage')
+    def test_storage_preflight_reuses_record_limits_and_preserves_reserve(self, usage):
+        usage.return_value.free = 120_000_001
+        result = preflight(self.root, bitrate_mbps=8, max_seconds=100, min_free_bytes=0)
+        self.assertFalse(result['capture_started'])
+        self.assertEqual(result['estimated_bytes'], 120_000_000)
+        self.assertEqual(result['estimated_segment_bytes'], 120_000_000)
+        self.assertEqual(result['state'], 'estimated_fit')
+        result = preflight(self.root, bitrate_mbps=8, max_seconds=100, min_free_bytes=1,
+                           max_bytes=120_000_000, segment_seconds=50, max_segment_bytes=60_000_000)
+        self.assertEqual(result['blockers'], ['insufficient_free_space_after_reserve',
+                                             'recorder_total_byte_limit', 'recorder_segment_byte_limit'])
+        for rate in (0, -2, float('nan'), float('inf')):
+            with self.assertRaises(ValueError):
+                preflight(self.root, bitrate_mbps=rate, min_free_bytes=0)
+
+    @patch('traffic_api.study_recorder.shutil.which', return_value='ffprobe')
+    @patch('traffic_api.study_recorder.subprocess.run')
+    def test_preflight_never_connects_to_rtsp_or_starts_recording(self, invoke, _which):
+        with self.assertRaises(ValueError):
+            preflight(self.root, sample='rtsp://127.0.0.1:8554/camera', min_free_bytes=0)
+        invoke.assert_not_called()
+        invoke.return_value.stdout = '{"streams":[{"duration":"1"}]}'
+        result = preflight(self.root, sample='source.mp4', max_seconds=10, min_free_bytes=0, margin_percent=0)
+        self.assertEqual(result['estimated_bytes'], 10 * len(b'test source'))
+        self.assertEqual(invoke.call_count, 1)
+        self.assertIn('-protocol_whitelist', invoke.call_args.args[0])
+        self.assertEqual(list(self.root.iterdir()), [self.root/'source.mp4'])
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name);(self.root/'source.mp4').write_bytes(b'test source')

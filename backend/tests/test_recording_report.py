@@ -30,6 +30,29 @@ def _fixture_table(schema, model, names):
 
 
 class RecordingReportTests(unittest.TestCase):
+    def test_gap_marks_only_the_affected_minute_and_never_totals_incomplete_classes(self):
+        from traffic_api.recording_measurements import _elapsed_coverage
+        from traffic_api.recording_report import _measurement_class_rows, _minute_counts, _sections
+
+        spans = [(0, 65_000_000), (67_000_000, 180_000_000)]
+        measurement = dict(
+            events=[dict(kind='passage', line_or_route='A', direction='in', study_class=code,
+                         elapsed_us=3_000_000 + i) for i, code in enumerate(('LV', 'HV', 'MV', 'MC', None))],
+            coverage=_elapsed_coverage(spans, 0, 180_000_000),
+            minute_coverage=_elapsed_coverage(spans, 0, 180_000_000, width_us=60_000_000),
+            summaries=dict(passages=[dict(line_or_route='A', direction='in', status='partial_observation', count=5)],
+                           turns=[], speeds=[]))
+        minutes = _minute_counts(measurement)
+        self.assertEqual([r[-2:] for r in minutes if r[-3] == 'LV'],
+                         [(1, 'observed'), (None, 'incomplete'), (0, 'observed')])
+        sections = _sections({'summary': {'track_totals_availability': 'unavailable'}}, {}, measurement,
+                             list(_measurement_class_rows(measurement)), minutes)
+        self.assertEqual([row[-1] for row in sections[0]['rows'][:4]], [5, None, 0, None])
+        self.assertEqual(sections[1]['rows'][0][3:], (1, 1, 1, 1, 1, None))
+        measurement['minute_coverage'][0]['observed_us'] -= 1
+        with self.assertRaises(RecordingReportError):
+            _minute_counts(measurement)
+
     def setUp(self):
         source_start = datetime(2000, 1, 1, tzinfo=timezone.utc)
         camera, session, model = uuid4(), uuid4(), uuid4()

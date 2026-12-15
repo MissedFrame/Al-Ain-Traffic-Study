@@ -121,10 +121,14 @@ function mountParent({ pages = [[TRACK1, TRACK2], [TRACK3]], withEvidence = fals
     start(request, signal) {
       const call = { request: copy(request), signal, ...deferred() }; fileStarts.push(call); return call.promise
     },
-    runs: async (signal) => {
+    runs: async (signal, cursor) => {
       const held = nextRunList; nextRunList = null
-      if(held){held.signal = signal; return held.promise}
-      return availableRuns ?? (bootstrap.emptyRuns ? [] : [currentRun()])
+      if(held){held.signal = signal; return {items:await held.promise,next_cursor:null}}
+      if (cursor) {
+        assert.equal(cursor, RUN)
+        return {items:[{...currentRun(),run_id:bootstrap.olderRun},currentRun()],next_cursor:null}
+      }
+      return {items:availableRuns ?? (bootstrap.emptyRuns ? [] : [currentRun()]),next_cursor:bootstrap.olderRun ? RUN : null}
     },
     studies: async () => {
       if (bootstrap.studiesUnavailable) throw new Error('Studies unavailable')
@@ -408,6 +412,20 @@ test('full dashboard adds a selected recording explicitly and starts only its ac
   assert.equal(dashboard.fileStarts[0].request.expected_config_sha256, input.config_sha256)
 })
 
+test('startup permits safe section changes before catalog reads settle, and failed studies can retry by name', async (t) => {
+  const bootstrap={studiesUnavailable:true}
+  const h=mountParent({dashboard:true,bootstrap});t.after(h.unmount)
+  h.click('Recordings')
+  assert.equal(h.props.activeView,'recordings')
+  await h.flush()
+  assert.match(h.content(),/Could not load studies/)
+  assert.doesNotMatch(h.content(),/Finish or reconcile/)
+  bootstrap.studiesUnavailable=false
+  h.click('Retry saved data'); await h.flush()
+  assert.doesNotMatch(h.content(),/Could not load studies/)
+  assert.equal(h.fileStarts.length,0)
+})
+
 test('confirmed empty single-recording startup clears stale browser state and leaves processing explicit', async (t) => {
   const h = mountParent({ dashboard: true,
     bootstrap: { onlyRecording: true, emptyRuns: true, emptyStudies: true, restoreOperation: true } })
@@ -448,6 +466,18 @@ test('empty import-enabled workspace clears an archived recording selection and 
   h.click('Recordings')
   assert.match(h.content(), /Add recording/)
   assert.equal(h.fileStarts.length, 0)
+})
+
+test('Review appends older saved recordings once and keeps the current selection', async (t) => {
+  const olderRun='72222222-2222-4222-8222-222222222222'
+  const h=mountParent({dashboard:true,bootstrap:{olderRun}});t.after(h.unmount);await ready(h)
+  h.click('Load older recordings'); await h.flush()
+  const select=h.elements(node=>node.props['aria-label']==='Review studio saved run')[0]
+  assert.equal(select.props.value,RUN)
+  assert.match(text(select),/72222222/)
+  assert.equal(nodes(select,node=>node.type==='option'&&node.props.value===RUN).length,1)
+  assert.doesNotMatch(h.content(),/Load older recordings/)
+  assert.equal(h.fileStarts.length,0)
 })
 
 test('Review refreshes saved run names without replacing a selected recording or unsaved decision', async (t) => {
@@ -651,6 +681,20 @@ test('definite imported classifications require the current exact video jump and
   assert.equal(h.props.review.evidenceRequired, true)
   h.invoke(proof.onTrackPresented, proof.jump); await h.flush()
   assert.equal(h.props.review.evidenceRequired, true, 'Old revision cannot attest a fresh decision')
+})
+
+test('optional reviewer reuse is limited to a name on the next unreviewed track', async (t) => {
+  const h=mountParent({dashboard:true,pages:[[TRACK1,TRACK2]]}); t.after(h.unmount); await ready(h)
+  const field=h.field('Keep my name for the next unreviewed track in this recording')
+  h.invoke(field.props.onChange,{currentTarget:{checked:true}})
+  h.invoke(h.props.review.onDraftChange,{actor:'Reviewer',study_class:null,reason:'Occluded'})
+  h.invoke(h.props.review.onSaveNext); await h.flush(); h.commit(); await h.flush()
+  assert.equal(h.props.review.target.track_id,TRACK2)
+  assert.equal(h.props.review.draft.actor,'Reviewer')
+  assert.equal(h.props.review.draft.reason,'')
+  assert.equal(h.props.review.draft.decision_made,false)
+  h.invoke(h.props.review.onPrevious);await h.flush()
+  assert.equal(h.props.review.draft.actor,'')
 })
 
 test('unresolved is a deliberate decision and needs no unusable image', async (t) => {
@@ -1307,6 +1351,16 @@ test('failed frozen refresh retains the last verified result but blocks a new ex
   h.click('Reports'); await h.flush(); assert.equal(generate().props.disabled, false)
   assert.equal(h.studyWrites.length, 0)
   assert.equal(h.packageWrites.length, 0)
+})
+
+test('an unavailable restored selection can be cleared without changing saved data', async (t) => {
+  const h=mountParent({dashboard:true,failRunInitially:true}); t.after(h.unmount); await h.flush()
+  h.click('Clear unavailable selection');await h.flush()
+  assert.doesNotMatch(h.content(),/Run status unavailable/)
+  h.click('Recordings')
+  assert.equal(h.props.activeView,'recordings')
+  assert.equal(h.assignments.length,0)
+  assert.equal(h.fileStarts.length,0)
 })
 
 test('a restored run status failure can be retried in Review without a second status fetch or a write', async (t) => {

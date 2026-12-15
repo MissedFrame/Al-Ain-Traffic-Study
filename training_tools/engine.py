@@ -128,7 +128,8 @@ def _peak_memory():
     return None
 
 
-def train_model(train_dataset, validation_dataset, settings, output_dir, provenance):
+def train_model(train_dataset, validation_dataset, settings, output_dir, provenance,
+                *, calibration_dataset=None, max_accepted_error=None):
     """Train scratch candidates explicitly offline; never load the final test.
 
     The caller owns source-rights/frozen-dataset gates and an exclusive run
@@ -154,6 +155,13 @@ def train_model(train_dataset, validation_dataset, settings, output_dir, provena
     if declared_train_groups is not None and declared_validation_groups is not None:
         if set(declared_train_groups) & set(declared_validation_groups):
             raise ValueError('A declared physical group is shared by training and validation')
+    if (calibration_dataset is None) != (max_accepted_error is None):
+        raise ValueError('Calibration requires a reserved dataset and an explicit error budget')
+    if calibration_dataset is not None:
+        if not 1 <= len(calibration_dataset) <= settings.max_groups * 3:
+            raise ValueError('Calibration view count is outside the configured budget')
+        if set(calibration_dataset.group_ids) & (set(train_dataset.group_ids) | set(validation_dataset.group_ids)):
+            raise ValueError('Calibration groups must be held out from both learning and selection')
     declared_labels = getattr(train_dataset, 'group_labels', None)
     frozen_majority = None
     if declared_labels is not None:
@@ -253,6 +261,10 @@ def train_model(train_dataset, validation_dataset, settings, output_dir, provena
         'class_order': list(CLASS_ORDER), 'unknown_class_recognition_validated': False,
         'project_acceptance_evaluated': False, 'selected_for_release': False,
         'note': 'No project rejection target or temperature calibration has been approved.'}
+    if calibration_dataset is not None:
+        from .calibration import fit_calibration
+        held = evaluate_model(model, calibration_dataset, settings)
+        calibration = fit_calibration(held['probabilities'], held['labels'], held['groups'], max_accepted_error)
     _write_json(output_dir / 'metrics.json', best_validation['metrics'])
     _write_json(output_dir / 'calibration.json', calibration)
     _write_json(output_dir / 'history.json', history)

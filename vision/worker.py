@@ -21,7 +21,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from itertools import count
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -93,9 +93,11 @@ class LatestFrameReader:
 
     def __init__(self, source: str, *, offline: bool, av_module: Any | None = None,
                  offline_origin: datetime | str | None = None, offline_realtime: bool = False,
-                 source_epoch: str | None = None, offline_origin_kind: str = 'test'):
+                 source_epoch: str | None = None, offline_origin_kind: str = 'test',
+                 simulate_live: bool = False):
         self.source = source
         self.offline = offline
+        self.simulate_live = simulate_live
         self.av = av_module
         if offline and offline_origin is None:
             raise WorkerError('Offline input requires an explicit offline origin; recording date is never guessed')
@@ -167,7 +169,7 @@ class LatestFrameReader:
             else:
                 av_module = self.av
             options = {"rtsp_transport": "tcp", "fflags": "nobuffer", "flags": "low_delay",
-                       "probesize": "32768", "analyzeduration": "100000", "max_delay": "0"} if not self.offline else {
+                       "probesize": "32768", "analyzeduration": "100000", "max_delay": "0"} if not (self.offline or self.simulate_live) else {
                            "protocol_whitelist": "file", "enable_drefs": "0"}
             with av_module.open(self.source, mode="r", options=options, timeout=(5.0, 5.0)) as container:
                 if not container.streams.video:
@@ -175,7 +177,8 @@ class LatestFrameReader:
                 video_stream = container.streams.video[0]
                 video_stream.thread_type = "AUTO" if self.offline else "SLICE"
                 frame_id = 0
-                replay_started=None
+                replay_started = replay_epoch = None
+                live_origin = live_started = None
                 for decoded in container.decode(video_stream):
                     if self.stop_event.is_set():
                         break
@@ -195,11 +198,27 @@ class LatestFrameReader:
                              'observation_anchor':self.source_clock.observation_anchor(
                                  source_time['epoch'],self.offline_origin_kind)}))
                     else:
+                        if self.simulate_live:
+                            if not source_time or (replay_epoch is not None and source_time['epoch'] != replay_epoch):
+                                raise WorkerError('Simulated camera requires continuous native PTS')
+                            if replay_started is None:
+                                replay_started = time.perf_counter()
+                                replay_epoch = source_time['epoch']
+                            wait = replay_started + source_time['relative_seconds'] - time.perf_counter()
+                            if wait > 0 and self.stop_event.wait(wait):
+                                break
                         decoded_at=time.perf_counter()
-                        timestamp=datetime.now(timezone.utc)
+                        # A backward wall-clock adjustment must not collapse
+                        # several observations onto a single tracker timestamp.
+                        # Anchor once per connection. Preserve real stalls and
+                        # leave the independent camera PTS / epoch untouched.
+                        if live_started is None:
+                            live_started = decoded_at
+                            live_origin = datetime.now(timezone.utc)
+                        timestamp = live_origin + timedelta(seconds=decoded_at - live_started)
                         # Keep one native frame; discarded live frames never need BGR conversion.
                         self._publish(DecodedFrame(frame_id,timestamp,decoded,decoded_at,source_time))
-            if not self.stop_event.is_set() and not self.offline:
+            if not self.stop_event.is_set() and not self.offline and not self.simulate_live:
                 raise WorkerError("RTSP source ended unexpectedly")
         except BaseException as exc:
             if not self.stop_event.is_set():
@@ -235,6 +254,7 @@ def _load_otvision(weights: Path, *, cpu_threads: int = 4, device: str = 'cpu', 
                    tracker_profile: str = 'standard',
                    detection_profile: str = 'standard',
                    input_size: int = 640,
+                   input_height: int | None = None,
                    cpu_core_type: str = 'any',
                    inference_requests: int = 1,
                    onnx_use_tf32: int = 0,
@@ -248,6 +268,10 @@ def _load_otvision(weights: Path, *, cpu_threads: int = 4, device: str = 'cpu', 
         raise WorkerError('Performance-core selection requires OpenVINO CPU')
     if detection_profile not in {'standard','accuracy'}:
         raise WorkerError('Unknown detection profile')
+    if input_height is not None and (
+            type(input_height) is not int or (input_height, input_size, inference_requests) != (384, 640, 1)
+            or (engine, device, detection_profile) != ('openvino', 'cpu', 'standard')):
+        raise WorkerError('Rectangular detection requires the serial 384 x 640 OpenVINO CPU profile')
     if input_size not in {640, 1280} or (input_size == 1280
             and (engine, device) != ('openvino', 'cpu')
             and ((engine, device) != ('onnxruntime', 'cuda') or tracker_profile != RECORDING_TRACKER_PROFILE)):
@@ -305,7 +329,8 @@ def _load_otvision(weights: Path, *, cpu_threads: int = 4, device: str = 'cpu', 
 
         with contextlib.redirect_stdout(sys.stderr):
             runtime = configure_openvino_cpu(detector, weights, cpu_threads or 4, input_size=input_size,
-                                              core_type=cpu_core_type,inference_requests=inference_requests)
+                                              core_type=cpu_core_type,inference_requests=inference_requests,
+                                              input_height=input_height)
     elif weights.suffix.lower() == ".onnx" and (cpu_threads > 0 or device == 'cuda'):
         from onnx_runtime import configure_onnx
 
@@ -593,6 +618,7 @@ def run_worker(
     tracker_profile: str = 'standard',
     detection_profile: str = 'standard',
     input_size: int = 640,
+    input_height: int | None = None,
     cpu_core_type: str = 'any',
     inference_requests: int = 1,
     detector: Any | None = None,
@@ -610,8 +636,44 @@ def run_worker(
     speed_calibration: Path | None = None,
     speed_camera_id: str | None = None,
     recording_model_sha256: str | None = None,
+    simulate_live: bool = False,
+    live_uvh_hz: int | None = None,
+    live_continuity: bool = False,
+    live_preview_hz: int | None = None,
+    live_divider: list[float] | None = None,
+    simulate_uvh_delay_ms: int | None = None,
+    stop_on_stdin: bool = False,
 ) -> int:
-    _validate_source(source, offline=offline)
+    if simulate_live and (source.startswith(('//', '\\\\')) or '://' in source):
+        raise WorkerError('A simulated camera requires a local video file')
+    _validate_source(source, offline=offline or simulate_live)
+    if simulate_live and (offline or inference_requests != 1 or study_enabled or speed_calibration):
+        raise WorkerError('A simulated camera requires the serial live test profile')
+    if live_preview_hz is not None and (
+            type(live_preview_hz) is not int or not 1 <= live_preview_hz <= 30 or
+            offline or inference_requests != 1 or pipelined_output or study_enabled or speed_calibration):
+        raise WorkerError('Preview sampling requires serial live analysis at 1-30 Hz')
+    live_tracking = live_continuity or live_divider is not None
+    if input_height is not None and (
+            type(input_height) is not int or (input_height, input_size, inference_requests) != (384, 640, 1)
+            or (engine, device, tracker_type, tracker_profile, detection_profile) !=
+               ('openvino', 'cpu', 'motion', 'standard', 'standard')
+            or offline or study_enabled or speed_calibration or pipelined_output):
+        raise WorkerError('Rectangular detection requires serial live 384 x 640 OpenVINO CPU motion tracking')
+    if type(live_continuity) is not bool or (live_tracking and
+            (offline or tracker_type != 'motion' or tracker_profile != 'standard')):
+        raise WorkerError('Live tracking options require the live motion tracker')
+    if live_divider is not None:
+        from motion_tracker import validated_divider
+        try:
+            live_divider = validated_divider(live_divider)
+        except ValueError as error:
+            raise WorkerError(str(error)) from error
+    if live_uvh_hz is not None and (offline or inference_requests != 1 or live_uvh_hz not in (5,10)
+            or (engine, device, tracker_type) != ('openvino','cpu','motion') or input_size not in (640,1280)):
+        raise WorkerError('Live UVH requires the serial host CPU motion profile')
+    if simulate_uvh_delay_ms is not None and (not simulate_live or not live_uvh_hz):
+        raise WorkerError('Test delay requires a simulated camera with live estimates')
     if offline:
         if offline_origin is None:raise WorkerError('Offline input requires --offline-origin; recording date is never guessed')
         try:offline_origin=aware_origin(offline_origin)
@@ -673,11 +735,13 @@ def run_worker(
                                                         allow_cpu_fallback=allow_cpu_fallback, engine=engine,
                                                         tracker_type=tracker_type, tracker_profile=tracker_profile,
                                                         detection_profile=detection_profile,
-                                                        input_size=input_size,cpu_core_type=cpu_core_type,
+                                                        input_size=input_size,input_height=input_height,cpu_core_type=cpu_core_type,
                                                         inference_requests=inference_requests)
     else:
         runtime = {"model": "injected test detector", "tracker": "injected test tracker", "device": "cpu"}
 
+    if live_tracking:
+        trackers.configure_live(live_continuity, live_divider)
     log = logging.getLogger("ultralytics")
     log.addHandler(logging.StreamHandler(sys.stderr))
     log.setLevel(logging.WARNING)
@@ -691,7 +755,7 @@ def run_worker(
     offline_motion_v2 = offline and tracker_algorithm == OFFLINE_TRACKER_CONFIG['algorithm']
     study_tracker_config = OFFLINE_TRACKER_CONFIG if offline_motion_v2 else TRACKER_CONFIG
     compatible_study = (
-        not repaired_recording and device == 'cpu' and engine == 'openvino' and tracker_type == 'motion'
+        not repaired_recording and not live_tracking and device == 'cpu' and engine == 'openvino' and tracker_type == 'motion'
         and input_size == study_tracker_config['input_size']
         and detection_profile == study_tracker_config['detection_profile']
         and tracker_algorithm == study_tracker_config['algorithm']
@@ -709,6 +773,12 @@ def run_worker(
         study = StudyPipeline(enabled=False)
         study._health.update(enabled=True,state='error',reason='incompatible_detector_pipeline')
     initial={"type":"ready","session_id":session_id,**runtime}
+    if not offline and (live_tracking or live_uvh_hz or input_height is not None):
+        profile = dict(policy_id='live_motion_v1', input_size=input_size, tracker=getattr(trackers, 'config', {}))
+        if input_height is not None:
+            profile['input_height'] = input_height
+        digest = hashlib.sha256(json.dumps(profile, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        initial['live_tracking_profile'] = dict(profile, policy_sha256=digest)
     if repaired_recording:
         if device == 'cuda':
             if (runtime.get('execution_provider') != 'CUDAExecutionProvider' or runtime.get('device') != 'cuda:0'
@@ -721,7 +791,8 @@ def run_worker(
                 initial['runtime_manifest_sha256'] = runtime_manifest
         tracker_config = getattr(trackers, 'config', {})
         if (any(tracker_config.get(key) != value for key, value in RECORDING_TRACKER_SETTINGS.items())
-                or 'confirmed_recovery' in tracker_config or 'car_truck_continuity' in tracker_config):
+                or 'confirmed_recovery' in tracker_config or 'car_truck_continuity' in tracker_config
+                or 'divider' in tracker_config or 'bus_truck_continuity' in tracker_config):
             raise WorkerError('The repaired recording tracker settings did not match the pinned profile')
         initial['recording_analysis_profile'] = {'tracker_profile': tracker_profile, 'input_size': input_size,
             'model_sha256': expected_model_sha256,
@@ -733,6 +804,13 @@ def run_worker(
         initial['time_provenance']={'mode':'source_pts','origin':offline_origin.isoformat(),
             'origin_kind':offline_origin_kind,'realtime_paced':offline_realtime,
             'policy':'strict_increasing_pts; no timestamp synthesis; recorded is a declaration, not study approval'}
+    if simulate_live:
+        initial['simulated_live'] = True
+        # The mock camera starts after model setup. Do not feed the warm-up
+        # image to tracking, event counting or the class worker.
+        with contextlib.redirect_stdout(sys.stderr):
+            detector._predict(dict(data=np.zeros((360,640,3),np.uint8), frame=0,
+                source='live-or-file-worker-input', output='', occurrence=datetime.now(timezone.utc)))
     if study_enabled:initial['study_classification']=study.snapshot()
     output(initial)
     def study_metadata():
@@ -756,20 +834,54 @@ def run_worker(
 
     reader = LatestFrameReader(source, offline=offline, av_module=av_module,
         offline_origin=offline_origin,offline_realtime=offline_realtime,offline_origin_kind=offline_origin_kind,
-        source_epoch=f'{session_id}:source' if offline else None)
+        source_epoch=f'{session_id}:source' if offline else None, simulate_live=simulate_live)
     # One generator across all class-specific trackers prevents duplicate IDs.
     ids = count(1)
     last_inference_started = 0.0
     completed_times: deque[float] = deque(maxlen=20)
     emitted = 0
+    next_preview = 0.0
+    picture_probe = None
+    if not offline:
+        from vision.picture_quality import PictureProbe
+        picture_probe = PictureProbe()
     completed_normally = False
     frame_iterator = None
+    live = None
+    stopping = threading.Event()
     try:
+        if live_uvh_hz:
+            try:
+                from vision.live_uvh import LiveUVH
+                mock = None
+                if simulate_uvh_delay_ms is not None:
+                    from vision.live_uvh import DelayDetector
+                    mock = DelayDetector(simulate_uvh_delay_ms)
+                live = LiveUVH(PROJECT_ROOT, session_id, output, hz=live_uvh_hz, detector=mock)
+                live.start()
+                if simulate_live:
+                    # Benchmark steady state. The real camera never waits for CUDA.
+                    deadline = time.monotonic()+155
+                    while not live.ready.wait(.1) and not live.finished.is_set() and time.monotonic()<deadline:
+                        pass
+            except Exception:
+                live = None
+                output(dict(type='live_uvh',session_id=session_id,state='unavailable',
+                            updates=[],metrics={},error='startup_failed'))
+        if stop_on_stdin:
+            def read_stop():
+                try:
+                    os.read(0,16)
+                finally:
+                    stopping.set()
+            threading.Thread(target=read_stop, daemon=True, name='capture-stop').start()
         reader.start()
         if inference_requests!=1:
             from async_inference import ordered_frames
             frame_iterator=ordered_frames(reader,detector,max_frames,max_fps,materialize=materialize_frame)
         while max_frames is None or emitted < max_frames:
+            if stopping.is_set():
+                break
             if publisher is not None:
                 publisher.raise_if_failed()
             try:
@@ -811,7 +923,7 @@ def run_worker(
                             error = None
                         if error:
                             raise WorkerError(f"Video reader failed: {type(error).__name__}: {error}") from error
-                        if offline:
+                        if offline or simulate_live:
                             break
                         raise WorkerError("RTSP source stopped producing frames")
                     continue
@@ -823,19 +935,37 @@ def run_worker(
                 analyzed=analyze_frame(item,detector,trackers,ids,session_id,**speed_options)
             # The study sidecar reads immutable observation metadata and copies
             # pixels only from the original source, never the annotated JPEG.
+            if live is not None:
+                live.submit_frame(item.bgr, analyzed.metadata)
             if study_enabled:
                 study.submit_frame(item.bgr,analyzed.metadata)
                 study_metadata()
                 if emitted % 15 == 0:
                     writer.submit_metadata({'type':'status','session_id':session_id,
                         'study_classification':study.snapshot(),'protocol':writer.snapshot()})
+            if picture_probe is not None:
+                analyzed.metadata['picture_signal'] = picture_probe.sample(item.bgr)
+            if simulate_live:
+                # Local test runner and worker share the same performance
+                # counter. Do not infer transport latency from UTC corrections.
+                analyzed.metadata['simulated_decode_clock'] = item.decoded_monotonic
             analyzed.metadata.update(reader.metrics())
             analyzed.metadata['decode_age_ms']=round(decode_age_ms,4) if decode_age_ms is not None else None
             analyzed.metadata['stages_ms']['decode_conversion']=round(conversion_ms,4)
             if publisher is not None:
                 publisher.submit(analyzed)
             else:
-                result = encode_analyzed_frame(analyzed)
+                # Decouple image transport from the observation stream. Never
+                # send old pixels with newer tracks or skip a persistence update.
+                now = time.perf_counter()
+                if live_preview_hz and now < next_preview:
+                    result = dict(analyzed.metadata, preview_omitted=True,
+                                  inference_ms=round((now-analyzed.started_at)*1000, 3))
+                    result['stages_ms']['jpeg'] = 0.0
+                else:
+                    result = encode_analyzed_frame(analyzed)
+                    if live_preview_hz:
+                        next_preview = now + 1/live_preview_hz
             emitted += 1
             last_inference_started = inference_started
             if publisher is None:
@@ -844,6 +974,8 @@ def run_worker(
                 output(result)
         completed_normally = True
     finally:
+        if live is not None:
+            live.close()
         try:
             try:
                 if frame_iterator is not None:
@@ -874,6 +1006,15 @@ def build_parser() -> argparse.ArgumentParser:
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--source", help="Loopback RTSP input, e.g. rtsp://127.0.0.1:8554/alain-camera-01")
     source.add_argument("--input-file", help="Explicit offline video input")
+    source.add_argument("--simulate-live", help="Test-only local file, paced by PTS with live frame replacement")
+    parser.add_argument('--live-preview-hz', type=int, help='Maximum annotated previews per second, keep all observations')
+    parser.add_argument('--live-uvh-hz', type=int, choices=(5,10))
+    parser.add_argument('--live-continuity', action='store_true',
+                        help='Allow unique high-overlap bus/truck matches for recently confirmed live tracks')
+    parser.add_argument('--live-divider', nargs=4, type=float, metavar=('X1', 'Y1', 'X2', 'Y2'),
+                        help='Normalized live road median endpoints to isolate opposite carriageways')
+    parser.add_argument('--simulate-uvh-delay-ms', type=int)
+    parser.add_argument('--stop-on-stdin', action='store_true')
     parser.add_argument('--offline-origin',help='Required for files: explicit ISO timezone-aware calendar origin; unknown dates use a declared test clock')
     parser.add_argument('--offline-origin-kind',choices=['test','recorded'],default='test',help='Calendar provenance declaration, never survey approval')
     parser.add_argument('--realtime',action='store_true',help='Pace file replay by source PTS; preserve frames and report any processing lag')
@@ -889,6 +1030,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--recording-model-sha256', help='Verified digest of a locally exported YOLOv8m-1280 recording model')
     parser.add_argument('--detection-profile', choices=['standard','accuracy'], default='standard')
     parser.add_argument('--input-size',type=int,choices=[640,1280],default=640)
+    parser.add_argument('--input-height', type=int, choices=[384],
+                        help='Opt into a static 384 x 640 live ONNX detector with --input-size 640')
     parser.add_argument('--opencv-threads', type=int, default=1)
     parser.add_argument('--cpu-core-type',choices=['any','performance'],default='any')
     parser.add_argument('--inference-requests',type=int,choices=[1,3],default=1,
@@ -918,35 +1061,44 @@ def _write_serialized_line(line: str) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     offline = args.input_file is not None
-    source = args.input_file if offline else args.source
+    source = args.input_file if offline else args.simulate_live or args.source
+    from study_classification.live_uvh_lock import gpu_reservation
+    reserve = gpu_reservation(PROJECT_ROOT) if offline and args.device=='cuda' else contextlib.nullcontext()
     try:
-        return run_worker(
-            source,
-            offline=offline,
-            offline_origin=args.offline_origin,offline_origin_kind=args.offline_origin_kind,
-            offline_realtime=args.realtime,
-            weights=args.weights,
-            session_id=args.session_id,
-            max_fps=args.max_fps,
-            max_frames=args.max_frames,
-            cpu_threads=args.cpu_threads,
-            device=args.device,
-            allow_cpu_fallback=args.allow_cpu_fallback,
-            engine=args.engine,
-            opencv_threads=args.opencv_threads,
-            pipelined_output=args.pipelined_output,
-            tracker_type=args.tracker,
-            tracker_profile=args.tracker_profile,
-            recording_model_sha256=args.recording_model_sha256,
-            detection_profile=args.detection_profile,
-            input_size=args.input_size,
-            cpu_core_type=args.cpu_core_type,
-            inference_requests=args.inference_requests,
-            study_enabled=args.study_classification,study_bundle=args.study_bundle,
-            study_camera_id=args.study_camera_id,
-            study_allow_unapproved_shadow=args.study_unapproved_offline_shadow,
-            speed_calibration=args.speed_calibration,speed_camera_id=args.speed_camera_id,
-        )
+        with reserve:
+            return run_worker(
+                source,
+                offline=offline,
+                simulate_live=args.simulate_live is not None,
+                live_uvh_hz=args.live_uvh_hz, simulate_uvh_delay_ms=args.simulate_uvh_delay_ms,
+                live_continuity=args.live_continuity, live_divider=args.live_divider,
+                live_preview_hz=args.live_preview_hz,
+                stop_on_stdin=args.stop_on_stdin,
+                offline_origin=args.offline_origin,offline_origin_kind=args.offline_origin_kind,
+                offline_realtime=args.realtime,
+                weights=args.weights,
+                session_id=args.session_id,
+                max_fps=args.max_fps,
+                max_frames=args.max_frames,
+                cpu_threads=args.cpu_threads,
+                device=args.device,
+                allow_cpu_fallback=args.allow_cpu_fallback,
+                engine=args.engine,
+                opencv_threads=args.opencv_threads,
+                pipelined_output=args.pipelined_output,
+                tracker_type=args.tracker,
+                tracker_profile=args.tracker_profile,
+                recording_model_sha256=args.recording_model_sha256,
+                detection_profile=args.detection_profile,
+                input_size=args.input_size,
+                input_height=args.input_height,
+                cpu_core_type=args.cpu_core_type,
+                inference_requests=args.inference_requests,
+                study_enabled=args.study_classification,study_bundle=args.study_bundle,
+                study_camera_id=args.study_camera_id,
+                study_allow_unapproved_shadow=args.study_unapproved_offline_shadow,
+                speed_calibration=args.speed_calibration,speed_camera_id=args.speed_camera_id,
+            )
     except Exception as exc:
         print(f"worker error: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         return 1

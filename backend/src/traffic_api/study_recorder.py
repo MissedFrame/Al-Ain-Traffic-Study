@@ -12,6 +12,7 @@ import csv
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -134,8 +135,12 @@ def _inspect_copy_source(resolved, kind):
         'stream=codec_name,time_base,start_time:format=format_name','-of','json',resolved]
     try:
         result=subprocess.run(args,capture_output=True,text=True,timeout=15,check=True)
-        media=json.loads(result.stdout);stream=media['streams'][0]
-        formats=media.get('format',{}).get('format_name','').split(',')
+        media=json.loads(result.stdout)
+        stream = _first_video_stream(media)
+        container = media.get('format', {})
+        if not isinstance(container, dict) or not isinstance(container.get('format_name', ''), str):
+            raise ValueError('Invalid recorder container metadata')
+        formats=container.get('format_name','').split(',')
         if stream.get('codec_name') not in {'h264','av1'} or (
                 kind=='existing_local_file_test' and 'mp4' not in formats):
             raise ValueError('Recorder packet-copy requires H264 or AV1 in MP4, or a compatible explicit loopback RTSP stream; implicit transcoding is disabled')
@@ -328,12 +333,7 @@ def read_manifest_segments(project_root, manifest_ref):
         return state
 
 
-def record(project_root, source, started_at, run_dir, *, segment_seconds=300,
-           max_seconds=259200, min_free_bytes=0, realtime=False,
-           max_bytes=DEFAULT_MAX_BYTES,max_segment_bytes=DEFAULT_MAX_SEGMENT_BYTES):
-    root = _absolute_path_without_reparse(Path(project_root))
-    resolved, kind = validate_source(root,source)
-    origin = aware(started_at)
+def _limits(segment_seconds, max_seconds, min_free_bytes, max_bytes, max_segment_bytes):
     segment_seconds = finite(segment_seconds, strict_minimum=True)
     max_seconds = finite(max_seconds, strict_minimum=True)
     if not 1 <= segment_seconds <= 900 or max_seconds > 259200 or max_seconds/segment_seconds > MAX_SEGMENTS:
@@ -342,6 +342,78 @@ def record(project_root, source, started_at, run_dir, *, segment_seconds=300,
         raise ValueError('Operator minimum free bytes must be a nonnegative integer')
     if any(type(value) is not int or value<=0 for value in (max_bytes,max_segment_bytes)):
         raise ValueError('Recorder byte limits must be positive integers')
+    return segment_seconds, max_seconds
+
+
+def _first_video_stream(info):
+    streams = info.get('streams') if isinstance(info, dict) else None
+    if not isinstance(streams, list) or not streams or not isinstance(streams[0], dict):
+        raise ValueError('Cannot determine local video stream')
+    return streams[0]
+
+
+def preflight(project_root, *, min_free_bytes, bitrate_mbps=None, sample=None, margin_percent=20,
+              segment_seconds=300, max_seconds=259200, max_bytes=DEFAULT_MAX_BYTES,
+              max_segment_bytes=DEFAULT_MAX_SEGMENT_BYTES):
+    """Estimate local storage from a supplied bitrate or an existing clip. No capture or disk writes."""
+    root = _absolute_path_without_reparse(Path(project_root))
+    segment_seconds, max_seconds = _limits(segment_seconds, max_seconds, min_free_bytes,
+                                          max_bytes, max_segment_bytes)
+    if (sample is None) == (bitrate_mbps is None):
+        raise ValueError('Supply one local sample or one expected bitrate')
+    margin = finite(margin_percent)
+    basis = 'operator_mbps'
+    if sample is not None:
+        resolved, kind = validate_source(root, sample)
+        if kind != 'existing_local_file_test':
+            raise ValueError('Preflight accepts only a retained local video sample')
+        probe = shutil.which('ffprobe')
+        if not probe:
+            raise ValueError('ffprobe is required for a local sample')
+        try:
+            data = subprocess.run([probe, '-v', 'error', '-protocol_whitelist', 'file',
+                                   '-select_streams', 'v:0', '-show_entries', 'stream=duration:format=duration',
+                                   '-of', 'json', resolved], capture_output=True, text=True, timeout=15, check=True)
+            info = json.loads(data.stdout)
+            raw_duration = _first_video_stream(info).get('duration')
+            if raw_duration in (None, '', 'N/A'):
+                raw_duration = info['format']['duration']
+            if isinstance(raw_duration, bool):
+                raise ValueError('Invalid video duration')
+            duration = finite(float(raw_duration), strict_minimum=True)
+        except (subprocess.SubprocessError, OSError, IndexError, ValueError, KeyError, TypeError, OverflowError) as error:
+            raise ValueError('Cannot determine local video duration') from error
+        bitrate_mbps = Path(resolved).stat().st_size * 8 / duration / 1_000_000
+        basis = 'sample_file_bytes_including_container_and_other_streams'
+    rate = finite(bitrate_mbps, strict_minimum=True)
+    padded = finite(rate * 125_000 * (1 + margin / 100), strict_minimum=True)
+    estimate = math.ceil(finite(padded * max_seconds))
+    segment = math.ceil(padded * min(max_seconds, segment_seconds))
+    free = shutil.disk_usage(root).free
+    blockers = []
+    if estimate + min_free_bytes >= free:
+        blockers.append('insufficient_free_space_after_reserve')
+    if estimate >= max_bytes:
+        blockers.append('recorder_total_byte_limit')
+    if segment >= max_segment_bytes:
+        blockers.append('recorder_segment_byte_limit')
+    return dict(state='blocked' if blockers else 'estimated_fit', blockers=blockers,
+                capture_started=False, field_accepted=False, bitrate_mbps=rate, bitrate_basis=basis,
+                margin_percent=margin, max_seconds=max_seconds, segment_seconds=segment_seconds,
+                estimated_segments=math.ceil(max_seconds/segment_seconds), estimated_bytes=estimate,
+                estimated_segment_bytes=segment, max_bytes=max_bytes, max_segment_bytes=max_segment_bytes,
+                free_bytes=free, min_free_bytes=min_free_bytes, free_after_recording_bytes=free-estimate,
+                note='Planning estimate only. Variable rates, keyframe delays and other disk writes can exceed it.')
+
+
+def record(project_root, source, started_at, run_dir, *, segment_seconds=300,
+            max_seconds=259200, min_free_bytes=0, realtime=False,
+            max_bytes=DEFAULT_MAX_BYTES,max_segment_bytes=DEFAULT_MAX_SEGMENT_BYTES):
+    root = _absolute_path_without_reparse(Path(project_root))
+    resolved, kind = validate_source(root,source)
+    origin = aware(started_at)
+    segment_seconds, max_seconds = _limits(segment_seconds, max_seconds, min_free_bytes,
+                                          max_bytes, max_segment_bytes)
     if type(realtime) is not bool or realtime and kind != 'existing_local_file_test':
         raise ValueError('Realtime file pacing is available only for existing local files')
     ffmpeg = shutil.which('ffmpeg')
@@ -445,17 +517,30 @@ def main(argv=None):
     commands=parser.add_subparsers(dest='command',required=True)
     run=commands.add_parser('record');run.add_argument('--source',required=True)
     run.add_argument('--started-at',required=True);run.add_argument('--run-dir',required=True)
-    run.add_argument('--segment-seconds',type=float,default=300)
-    run.add_argument('--max-seconds',type=float,default=259200)
-    run.add_argument('--min-free-bytes',type=int,required=True)
-    run.add_argument('--max-bytes',type=int,default=DEFAULT_MAX_BYTES,
-        help='Technical media-byte stop guard; polled with bounded overshoot, not a storage acceptance budget')
-    run.add_argument('--max-segment-bytes',type=int,default=DEFAULT_MAX_SEGMENT_BYTES)
+    plan=commands.add_parser('preflight',help='Estimate storage without starting the recorder')
+    source=plan.add_mutually_exclusive_group(required=True)
+    source.add_argument('--bitrate-mbps', type=float, help='Decimal megabits per second')
+    source.add_argument('--sample', help='Existing local video relative to the project root')
+    plan.add_argument('--margin-percent', type=float, default=20, help='Planning headroom, default 20 percent')
+    for command in (run, plan):
+        command.add_argument('--segment-seconds',type=float,default=300)
+        command.add_argument('--max-seconds',type=float,default=259200)
+        command.add_argument('--min-free-bytes',type=int,required=True)
+        command.add_argument('--max-bytes',type=int,default=DEFAULT_MAX_BYTES,
+            help='Technical media-byte stop guard, polled with bounded overshoot')
+        command.add_argument('--max-segment-bytes',type=int,default=DEFAULT_MAX_SEGMENT_BYTES)
     run.add_argument('--realtime',action='store_true',help='Pace an existing file only; never loop it')
     for name in ('stop','recover'):
         commands.add_parser(name).add_argument('--run-dir',required=True)
     args=parser.parse_args(argv)
     try:
+        if args.command=='preflight':
+            result=preflight(args.project_root, bitrate_mbps=args.bitrate_mbps, sample=args.sample,
+                             margin_percent=args.margin_percent, segment_seconds=args.segment_seconds,
+                             max_seconds=args.max_seconds, min_free_bytes=args.min_free_bytes,
+                             max_bytes=args.max_bytes, max_segment_bytes=args.max_segment_bytes)
+            print(json.dumps(result,sort_keys=True))
+            return 2 if result['blockers'] else 0
         if args.command=='record':
             result=record(args.project_root,args.source,args.started_at,args.run_dir,
                 segment_seconds=args.segment_seconds,max_seconds=args.max_seconds,

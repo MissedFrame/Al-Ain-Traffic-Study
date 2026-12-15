@@ -22,6 +22,33 @@ _INVALID_COST = 1e6
 _RECOVERY_IOU = .55
 _CLASS_CONTINUITY_IOU = .65
 _FOUR_WHEEL_FLICKER_LABELS = frozenset({'car', 'truck'})
+_HEAVY_LABELS = frozenset({'bus', 'truck'})
+_ROAD_LABELS = _HEAVY_LABELS | {'car'}
+_VAN_IOU = .70
+_VAN_MIN_HITS = 6
+_MOTOR_LABELS = frozenset({'car', 'motorcycle', 'bus', 'truck'})
+_RESUME_IOU = .80
+_RESUME_MIN_HITS = 2
+_RESUME_MARGIN = .10
+_HEAVY_IOU = .65
+_HEAVY_AMBIGUITY_IOU = .45
+_HEAVY_STREAK = 3
+_HEAVY_SUSTAINED_GAP = .20
+_DIVIDER_MARGIN = .01
+_DIVIDER_EPSILON = 1e-12
+
+
+def validated_divider(points):
+    """Normalized endpoints define a straight road median, not a count line."""
+    if points is None:
+        return None
+    if (not isinstance(points, (tuple, list)) or len(points) != 4 or
+            not all(type(v) in (float, int) and 0 <= v <= 1 for v in points)):
+        raise ValueError('Live divider requires four normalized coordinates')
+    x1, y1, x2, y2 = points
+    if math.hypot(x2 - x1, y2 - y1) < .01:
+        raise ValueError('Live divider endpoints must be distinct and at least 0.01 apart')
+    return tuple(map(float, points))
 
 
 @dataclass
@@ -40,6 +67,8 @@ class _Track:
     last_primary_seen_time: datetime
     state_time: datetime
     confirmed: bool
+    divider_side: int = 0
+    alternate_hits: int = 0
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -101,7 +130,8 @@ class MotionTracker:
 
     def __init__(self, max_lost_seconds: float = 1.5, min_hits: int = 3,
                  min_confidence: float = 0.27, *, recovery_min_confidence: float | None = None,
-                 confirmed_relative_center_limit: float | None = None, car_truck_continuity: bool = False):
+                 confirmed_relative_center_limit: float | None = None, car_truck_continuity: bool = False,
+                 live_continuity: bool = False, live_divider=None):
         if not math.isfinite(max_lost_seconds) or max_lost_seconds <= 0:
             raise ValueError("max_lost_seconds must be finite and positive")
         if min_hits < 1:
@@ -138,6 +168,31 @@ class MotionTracker:
         self._last_timestamp: datetime | None = None
         self._last_frame_id: int | None = None
         self._last_allocated_id = 0
+        self.configure_live(live_continuity, live_divider)
+
+    def configure_live(self, continuity, divider):
+        if self._last_frame_id is not None:
+            raise ValueError('Cannot change geometry or association policy during tracking')
+        if type(continuity) is not bool or (continuity and self.car_truck_continuity):
+            raise ValueError('Expected a boolean and a single cross-label policy')
+        self.live_divider = validated_divider(divider)
+        self.live_continuity = continuity
+
+    def _side(self, box):
+        if not self.live_divider:
+            return 0
+        x1, y1, x2, y2 = self.live_divider
+        dx, dy = x2 - x1, y2 - y1
+        distance = (dx * (box[3] - y1) - dy * ((box[0] + box[2]) / 2 - x1)) / math.hypot(dx, dy)
+        # A decimal boundary such as .51 - .50 is slightly larger than .01.
+        if abs(distance) <= _DIVIDER_MARGIN + _DIVIDER_EPSILON:
+            return 0
+        return 1 if distance > 0 else -1
+
+    def _same_side(self, tracks, indices, parsed):
+        anchors = np.asarray([t.divider_side for t in tracks])
+        sides = np.asarray([self._side(parsed[i][2]) for i in indices])
+        return anchors[:, None] * sides[None, :] >= 0
 
     @property
     def config(self) -> dict[str, Any]:
@@ -170,6 +225,23 @@ class MotionTracker:
         if self.car_truck_continuity:
             configuration['car_truck_continuity'] = {'min_predicted_iou': _CLASS_CONTINUITY_IOU,
                 'max_gap_seconds': self.recent_overlap_seconds, 'requires_unique_cross_label_pair': True}
+        if self.live_continuity:
+            configuration['vehicle_label_continuity'] = dict(policy_id='unique_car_heavy_v1',
+                min_predicted_iou=_VAN_IOU, min_hits=_VAN_MIN_HITS,
+                max_gap_seconds=self.recent_overlap_seconds, ambiguity_iou=_HEAVY_AMBIGUITY_IOU)
+            configuration['duplicate_birth_policy'] = 'exact_same_class_or_coincident_motor_box_v1'
+            configuration['interruption_recovery'] = dict(policy_id='unique_heavy_restart_v1',
+                min_hits=_RESUME_MIN_HITS, min_predicted_iou=_RESUME_IOU,
+                min_advantage=_RESUME_MARGIN, requires_stale_match=True,
+                max_gap_seconds=self.recent_overlap_seconds, stale_after_seconds=self.stale_track_gate_after_seconds)
+            configuration['bus_truck_continuity'] = dict(min_predicted_iou=_HEAVY_IOU,
+                max_gap_seconds=self.recent_overlap_seconds, ambiguity_iou=_HEAVY_AMBIGUITY_IOU,
+                confirmed_only=True, requires_unique_cross_label_pair=True,
+                policy_id='bus_truck_v2', sustained_hits=_HEAVY_STREAK,
+                sustained_gap_seconds=_HEAVY_SUSTAINED_GAP)
+        if self.live_divider:
+            configuration['divider'] = dict(points=list(self.live_divider), anchor='bottom_center',
+                                             margin=_DIVIDER_MARGIN, boundary_epsilon=_DIVIDER_EPSILON)
         return configuration
 
     def reset(self) -> None:
@@ -233,19 +305,36 @@ class MotionTracker:
                 track.last_primary_seen_time = now
             track.confidence = confidence
             track.box = box
+            if self.live_continuity and track.label in _HEAVY_LABELS:
+                track.alternate_hits = (min(_HEAVY_STREAK, track.alternate_hits + 1)
+                                        if detection['label'] != track.label else 0)
+            if self.live_divider:
+                track.divider_side = self._side(box) or track.divider_side
             track.hits += 1
             track.confirmed = track.hits >= self.min_hits
             observed[track.track_id] = (detection, box, confidence, track.hits)
 
-        # Confirmed tracks get first claim on detections. Tentative tracks may
-        # not steal a detection from a temporarily occluded confirmed identity.
+        # A stale pre-interruption ID must not reclaim a vehicle that already
+        # restarted under the alternate heavy label. Never use a predicted
+        # box as an observation, even when both trajectories line up.
+        if self.live_continuity:
+            for track, index in self._resume_heavy(unmatched, parsed, now):
+                observe(track, index)
+                unmatched.remove(index)
+
+        # Remaining confirmed tracks get first claim on detections.
         for confirmed_phase in (True, False):
-            tracks = [track for track in self._tracks.values() if track.confirmed is confirmed_phase]
+            tracks = [track for track in self._tracks.values()
+                      if track.confirmed is confirmed_phase and track.track_id not in observed]
             detection_indices = sorted(unmatched)
             matches = self._assign(tracks, detection_indices, parsed, now)
             for track, detection_index in matches:
                 observe(track, detection_index)
                 unmatched.remove(detection_index)
+            if confirmed_phase and self.live_continuity and unmatched:
+                for track, detection_index in self._continue_heavy(unmatched, parsed, observed, now):
+                    observe(track, detection_index)
+                    unmatched.remove(detection_index)
             if confirmed_phase and self.car_truck_continuity:
                 recently_unmatched = [track for track in tracks if track.track_id not in observed
                     and track.label in _FOUR_WHEEL_FLICKER_LABELS
@@ -262,17 +351,25 @@ class MotionTracker:
             for track, detection_index in self._recover(recently_unmatched, low_confidence, parsed, observed, now):
                 observe(track, detection_index)
 
+        if self.live_continuity:
+            for track in self._tracks.values():
+                if track.track_id not in observed:
+                    track.alternate_hits = 0
+
         # Unmatched valid detections start tentative tracks. At capacity, evict
         # the stalest tentative/lost track first; if all slots are live confirmed
         # tracks, leave the new detection untracked rather than corrupt identity.
-        occupied_boxes = {(item[0]["label"], *item[1]) for item in observed.values()}
+        def birth_key(label, box):
+            # Apply deduplication only to new IDs, never to two established
+            # road users. A rider and a motorcycle can share a box.
+            if self.live_continuity and label in _MOTOR_LABELS:
+                return ('motor', *box)
+            return (label, *box)
+
+        occupied_boxes = {birth_key(item[0]["label"], item[1]) for item in observed.values()}
         for detection_index in sorted(unmatched, key=lambda index: (-parsed[index][4], index)):
             detection, measurement, box, label, confidence = parsed[detection_index]
-            # Only reject an otherwise unassigned, identical same-class
-            # birth. Existing identities have already been assigned, including
-            # two known people/vehicles whose boxes overlap during a crossing.
-            # This never merges established IDs or invents observations.
-            box_key = (label, *box)
+            box_key = birth_key(label, box)
             if box_key in occupied_boxes:
                 continue
             if len(self._tracks) >= self.max_tracks:
@@ -302,6 +399,7 @@ class MotionTracker:
                 last_primary_seen_time=now,
                 state_time=now,
                 confirmed=self.min_hits <= 1,
+                divider_side=self._side(box),
             )
             self._tracks[track_id] = track
             observed[track_id] = (detection, box, confidence, 1)
@@ -321,7 +419,7 @@ class MotionTracker:
                 "first_frame_id": track.first_frame_id,
                 "first_seen_at": track.first_seen_at,
             })
-            if self.car_truck_continuity:
+            if self.car_truck_continuity or self.live_continuity:
                 objects[-1]['detector_label'] = detection['label']
         return {
             "objects": objects,
@@ -408,7 +506,96 @@ class MotionTracker:
         detected_labels = np.asarray([parsed[index][3] for index in detection_indices])
         eligible = (_pairwise_iou(predicted[:, None, :], measured[None, :, :]) >= _CLASS_CONTINUITY_IOU)
         eligible &= track_labels[:, None] != detected_labels[None, :]
+        if self.live_divider:
+            eligible &= self._same_side(tracks, detection_indices, parsed)
         return self._unique_pairs(eligible, tracks, detection_indices)
+
+    def _resume_heavy(self, unmatched, parsed, now):
+        """Prefer a unique post-gap trajectory over a stale same-label match.
+
+        Never join the two histories. The current detector box can only extend
+        a recently observed ID born after the old ID disappeared. Tracks that
+        coexisted, a single new hit, or competing nearby boxes veto recovery.
+        """
+        indices = [i for i in sorted(unmatched) if parsed[i][3] in _HEAVY_LABELS]
+        if not indices:
+            return []
+        heavy = [t for t in self._tracks.values() if t.label in _HEAVY_LABELS]
+        stale = [t for t in heavy if t.confirmed and
+                 (now - t.last_seen_time).total_seconds() > self.stale_track_gate_after_seconds]
+        if not stale:
+            return []
+        recent = [t for t in heavy if (now - t.last_seen_time).total_seconds() <= self.stale_track_gate_after_seconds]
+        if not recent:
+            return []
+        measured = np.asarray([parsed[i][1] for i in indices])
+        predicted = np.asarray([t.state[:4] for t in recent + stale])
+        overlap = _pairwise_iou(predicted[:, None, :], measured[None, :, :])
+        if self.live_divider:
+            overlap *= self._same_side(recent + stale, indices, parsed)
+        fresh = overlap[:len(recent)] >= _HEAVY_AMBIGUITY_IOU
+        # Any positive predicted overlap can satisfy the ordinary stale
+        # geometry gate. Check the actual assignment cost before intervening.
+        previous = overlap[len(recent):] > 0
+        unique = ((fresh.sum(axis=0) == 1) & (previous.sum(axis=0) == 1))[None, :] & (
+            fresh.sum(axis=1)[:, None] == 1)
+        pairs = []
+        for row, col in np.argwhere(unique & (overlap[:len(recent)] >= _RESUME_IOU)):
+            track, index = recent[row], indices[col]
+            prior = previous[:, col].argmax()
+            old = stale[prior]
+            if (track.label != parsed[index][3] == old.label
+                    and previous[prior].sum() == 1
+                    and overlap[row, col] - overlap[len(recent)+prior, col] >= _RESUME_MARGIN
+                    and (track.first_seen_time - old.last_seen_time).total_seconds() > self.stale_track_gate_after_seconds
+                    and track.hits >= _RESUME_MIN_HITS
+                    and (now - track.last_seen_time).total_seconds() <= self.recent_overlap_seconds
+                    and self._pairwise_cost_matrix([old], [index], parsed, now)[0, 0] < .9):
+                pairs.append((track, index))
+        return pairs
+
+    def _continue_heavy(self, unmatched, parsed, observed, now):
+        """Bridge bus/truck and high-overlap car/heavy flicker after ordinary assignment.
+
+        Even tentative or already matched neighbours veto an ambiguous bridge.
+        Keep the original track label and report the raw detector label separately.
+        """
+        candidates = {parsed[i][3] for i in unmatched} & _ROAD_LABELS
+        if not candidates or (candidates == {'car'} and not any(
+                t.label in _HEAVY_LABELS and t.track_id not in observed for t in self._tracks.values())):
+            return []
+        tracks = [t for t in self._tracks.values() if t.label in _ROAD_LABELS and
+                  (now - t.last_seen_time).total_seconds() <= _HEAVY_SUSTAINED_GAP]
+        if not any(t.confirmed and t.track_id not in observed for t in tracks):
+            return []
+        indices = [i for i, item in enumerate(parsed) if item[3] in _ROAD_LABELS]
+        predicted = np.asarray([t.state[:4] for t in tracks])
+        measured = np.asarray([parsed[i][1] for i in indices])
+        overlap = _pairwise_iou(predicted[:, None, :], measured[None, :, :])
+        near = overlap >= _HEAVY_AMBIGUITY_IOU
+        if self.live_divider:
+            near &= self._same_side(tracks, indices, parsed)
+        unique = (near.sum(axis=0)[None, :] == 1) & (near.sum(axis=1)[:, None] == 1)
+        pairs = []
+        for row, col in np.argwhere((overlap >= _HEAVY_IOU) & near & unique):
+            track, index = tracks[row], indices[col]
+            if (not track.confirmed or track.track_id in observed or index not in unmatched
+                    or track.label == parsed[index][3]):
+                continue
+            # Only a sustained run of the same alternate detector label may
+            # span a slightly larger decode gap. Never relax geometric gates.
+            gap = (now - track.last_seen_time).total_seconds()
+            labels = {track.label, parsed[index][3]}
+            if 'car' in labels:
+                # Vans can alternate between these detector labels right at
+                # the line. Never extend this bridge across a missing interval.
+                if (track.hits >= _VAN_MIN_HITS and gap <= self.recent_overlap_seconds
+                        and overlap[row, col] >= _VAN_IOU):
+                    pairs.append((track, index))
+            elif labels == _HEAVY_LABELS and (
+                    gap <= self.recent_overlap_seconds or track.alternate_hits >= _HEAVY_STREAK):
+                pairs.append((track, index))
+        return pairs
 
     def _recover(self, tracks, detection_indices, parsed, observed, now):
         """Admit only a unique strong low-score observation for a confirmed track."""
@@ -478,6 +665,8 @@ class MotionTracker:
         )
         motion_gate = (mahalanobis <= 16.0) | recent_overlap
         eligible = same_class & motion_gate & (size_ratio <= 9.0)
+        if self.live_divider:
+            eligible &= self._same_side(tracks, detection_indices, parsed)
 
         confirmed = np.asarray([
             track.confirmed for track in tracks

@@ -123,6 +123,17 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
   const [cameraPreviewOpen,setCameraPreviewOpen] = useState(false)
   const [catalog,setCatalog] = useState<Catalog|null>(null), [runs,setRuns] = useState<FileRun[]>([]), [inputId,setInputId] = useState('')
   const latestRuns=useRef(runs)
+  const [runsCursor,setRunsCursor]=useState<string|null>(null)
+  const [catalogFailures,setCatalogFailures]=useState<string[]>([])
+  const [studiesLoading,setStudiesLoading]=useState(true)
+  const [pageVisible,setPageVisible]=useState(true)
+  useEffect(()=>{
+    if(typeof document==='undefined'||!document.addEventListener)return
+    const update=()=>setPageVisible(!document.hidden)
+    update()
+    document.addEventListener('visibilitychange',update)
+    return ()=>document.removeEventListener('visibilitychange',update)
+  },[])
   latestRuns.current=runs
   const [recordingFile,setRecordingFile] = useState<File|null>(null)
   const [importNeedsRefresh,setImportNeedsRefresh] = useState(false)
@@ -149,6 +160,7 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
   const geometryIntent=useRef<GeometryRequest|null>(null),geometryBaseline=useRef<GeometryDraft|null>(null),geometryEpoch=useRef<string|null>(null)
   const geometryPrevious=useRef<{owner:string;segment:string;session:string;camera:string}|null>(null)
   const [reviewDraft,setReviewDraft]=useState<ReviewDraft>(initialReviewDraft)
+  const [reuseReviewer,setReuseReviewer]=useState(false)
   const [reviewBaseline,setReviewBaseline]=useState<ReviewDraft|null>(null),[reviewMessage,setReviewMessage]=useState<string|null>(null)
   const [supersededHead,setSupersededHead]=useState<ReviewHistory|null>(null),[summary,setSummary]=useState<ReviewSummary|null>(null)
   const [summaryError,setSummaryError]=useState<string|null>(null),[summaryLoading,setSummaryLoading]=useState(false)
@@ -174,7 +186,7 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
   const [reviewCatalogStatus,setReviewCatalogStatus]=useState<'loading'|'failed'|null>(null)
   const [recordingExportPin, setRecordingExportPin] = useState<RecordingExportPin | null>(null)
   const [operationsActive,setOperationsActive]=useState(false)
-  const evidenceViewVisible=activeView==='review'&&!operationsActive
+  const evidenceViewVisible=activeView==='review'&&!operationsActive&&pageVisible
   const currentEvidenceViewVisible=useRef(evidenceViewVisible)
   currentEvidenceViewVisible.current=evidenceViewVisible
   const [operationsSection,setOperationsSection]=useState<OperationsSection|null>(null)
@@ -225,14 +237,28 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
   },[])
   useEffect(()=>{
     let disposed=false;const controller=new AbortController();setLoading(true)
-    void Promise.allSettled([api.catalog(controller.signal),api.runs(controller.signal),api.studies(controller.signal)]).then(([c,r,s])=>{
+    const studiesRequest=Promise.allSettled([api.studies(controller.signal)])
+    void Promise.allSettled([api.catalog(controller.signal),api.runs(controller.signal)]).then(async ([c,r])=>{
       if(disposed)return
       if(c.status==='fulfilled'){setCatalog(c.value);setInputId(c.value.inputs[0]?.input_id??'');setTimezone(c.value.timezone)}
-      if(r.status==='fulfilled')setRuns(r.value)
-      if(s.status==='fulfilled')setStudies(s.value)
+      if(r.status==='fulfilled'){setRuns(r.value.items);setRunsCursor(r.value.next_cursor)}
+      const failures=[...(c.status==='rejected'?['recording files']:[]),...(r.status==='rejected'?['saved runs']:[])]
+      setCatalogFailures(failures)
       const emptyRecordingCatalog=c.status==='fulfilled'&&c.value.can_import===true
         &&c.value.inputs.length===0&&readStored('sourceKind')!=='live_segment'
-      if(c.status==='fulfilled'&&(c.value.only_recording||emptyRecordingCatalog)&&r.status==='fulfilled'&&r.value.length===0&&s.status==='fulfilled'&&s.value.length===0){
+      const checkEmpty=c.status==='fulfilled'&&(c.value.only_recording||emptyRecordingCatalog)&&r.status==='fulfilled'&&r.value.items.length===0
+      // Only a confirmed empty profile can invalidate a restored browser intent.
+      if(!checkEmpty)setLoading(false)
+      const [s]=await studiesRequest
+      if(disposed)return
+      setStudiesLoading(false)
+      if(s.status==='fulfilled')setStudies(current=>{
+        const latest=new Map(s.value.map(item=>[item.study_id,item]))
+        for(const item of current)if((latest.get(item.study_id)?.revision??-1)<item.revision)latest.set(item.study_id,item)
+        return [...latest.values()]
+      })
+      else setCatalogFailures(current=>[...current,'studies'])
+      if(checkEmpty&&s.status==='fulfilled'&&s.value.length===0){
         generation.current++;reviewGeneration.current++;reviewIntent.current=null
         setRunId('');setSelectedKind('recorded');setRun(null);setClosedLive(null);setRunError(null);setRunStatusRetrying(false)
         setCohort(null);setReview(null);setEvidenceTarget(null);setReviewBaseline(null);setSupersededHead(null);setReviewMessage(null)
@@ -241,7 +267,6 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
         try{for(const key of ['run','sourceKind','pending','jobs'])localStorage.removeItem('prototype.'+key)}
         catch{/* Browser storage can be blocked; the current dashboard still clears the restored selection. */}
       }
-      if([c,r,s].some((x)=>x.status==='rejected'))setError('Some saved data could not be loaded. Refresh available files and saved runs to retry.')
       setLoading(false)
     });return()=>{disposed=true;controller.abort()}
   },[])
@@ -254,8 +279,10 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
     void Promise.allSettled([api.catalog(controller.signal),api.runs(controller.signal)]).then(([inputs,savedRuns])=>{
       if(controller.signal.aborted)return
       if(inputs.status==='fulfilled')setCatalog(inputs.value)
+      setCatalogFailures(current=>current.filter(item=>!(item==='recording files'&&inputs.status==='fulfilled'||item==='saved runs'&&savedRuns.status==='fulfilled')))
+      if(savedRuns.status==='fulfilled')setRunsCursor(savedRuns.value.next_cursor)
       if(savedRuns.status==='fulfilled')setRuns((current)=>{
-        const refreshed=new Map(savedRuns.value.map((item)=>[item.run_id,item]))
+        const refreshed=new Map(savedRuns.value.items.map((item)=>[item.run_id,item]))
         // A status poll or file action can finish while the list request is in flight.
         for(const item of current){
           if(previousRuns.get(item.run_id)!==item||(item.run_id===selectedRecordingId.current&&!refreshed.has(item.run_id))){
@@ -269,11 +296,21 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
     return()=>controller.abort()
   },[evidenceViewVisible,loading,reviewCatalogRefresh])
 
+  function loadOlderRuns(){
+    if(!runsCursor||reviewCatalogStatus==='loading'||!allowUserTransition())return
+    void action('Loading older recordings',signal=>api.runs(signal,runsCursor),page=>{
+      setRuns(current=>{
+        const ids=new Set(current.map(item=>item.run_id))
+        return [...current,...page.items.filter(item=>!ids.has(item.run_id))]
+      })
+      setRunsCursor(page.next_cursor)
+    })
+  }
   function acceptRun(r:FileRun){setRun(r);setRuns((old)=>[r,...old.filter((x)=>x.run_id!==r.run_id)]);setRunError(null)}
   function adoptRun(r:FileRun){studyEdited.current=false;newStudyBaseline.current=null;setStudyTouched(false);generation.current++;setSelectedKind('recorded');setClosedLive(null);setRunId(r.run_id);setCohort(null);setReview(null);setEvidenceTarget(null);setSaved(null);setEvaluation(null);setJob(null);setStart('');setEnd('');acceptRun(r);try{store('run',r.run_id);store('sourceKind','recorded')}catch{/* Visible ID remains available. */}}
-  function selectRun(id:string,kind:'recorded'|'live_segment'='recorded'){if(!allowUserTransition())return;studyEdited.current=false;newStudyBaseline.current=null;setStudyTouched(false);generation.current++;reviewGeneration.current++;setSelectedKind(kind);setClosedLive(null);setRunId(id);setRun(null);setRunError(null);setCohort(null);setReview(null);setEvidenceTarget(null);setReviewBaseline(null);setSummary(null);setSummaryError(null);setQueueError(null);setQueueComplete(false);setSaved(null);setEvaluation(null);setJob(null);setStart('');setEnd('');try{store('run',id);store('sourceKind',kind)}catch{setNotice('Run selection could not be retained locally; server data is unchanged.')}}
+  function selectRun(id:string,kind:'recorded'|'live_segment'='recorded'){if(!allowUserTransition(false,!id&&!run&&!closedLive))return;studyEdited.current=false;newStudyBaseline.current=null;setStudyTouched(false);generation.current++;reviewGeneration.current++;setSelectedKind(kind);setClosedLive(null);setRunId(id);setRun(null);setRunError(null);setCohort(null);setReview(null);setEvidenceTarget(null);setReviewBaseline(null);setSummary(null);setSummaryError(null);setQueueError(null);setQueueComplete(false);setSaved(null);setEvaluation(null);setJob(null);setStart('');setEnd('');try{store('run',id);store('sourceKind',kind)}catch{setNotice('Run selection could not be retained locally; server data is unchanged.')}}
   useEffect(()=>{
-    if(loading||!runId||busy||selectedKind!=='recorded')return
+    if(loading||!runId||busy||selectedKind!=='recorded'||!pageVisible||operationsActive)return
     let disposed=false,timer=0;const controller=new AbortController(),epoch=generation.current
     const current=()=>!disposed&&!controller.signal.aborted&&epoch===generation.current
     const poll=async()=>{
@@ -287,13 +324,13 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
       finally{if(current())setRunStatusRetrying(false)}
     };void poll()
     return()=>{disposed=true;controller.abort();window.clearTimeout(timer)}
-  },[loading,runId,busy,selectedKind,runRetry])
+  },[loading,runId,busy,selectedKind,runRetry,pageVisible,operationsActive])
   useEffect(()=>{
-    if(!activeFileOwner||selectedKind==='recorded'&&activeFileOwner.run_id===runId)return
+    if(!pageVisible||operationsActive||!activeFileOwner||selectedKind==='recorded'&&activeFileOwner.run_id===runId)return
     let disposed=false,timer=0;const controller=new AbortController(),id=activeFileOwner.run_id
     const poll=async()=>{try{const value=await api.run(id,controller.signal);if(disposed)return;setRuns((old)=>[value,...old.filter((item)=>item.run_id!==id)]);if(activeStates.has(value.state))timer=window.setTimeout(()=>void poll(),1500)}catch(e){if(!disposed&&!controller.signal.aborted)setNotice('Active file owner status unavailable: '+message(e))}}
     void poll();return()=>{disposed=true;controller.abort();window.clearTimeout(timer)}
-  },[activeFileOwner?.run_id,runId,selectedKind])
+  },[activeFileOwner?.run_id,runId,selectedKind,pageVisible,operationsActive])
   useEffect(()=>{
     if(loading||!runId||busy||selectedKind!=='live_segment')return
     const controller=new AbortController(),epoch=generation.current;let disposed=false
@@ -320,20 +357,25 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
     }catch(e){if(mounted.current&&epoch===generation.current){setError(message(e));if(write&&e instanceof PrototypeApiError&&e.writeOutcome==='rejected'){localStorage.removeItem('prototype.pending');setPending(null)}else if(write&&dispatched)setNotice('This write may have completed. Further writes are locked; reconcile the exact request below. Draft input is retained.')}}
     finally{acting.current=false;if(mounted.current)setBusy(null);if(actionController.current===controller)actionController.current=null}
   }
-  function applyReview(h:ReviewHistory,target?:EvidenceTarget,{showEvidence=true}={}){
+  function applyReview(h:ReviewHistory,target?:EvidenceTarget,{showEvidence=true,reviewer=''}={}){
     const run=selectedRun
     if(!run||h.target.camera_id!==run.camera_id||h.target.session_id!==run.session_id)throw new Error('Review target does not match the selected run.')
     if(target&&!sameReviewTarget(target,h.target))throw new Error('Queue target and review identity differ.')
     const candidate=target??(cohort?.run_id===run.run_id?cohort.items.find((item)=>sameReviewTarget(item.target,h.target))?.target:null)
     setEvidenceTarget((previous)=>candidate??(previous&&sameReviewTarget(previous,h.target)&&(!previous.evidence||previous.evidence.run_id===run.run_id)?previous:null))
     if(review?.target.target_identity_sha256!==h.target.target_identity_sha256||review.head_revision!==h.head_revision)clearReviewEvidence()
-    setReview(h);setReviewDraft(blankReviewDraft)
-    setReviewBaseline(blankReviewDraft);setReviewMessage(null);setSupersededHead(null)
+    const nextDraft=reviewer&&!h.current_review?{...blankReviewDraft,actor:reviewer}:blankReviewDraft
+    setReview(h);setReviewDraft(nextDraft)
+    setReviewBaseline(nextDraft);setReviewMessage(null);setSupersededHead(null)
     if(showEvidence){
       preserveRecordingPosition()
       setTrackJump(null)
-      setMediaMode(!isLiveRun(run)&&isImportedRecording(run.input_id)&&!candidate?.evidence?'recording':'evidence')
-    }else if(allowInitialTrackJump.current&&h.target.source_track_id!==null){
+      const videoRequired=!isLiveRun(run)&&isImportedRecording(run.input_id)&&!candidate?.evidence
+      setMediaMode(videoRequired?'recording':'evidence')
+      allowInitialTrackJump.current=videoRequired&&run.recording_completion?.review==='ready'&&
+        h.target.track_id!==review?.target.track_id
+    }
+    if(allowInitialTrackJump.current&&h.target.source_track_id!==null){
       allowInitialTrackJump.current=false
       const controller=new AbortController()
       initialTrackJump.current=controller
@@ -494,6 +536,7 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
   useEffect(()=>{
     const selected=selectedRun
     reviewGeneration.current++
+    setReuseReviewer(false)
     clearReviewEvidence()
     preserveRecordingPosition()
     setTrackJump(null)
@@ -620,22 +663,24 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
       }
       applyReview(head)
       const {queue,failure}=await queueAfterSave(selected,controller.signal,head,intent.advance)
-      let freshSummary:ReviewSummary|null=null,summaryFailure:string|null=null
-      try{freshSummary=checkSummary(await readSummary(selected,controller.signal),selected)}
-      catch(error){summaryFailure=message(error)}
       const index=queue?.items.findIndex((item)=>item.target.track_id===intent.trackId)??-1
       const next=intent.advance&&index>=0?queue?.items[index+1]:undefined
-      let nextHead:ReviewHistory|null=null
-      if(next){
-        try{
-          const history=await api.review(selected.run_id,next.target.track_id,controller.signal)
-          if(!sameReviewTarget(next.target,history.target))throw new Error('Next review identity differs from its queue target.')
-          nextHead=history
-        }catch{/* Saved and read-back decision remains confirmed. The selected row can retry history. */}
-      }
+      // Both reads are independent once the exact committed head is verified.
+      const [summaryRead,nextRead]=await Promise.allSettled([
+        readSummary(selected,controller.signal).then(value=>checkSummary(value,selected)),
+        next?api.review(selected.run_id,next.target.track_id,controller.signal):null,
+      ])
+      const freshSummary=summaryRead.status==='fulfilled'?summaryRead.value:null
+      const summaryFailure=summaryRead.status==='rejected'?message(summaryRead.reason):null
+      const nextHead=next&&nextRead.status==='fulfilled'&&nextRead.value&&sameReviewTarget(next.target,nextRead.value.target)?nextRead.value:null
       if(!current())return
       localStorage.removeItem('prototype.pending');setPending(null);reviewIntent.current=null;setCohort(queue);setSummary(freshSummary);setSummaryError(summaryFailure);setQueueError(failure)
-      if(next&&nextHead){reviewGeneration.current++;applyReview(nextHead,next.target);setNotice('Intended review acknowledged and current head confirmed. Advanced to the next actual target.')}
+      if(next&&nextHead){
+        reviewGeneration.current++
+        const reviewer=reuseReviewer&&intent.request.entry_origin==='operator_entry'?intent.request.actor:''
+        applyReview(nextHead,next.target,{reviewer})
+        setNotice('Review saved and verified. Advanced to the next track.')
+      }
       else{
         const exhausted=intent.advance&&index>=0&&!next&&!queue?.next_cursor&&!failure
         setQueueComplete(exhausted)
@@ -673,16 +718,16 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
       setNotice('Newer saved head loaded after explicit draft discard.')
     }catch(e){setError(message(e))}
   }
-  function allowUserTransition(){
-    if(acting.current||loading||busy!==null||pending||capturePending){setNotice('Finish or reconcile the current operation before changing views or selections.');return false}
+  function allowUserTransition(viewOnly=false,clearFailedRun=false){
+    if(acting.current||(!viewOnly&&loading)||busy!==null||pending||capturePending){setNotice('Finish or reconcile the current operation before changing views or selections.');return false}
     if(reviewDirty||dirty){setNotice('Unsaved review or study draft: save it or use the explicit discard control before navigating.');return false}
     if(geometryDirty){setNotice('Unsaved geometry draft: save it or use the explicit discard control before navigating.');return false}
-    if(runError){setNotice('Reload the selected run before changing its context.');return false}
+    if(runError&&!clearFailedRun){setNotice('Reload the selected run before changing its context.');return false}
     return true
   }
   function navigate(view:StudioView, exportPin: RecordingExportPin | null = null){
     setOperationsActive(false)
-    if(view!==activeView&&!allowUserTransition())return
+    if(view!==activeView&&!allowUserTransition(true))return
     if(view==='review')setReviewCatalogRefresh((current)=>current+1)
     if(view===activeView)return
     setCameraPreviewOpen(false)
@@ -733,10 +778,16 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
     void action('Refreshing files and saved runs',(signal)=>Promise.allSettled([
       api.catalog(signal),api.runs(signal),api.studies(signal),
     ]),([recordings,fileRuns,studyList])=>{
-      if(fileRuns.status==='fulfilled')setRuns(fileRuns.value)
+      setCatalogFailures([...(recordings.status==='rejected'?['recording files']:[]),...(fileRuns.status==='rejected'?['saved runs']:[]),...(studyList.status==='rejected'?['studies']:[])])
+      if(fileRuns.status==='fulfilled'){
+        setRunsCursor(fileRuns.value.next_cursor)
+        setRuns(run&&!fileRuns.value.items.some(item=>item.run_id===run.run_id)?[...fileRuns.value.items,run]:fileRuns.value.items)
+      }
       if(studyList.status==='fulfilled')setStudies(studyList.value)
       if(recordings.status==='rejected')throw recordings.reason
       setCatalog(recordings.value);setImportNeedsRefresh(false)
+      setInputId(current=>recordings.value.inputs.some(item=>item.input_id===current)?current:recordings.value.inputs[0]?.input_id??'')
+      if(!studyEdited.current&&!saved)setTimezone(recordings.value.timezone)
       setNotice(fileRuns.status==='fulfilled'&&studyList.status==='fulfilled'
         ? 'Files and saved runs refreshed. No processing started.'
         : 'The recording list refreshed. Some saved runs or studies could not be loaded.')
@@ -849,7 +900,7 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
       <div className="review-studio__actions"><button type="button" className="ns-btn--primary" disabled={navigationLocked||!selectedInput||activeFileOwner!==null||liveOwnsSlot||recordingFile!==null||importNeedsRefresh} onClick={startFileRun}><Icon name="play" size={16}/>{surveyOnly?'Process recording':'Start file analysis'}</button><button type="button" className="review-studio__secondary" disabled={disabled} onClick={refreshRecordings}><Icon name="refresh" size={16}/>{surveyOnly?'Refresh recordings':'Refresh available files and saved runs'}</button>{(!surveyOnly||runError)&&<button type="button" className="review-studio__secondary" disabled={disabled||!runId||selectedKind!=='recorded'} onClick={()=>void action('Reloading saved run',(s)=>api.run(runId,s),acceptRun)}>{surveyOnly?'Retry recording status':'Reload saved run'}</button>}</div>
       {runError&&<p className="review-studio__feedback review-studio__feedback--error" role="alert">Run status unavailable/stale: {runError}</p>}
       {run&&!surveyOnly&&<><p role="status">Run <strong>{run.state}</strong> · delivery {run.drain_state} · processed {run.processed_frames}, accepted {run.accepted_frames}, rejected {run.rejected_frames}, journal pending {run.journal_pending??'unknown'}.</p><p>Saved tracks {run.persisted_tracks} · {isImportedRecording(run.input_id)?'passage and turning counts unavailable':`passages ${run.persisted_passages} · turns ${run.persisted_turns} (separate populations)`}.</p><details><summary>Run and input identity</summary><p style={word}>Run {run.run_id}<br/>Camera {run.camera_id}<br/>Session {run.session_id}<br/>Input SHA256 {run.input_sha256}<br/>Model SHA256 {run.model_sha256}<br/>{isImportedRecording(run.input_id)?'Capture date unknown':`Declared origin ${run.origin} (${run.origin_kind})`}</p></details>{run.error_code&&<p role="alert" className="review-studio__feedback review-studio__feedback--error">Run failure: {run.error_code}. Retained accepted data is not erased.</p>}</>}
-      {run&&<ProcessingObserver run={run} paused={busy!==null} surveyOnly={surveyOnly}/>}
+      {run&&<ProcessingObserver run={run} paused={busy!==null||operationsActive||!pageVisible} surveyOnly={surveyOnly}/>}
     </StudioSection>
     <StudioSection id="studio-camera-preview" title={surveyOnly?'Live survey camera':'Optional browser-camera analysis'}><details onToggle={(event)=>setCameraPreviewOpen(event.currentTarget.open)}><summary>{surveyOnly?'Camera and counting setup':'Live analysis setup (closed by default)'}</summary>{cameraPreviewOpen&&<BrowserCameraPreview surveyOnly={surveyOnly} snapshot={capture} onStart={()=>void startLive()} onStop={()=>void stopLive()} rawPreview={<p className="review-studio__subtle"><a href="#live-capture-source">Persistent raw source preview</a>.</p>} processedFrame={<LiveProcessedFrame ack={capture.result} currentRun={capture.run} source={sourceSize}/>} geometry={capture.run&&sourceSize.width>0&&sourceSize.height>0?<LiveGeometryEditor source={{...sourceSize,source_epoch:capture.run.source_epoch}} value={geometryDraft} locked={locked||capture.phase!=='running'||!displayedLiveGeometry(geometryFront,capture.result,capture.run,sourceSize)} message={geometryMessage} media={<LiveProcessedFrame planeOnly ack={capture.result} currentRun={capture.run} source={sourceSize} onDecoded={setGeometryFront}/>} onChange={changeGeometry} onSave={()=>void saveLiveGeometry()} onCancel={cancelGeometry}/>:<p>Start the camera, then draw and save the counting line and turning gates.</p>}/>}</details></StudioSection>
     {!surveyOnly&&<StudioSection id="studio-closed-live" title="Closed live segments">
@@ -950,14 +1001,20 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
     {activeFileOwner&&<div className="review-studio__actions"><span role="status">{activeFileOwner.recording_completion
       ? activeFileOwner.recording_completion.review==='preparing' ? 'Preparing track overlays…' : 'Running exploratory vehicle classification…'
       : <>File analysis {activeFileOwner.run_id.slice(0,8)} · {activeFileOwner.state} · {activeFileOwner.drain_state}. Capture ownership is independent of the saved review selection.</>}</span><button type="button" onClick={()=>void stopFileOwner()}>Stop active file analysis</button></div>}
-    {loading&&<p role="status">Loading declared inputs and saved data…</p>}{busy&&<p role="status">{busy}…</p>}
+    {loading?<p role="status">Loading recording files and saved runs…</p>:studiesLoading&&<p role="status">Loading saved studies…</p>}{busy&&<p role="status">{busy}…</p>}
+    {catalogFailures.length>0&&<div className="review-studio__feedback review-studio__feedback--error">
+      <p role="alert">Could not load {catalogFailures.join(', ')}. Check that Review Studio is running.</p>
+      <button type="button" disabled={navigationLocked||studiesLoading} onClick={refreshRecordings}>Retry saved data</button>
+    </div>}
     {evidenceViewVisible&&reviewCatalogStatus==='loading'&&<p role="status">Refreshing saved recordings…</p>}
-    {evidenceViewVisible&&reviewCatalogStatus==='failed'&&<p role="status">Saved recordings could not be refreshed. Select Review to retry.</p>}
+    {evidenceViewVisible&&reviewCatalogStatus==='failed'&&<p role="status">Saved recordings could not be refreshed. <button type="button" onClick={()=>setReviewCatalogRefresh(value=>value+1)}>Retry recordings</button></p>}
     {error&&<p className="review-studio__feedback review-studio__feedback--error" role="alert">{error}</p>}{notice&&<p className="review-studio__feedback" role="status">{notice}</p>}
     {runError&&<div className="review-studio__feedback review-studio__feedback--error">
       <p role="alert">Run status unavailable: {runError}</p>
       <button type="button" className="review-studio__secondary" disabled={disabled||!runId||runStatusRetrying}
         onClick={()=>{setRunStatusRetrying(true);setRunRetry((retry)=>retry+1)}}>Retry selected run status</button>
+      {!pending&&!run&&!closedLive&&<button type="button" disabled={disabled||reviewDirty||dirty||geometryDirty||capturePending||runStatusRetrying}
+        onClick={()=>selectRun('')}>Clear unavailable selection</button>}
     </div>}
     {activeView==='review'&&summaryError&&<div className="review-studio__feedback review-studio__feedback--error">
       <p role="alert">Review summary unavailable: {summaryError}{summary?' The last verified totals are still shown.':''}</p>
@@ -1006,9 +1063,9 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
     </div>
     {importedReview&&showRecording?
       <div onPointerDownCapture={preserveRecordingPosition} onKeyDownCapture={preserveRecordingPosition} onPlayCapture={preserveRecordingPosition}>
-      <RecordingTrajectoryPlayer key={sourceKey??importedReview.run_id} run={importedReview} jump={jump} focusedTrack={focusedTrack}
+      <RecordingTrajectoryPlayer visible={evidenceViewVisible} key={sourceKey??importedReview.run_id} run={importedReview} jump={jump} focusedTrack={focusedTrack}
         onTrackPresented={evidenceViewVisible?(presented)=>{if(presented===currentTrackJump.current)attestReviewEvidence(evidenceScope)}:undefined}/></div>:
-      selectedKind==='recorded'&&mediaMode==='recording'?<RecordingPlayer key={run?.run_id??'none'} run={run} surveyOnly={surveyOnly}/>:
+      selectedKind==='recorded'&&mediaMode==='recording'?<RecordingPlayer visible={evidenceViewVisible} key={run?.run_id??'none'} run={run} surveyOnly={surveyOnly}/>:
         <EvidenceViewer key={importedReview&&evidenceScope?evidenceScope:runId+'/'+(review?.target.track_id??'none')} runId={runId} target={selectedEvidence} liveBinding={closedLive} surveyOnly={surveyOnly}
           onEvidenceReady={importedReview&&evidenceViewVisible?()=>attestReviewEvidence(evidenceScope):undefined}/>}
     {importedReview&&review&&!selectedEvidence?.evidence&&<p className="review-studio__subtle">No still image was saved for this track. Use Show track in recording to review the video.</p>}
@@ -1024,7 +1081,8 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
     </>}
   </>
   const reviewDetails=<>
-    {loading&&<p role="status">Loading saved runs…</p>}{busy&&<p role="status">{busy}…</p>}{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+    {surveyOnly&&<label><input type="checkbox" checked={reuseReviewer} disabled={locked}
+      onChange={event=>setReuseReviewer(event.currentTarget.checked)}/>Keep my name for the next unreviewed track in this recording</label>}
     {!surveyOnly&&<p>Actor labels are declared, not authenticated human validation. Automated walkthrough entries must identify “Automated prototype walkthrough”. No classifier confidence is invented.</p>}
     {reviewDirty&&!pending&&<button type="button" disabled={disabled} onClick={discardReviewDraft}>Discard unsaved review draft</button>}
     {supersededHead&&<button type="button" disabled={disabled} onClick={acceptSupersedingHead}>Use newer saved head and discard retained draft</button>}
@@ -1038,11 +1096,13 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
   return <ReviewStudio
     meta={selectedKind==='recorded'&&run?{runId:run.run_id,durationSeconds:run.retention?.duration_seconds??null,acceptedFrames:run.accepted_frames}:undefined}
     modeLabel={selectedKind==='live_segment'?'Stopped live segment · server-observed time':undefined}
-    recording={{title:saved?.name??(selectedKind==='live_segment'?'Stopped live segment review':'Traffic recording review'),kindLabel:selectedKind==='live_segment'?'Live segment':undefined,sourceLabel:selectedKind==='live_segment'?(closedLive?`Closed browser segment · ${closedLive.capture_origin}`:'Select a closed live segment'):(catalog?.inputs.find((item)=>item.input_id===run?.input_id)?.label??(importedRecording?'Imported recording':run?.input_id)??'Select a saved recorded run'),dateLabel:selectedKind==='live_segment'?(closedLive?.observed_start?'Server-observed '+closedLive.observed_start.split('T')[0]:'Server-observed date unavailable'):(importedRecording?'Capture date unknown':run?'Declared '+run.origin.split('T')[0]:'Date unavailable'),durationLabel:selectedKind==='live_segment'?'Partial receive-clock evidence':run?.retention?.duration_seconds!=null?`${run.retention.duration_seconds.toFixed(1)}s ${run.retention.duration_basis==='measured_metadata'?'measured':run.retention.duration_basis==='declared'?'declared':'(basis unknown)'}`:'Duration unavailable',statusLabel:selectedRun?`${selectedRun.state} · partial TEST_ONLY`:'No saved source selected',selection:<div className="review-studio__actions review-studio__actions--fields"><label className="review-studio__run-select"><span>Saved recording</span><select aria-label="Review studio saved run" disabled={navigationLocked||dirty} value={selectedKind==='recorded'?runId:''} onChange={(event)=>selectRun(event.target.value)}><option value="">Select saved run</option>{runs.map((r)=><option key={r.run_id} value={r.run_id}>{isImportedRecording(r.input_id)?(catalog?.inputs.find((input)=>input.input_id===r.input_id)?.label??'Imported recording'):r.input_id} · {r.state} · {r.run_id.slice(0,8)}</option>)}</select></label><label className="review-studio__run-select"><span>Closed live segment</span><select aria-label="Review studio closed live segment" disabled={navigationLocked} value={selectedKind==='live_segment'?runId:''} onChange={(event)=>selectRun(event.target.value,'live_segment')}><option value="">Select closed segment</option>{closedLive&&!closedSegments.some((item)=>item.run_id===closedLive.run_id)&&<option value={closedLive.run_id}>{closedLive.run_id.slice(0,8)} · geometry {closedLive.geometry_revision}</option>}{closedSegments.map((item)=><option key={item.run_id} value={item.run_id}>{item.run_id.slice(0,8)} · geometry {item.geometry_revision} · {item.capture_origin}</option>)}</select></label><button type="button" className="review-studio__secondary ns-btn--icon" aria-label="Refresh closed segments" data-tip="Refresh closed segments" disabled={navigationLocked} onClick={()=>refreshClosedSegments()}><Icon name="refresh" size={16}/></button>{closedCursor&&<button type="button" className="review-studio__secondary" disabled={navigationLocked} onClick={()=>refreshClosedSegments(true)}>More closed segments</button>}</div>}}
+    recording={{title:saved?.name??(selectedKind==='live_segment'?'Stopped live segment review':'Traffic recording review'),kindLabel:selectedKind==='live_segment'?'Live segment':undefined,sourceLabel:selectedKind==='live_segment'?(closedLive?`Closed browser segment · ${closedLive.capture_origin}`:'Select a closed live segment'):(catalog?.inputs.find((item)=>item.input_id===run?.input_id)?.label??(importedRecording?'Imported recording':run?.input_id)??'Select a saved recorded run'),dateLabel:selectedKind==='live_segment'?(closedLive?.observed_start?'Server-observed '+closedLive.observed_start.split('T')[0]:'Server-observed date unavailable'):(importedRecording?'Capture date unknown':run?'Declared '+run.origin.split('T')[0]:'Date unavailable'),durationLabel:selectedKind==='live_segment'?'Partial receive-clock evidence':run?.retention?.duration_seconds!=null?`${run.retention.duration_seconds.toFixed(1)}s ${run.retention.duration_basis==='measured_metadata'?'measured':run.retention.duration_basis==='declared'?'declared':'(basis unknown)'}`:'Duration unavailable',statusLabel:selectedRun?`${selectedRun.state} · partial TEST_ONLY`:'No saved source selected',selection:<div className="review-studio__actions review-studio__actions--fields"><label className="review-studio__run-select"><span>Saved recording</span><select aria-label="Review studio saved run" disabled={navigationLocked||dirty} value={selectedKind==='recorded'?runId:''} onChange={(event)=>selectRun(event.target.value)}><option value="">Select saved run</option>{runs.map((r)=><option key={r.run_id} value={r.run_id}>{isImportedRecording(r.input_id)?(catalog?.inputs.find((input)=>input.input_id===r.input_id)?.label??'Imported recording'):r.input_id} · {r.state} · {r.run_id.slice(0,8)}</option>)}</select></label>
+      {runsCursor&&<button type="button" className="review-studio__secondary" disabled={navigationLocked||reviewCatalogStatus==='loading'} onClick={loadOlderRuns}>Load older recordings</button>}
+      <label className="review-studio__run-select"><span>Closed live segment</span><select aria-label="Review studio closed live segment" disabled={navigationLocked} value={selectedKind==='live_segment'?runId:''} onChange={(event)=>selectRun(event.target.value,'live_segment')}><option value="">Select closed segment</option>{closedLive&&!closedSegments.some((item)=>item.run_id===closedLive.run_id)&&<option value={closedLive.run_id}>{closedLive.run_id.slice(0,8)} · geometry {closedLive.geometry_revision}</option>}{closedSegments.map((item)=><option key={item.run_id} value={item.run_id}>{item.run_id.slice(0,8)} · geometry {item.geometry_revision} · {item.capture_origin}</option>)}</select></label><button type="button" className="review-studio__secondary ns-btn--icon" aria-label="Refresh closed segments" data-tip="Refresh closed segments" disabled={navigationLocked} onClick={()=>refreshClosedSegments()}><Icon name="refresh" size={16}/></button>{closedCursor&&<button type="button" className="review-studio__secondary" disabled={navigationLocked} onClick={()=>refreshClosedSegments(true)}>More closed segments</button>}</div>}}
     metrics={{movementCoverage:importedRecording?'unconfigured':undefined,tracks:currentSummary?.total_tracks??null,crossings:importedRecording?null:currentSummary?.crossings??null,turns:importedRecording?null:currentSummary?.turns??null,left:importedRecording?null:currentSummary?.left??null,through:importedRecording?null:currentSummary?.through??null,right:importedRecording?null:currentSummary?.right??null,crossing_classes:importedRecording?null:currentSummary?.crossing_classes??null,provenance:summaryError??(selectedKind==='live_segment'?'Saved closed live segment only; current operator heads, separate passage/turn populations. Partial server receive clock and declared browser/fixture origin, not physical capture UTC or field acceptance.':importedRecording?'Measurement packages use their own configured lines, routes and time ranges.':'Actual current operator heads; tracks, crossings and turns are separate populations. Recorded test geometry and declared clock, not field acceptance.')}}
     measurements={importedReview&&!recordingReportPending&&<SavedRecordingMeasurements key={sourceKey??importedReview.run_id} run={importedReview} onReports={()=>navigate('reports')}/>}
     media={media}
-    review={{target:review?.target??null,reviewed:review?.current_review!==null&&review?.current_review!==undefined,saved_class:review?.current_review?.study_class??null,head_revision:review?.head_revision??0,draft:reviewDraft,locked:locked,pending:pending?.kind==='review',message:reviewMessage??error??busy??notice,historyError:historyError?.detail??null,historyLoading,evidenceRequired,detectorSuggestsNonVehicle:detectorSuggestsNonVehicle(review?.target.observed_label??null),onRetryHistory:retryHistory,onDraftChange:changeReviewDraft,onPrevious:()=>stepTarget(-1),onNext:()=>stepTarget(1),onSkip:skipTarget,onSaveNext:saveAndNext,onReconcile:reconcile}}
+    review={{target:review?.target??null,reviewed:review?.current_review!==null&&review?.current_review!==undefined,saved_class:review?.current_review?.study_class??null,head_revision:review?.head_revision??0,draft:reviewDraft,locked:locked,pending:pending?.kind==='review',message:reviewMessage??busy,historyError:historyError?.detail??null,historyLoading,evidenceRequired,detectorSuggestsNonVehicle:detectorSuggestsNonVehicle(review?.target.observed_label??null),onRetryHistory:retryHistory,onDraftChange:changeReviewDraft,onPrevious:()=>stepTarget(-1),onNext:()=>stepTarget(1),onSkip:skipTarget,onSaveNext:saveAndNext,onReconcile:reconcile}}
     queue={{items:cohort?.items??[],loaded:cohort!==null,selected_track_id:review?.target.track_id??null,loading:queueLoading,next_cursor:cohort?.next_cursor??null,complete:queueComplete,total_tracks:currentSummary?.total_tracks??null,reviewed_count:currentSummary?.reviewed_tracks??null,error:queueError?.detail??null,onRetry:retryQueue,onSelect:chooseTarget,onLoadMore:loadMoreQueue}}
     reportAction={{label:'Prepare report',disabled:disabled||recordingReportPending,onClick:()=>navigate('reports')}}
     activeView={activeView} onNavigate={navigate} status={globalStatus} views={{recordings:recordingsView,results:resultsView,reports:reportsView}}
@@ -1145,9 +1205,10 @@ function matchPresentedTrackingFrame(history:TrackingHistory,mediaTime:number):T
   }
   return match
 }
-function RecordingPlayer({run,surveyOnly=false}:{run:FileRun|null;surveyOnly?:boolean}){
+function RecordingPlayer({run,surveyOnly=false,visible=true}:{run:FileRun|null;surveyOnly?:boolean;visible?:boolean}){
   const video=useRef<HTMLVideoElement|null>(null),stage=useRef<HTMLDivElement|null>(null),generation=useRef(0)
   const [failed,setFailed]=useState(false),[history,setHistory]=useState<TrackingHistory|null>(null)
+  useEffect(()=>{if(!visible)video.current?.pause()},[visible])
   const [trackingMessage,setTrackingMessage]=useState('Loading accepted tracking history…')
   const [shown,setShown]=useState<{run_id:string;session_id:string;manifest:string;frame:TrackingFrame;mediaTime:number}|null>(null)
   const [content,setContent]=useState<{left:number;top:number;width:number;height:number}|null>(null)

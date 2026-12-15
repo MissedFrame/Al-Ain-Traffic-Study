@@ -11,7 +11,7 @@ from dataset_tools.tests import sha256_bytes, write_jsonl
 from dataset_tools.tests.test_annotation import AnnotationFixture
 
 
-def make_video_fixture(root: Path, *, freeze: bool = True):
+def make_video_fixture(root: Path, *, freeze: bool = True, calibration_sessions: bool = False):
     """Create twelve tiny unique videos and explicit fabricated review records.
 
     All bytes stay under the caller's isolated temporary root. These clips
@@ -22,6 +22,25 @@ def make_video_fixture(root: Path, *, freeze: bool = True):
 
     fixture = AnnotationFixture(root)
     fixture.make_project_coverage()
+    if calibration_sessions:
+        # Four more independent validation tasks, reserved before checkpoint selection.
+        from copy import deepcopy
+        tasks = fixture.xml.find('meta/project/tasks')
+        for i, code in enumerate(('LV', 'MV', 'HV', 'MC'), 13):
+            asset, split, _ = fixture.p1.add_asset(i, split='validation', study_class=code)
+            split['cvat_track_ids'] = ['track-1']
+            task = deepcopy(tasks.findall('task')[i - 13])
+            task.find('id').text = str(i)
+            tasks.append(task)
+            track = deepcopy(fixture.xml.findall('track')[i - 13])
+            track.set('task_id', str(i))
+            for box in track.findall('box'):
+                box.find("attribute[@name='physical_vehicle_group_id']").text = split['physical_vehicle_group_id']
+            fixture.xml.append(track)
+            fixture.bindings.append(dict(cvat_task_id=split['cvat_task_id'], cvat_xml_task_id=str(i),
+                                         media_asset_id=asset['media_asset_id']))
+            fixture.reviews.append({**fixture.reviews[i - 13], 'review_record_id': f'synthetic-review-{i:03d}',
+                                    'cvat_task_id': split['cvat_task_id']})
     for index, asset in enumerate(fixture.p1.assets, start=1):
         old_path = root / asset['relative_path']
         relative = f'media/synthetic-{index:03d}.avi'

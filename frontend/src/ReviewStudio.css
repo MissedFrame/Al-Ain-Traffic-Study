@@ -270,6 +270,7 @@
 .review-studio__details-content > p { color: var(--ns-muted); font-size: 12px; margin-bottom: 12px; }
 .review-studio__details-content fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .review-studio__details-content label { display: grid; gap: 4px; margin-top: 12px; font-size: 14px; font-weight: 600; }
+.review-studio__details-content label:has(input[type="checkbox"]) { display: flex; align-items: center; gap: 8px; font-weight: 400; }
 .review-studio__details-content :is(input, select, textarea) { width: 100%; min-width: 0; font-weight: 400; }
 .review-studio__details-content textarea { resize: vertical; }
 .review-studio__details-content h4 { margin: 16px 0 8px; font-size: 14px; }

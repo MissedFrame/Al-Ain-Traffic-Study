@@ -88,10 +88,23 @@ export function StandaloneRecordingReview() {
       setStatus('The recording link is invalid.')
       return
     }
-    const source = selected ? api.run(selected, controller.signal).then(run => [run]) : api.runs(controller.signal)
-    void source.then(runs => {
+    async function findRecording() {
+      if (selected) {
+        const run = await api.run(selected, controller.signal)
+        return reviewable(run) ? run : null
+      }
+      const cursors = new Set<string>()
+      let page = await api.runs(controller.signal)
+      while (!controller.signal.aborted) {
+        const recording = page.items.find(reviewable)
+        if (recording || !page.next_cursor) return recording
+        if (cursors.has(page.next_cursor)) throw new Error('Repeated recording cursor')
+        cursors.add(page.next_cursor)
+        page = await api.runs(controller.signal, page.next_cursor)
+      }
+    }
+    void findRecording().then(recording => {
       if (controller.signal.aborted) return
-      const recording = runs.find(reviewable)
       if (!recording) {
         setStatus('No completed saved recording is available.')
         return
