@@ -76,6 +76,9 @@ def main():
     # The same utility used for replay checks owns startup, environment isolation,
     # verified shutdown and removal of the temporary cluster.
     temporary_database = runpy.run_path(str(ROOT / 'scripts/check-live-review.py'))['temporary_database']
+    ffmpeg_bin = ROOT / '.toolchain/ffmpeg/bin'
+    if ffmpeg_bin.is_dir():
+        os.environ['PATH'] = str(ffmpeg_bin) + os.pathsep + os.environ.get('PATH', '')
     os.environ['PYTHON_DOTENV_DISABLED'] = '1'
     os.environ['ALAIN_TEST_LIVE_GPU'] = '1' if args.with_live_gpu else '0'
     with temporary_database() as folder, ExitStack() as stack:
