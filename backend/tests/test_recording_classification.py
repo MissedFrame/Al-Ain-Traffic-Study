@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from traffic_api.recording_classification import (
-    ADAPTIVE_PILOT_RECEIPT, PILOT_RECEIPT, UVH26_PILOT_RECEIPT, UVH26_QUERY_RECEIPT,
+    ADAPTIVE_PILOT_RECEIPT, PILOT_RECEIPT, UVH26_PILOT_RECEIPT, UVH26_QUERY_RECEIPT, UVH26_REVISED_RECEIPT,
     _ADAPTIVE_MODEL, _ADAPTIVE_POLICY, _PILOT_MODEL,
     automatic_classification, classification_snapshot,
 )
@@ -153,6 +153,39 @@ class RecordingClassificationTests(unittest.TestCase):
             with self.subTest(changes=changes):
                 self.write({**uvh26, **changes}, filename=UVH26_PILOT_RECEIPT)
                 self.assertEqual(classification_snapshot(self.root, self.run, self.facts), (self.unavailable, None))
+
+    def test_v5_checks_exact_revised_policy_and_rejects_mixed_versions(self):
+        from study_classification.uvh26_shadow import query_aware_policy
+
+        payload = self.uvh26_payload()
+        self.run['recording_pilot_policy'] = 'uvh26_revised_matching'
+        self.facts['summary']['observed_frames'] = 40
+        processing = {'first_frames': 20, 'recovery_frames': 2, 'recovery_tracks': 1,
+                      'model_load_ms': 100, 'first_ms': 120, 'recovery_ms': 30}
+        policy = query_aware_policy(production=True, revised=True)
+        payload.update(schema_version=5, policy=policy, processing=processing)
+        digest = self.write(payload, filename=UVH26_REVISED_RECEIPT)
+        result, saved = classification_snapshot(self.root, self.run, self.facts)
+        self.assertEqual(saved, digest)
+        self.assertEqual(result['policy_id'], 'uvh26_revised_matching_v1')
+        self.assertEqual(result['processing'], processing)
+        self.assertEqual(result['counts']['UNKNOWN'], 1)
+        for sealed in ('uvh26', 'uvh26_query_aware'):
+            run = {**self.run, 'recording_pilot_policy': sealed}
+            self.assertEqual(automatic_classification(self.root, run, self.facts), self.unavailable)
+        for changes in ({'schema_version': 4},
+                        {'policy': query_aware_policy(production=True)},
+                        {'policy': query_aware_policy(revised=True)},
+                        {'policy': {**policy, 'recovery_policy_id': policy['policy_id']}},
+                        {'policy': {**policy, 'same_query': {'min_confidence': .64, 'min_margin': .20}}},
+                        {'policy': {**policy, 'same_query': {'min_confidence': .65, 'min_margin': .19}}},
+                        {'processing': {**processing, 'recovery_frames': 4}}):
+            with self.subTest(changes=changes):
+                self.write({**payload, **changes}, filename=UVH26_REVISED_RECEIPT)
+                self.assertEqual(classification_snapshot(self.root, self.run, self.facts), (self.unavailable, None))
+        self.write(payload, filename=UVH26_REVISED_RECEIPT)
+        self.write(payload, filename=UVH26_QUERY_RECEIPT)
+        self.assertEqual(automatic_classification(self.root, self.run, self.facts), self.unavailable)
 
     def test_uvh26_counts_preserve_review_guard_as_unknown(self):
         uvh26 = self.uvh26_payload()

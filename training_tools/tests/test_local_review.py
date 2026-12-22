@@ -10,6 +10,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from dataset_tools.validation import file_sha256
+from study_classification.comparison_training import comparison_training
 from training_tools.calibration import fit_calibration, local_opinion, partition_calibration
 from training_tools.gates import prepare_training
 from training_tools.local_review import main as review, score_views
@@ -58,7 +59,7 @@ def replay_fixture(folder, clip):
     trace = folder / 'observations.ndjson'
     events = folder / 'events.json'
     track = session + ':1'
-    events.write_text(json.dumps([dict(track_id=track)]))
+    events.write_text(json.dumps([dict(track_id=track, last_estimate='UNKNOWN')]))
     with trace.open('w') as out:
         for i in range(4):
             print(json.dumps(dict(type='frame', session_id=session, frame_id=i + 1,
@@ -66,6 +67,8 @@ def replay_fixture(folder, clip):
                 objects=[dict(confirmed=True, observed=True, track_id=track,
                               box=[4/96, 4/64, 92/96, 60/64])])), file=out)
     summary = dict(session=session, final_state='stopped', source_frames=4, source_sha256=file_sha256(clip),
+                   mode='gpu', test_only=True, limited=False, metrics={'errors': 0},
+                   final_event_classes={'UNKNOWN': 1}, processed=4, replaced=0,
                    events_sha256=file_sha256(events), observations_sha256=file_sha256(trace))
     (folder / 'summary.json').write_text(json.dumps(summary))
     queue = folder / 'queue.csv'
@@ -178,6 +181,13 @@ class LocalReviewTests(unittest.TestCase):
             row, = csv.DictReader(stream)
         self.assertEqual(row['review_only'], 'True')
         self.assertEqual(row['views'], '2')
+        comparison = self.base / 'comparison'
+        result = comparison_training(replay, clip, comparison, run=run)
+        self.assertEqual(result['status'], 'scored', result)
+        self.assertEqual(result['tracks_scored'], 1)
+        self.assertEqual(result['accepted_opinions'], int(row['opinion'] != 'UNKNOWN'))
+        with (comparison / result['opinions']).open() as stream:
+            self.assertEqual(list(csv.DictReader(stream)), [row])
         (run / 'calibration.json').write_text('{}')
         _, _, views = select_views(replay, clip)
         with self.assertRaisesRegex(ValueError, 'artifact changed'):

@@ -62,9 +62,14 @@ class LocalStudioClassificationTests(unittest.TestCase):
         self.assertEqual(launch.call_args.kwargs['env'].get('ALAIN_UVH26_DEVICE'), device)
         self.assertEqual(list(self.run_directory.glob('.pilot-request-*.json')), [])
 
-    def test_both_uvh26_policies_use_the_provisioned_device(self):
+    def test_default_and_legacy_uvh26_policies_use_the_provisioned_device(self):
+        from scripts.studio_recording_pilot import DEFAULT_UVH26_POLICY, UVH26_POLICIES
+        from study_classification.recording_uvh26 import UVH26_RECORDING_POLICIES
+
+        self.assertEqual(DEFAULT_UVH26_POLICY, 'uvh26_revised_matching')
+        self.assertEqual(UVH26_POLICIES, UVH26_RECORDING_POLICIES)
         self.prepare_tinyclip()
-        for policy in ('uvh26_query_aware', 'uvh26'):
+        for policy in UVH26_POLICIES:
             self.seal(policy)
             for device in ('cuda', 'cpu'):
                 with self.subTest(policy=policy, device=device):

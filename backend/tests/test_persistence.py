@@ -145,10 +145,18 @@ class TrackPersistenceOutboxTests(unittest.TestCase):
                 self.assertEqual(writer.snapshot()["pending"], 1)
                 allow_store.set()
                 deadline = time.monotonic() + 3
-                while time.monotonic() < deadline and writer.snapshot()["outbox_pending_bytes"] == 0:
+                # Local commit and the failed PostgreSQL replay are separate
+                # events. Between them the correct state is still pending.
+                # Check the no-gap invariant at every observation, including
+                # that interval, and require both outcomes by the same deadline.
+                while True:
+                    state = writer.snapshot()
+                    self.assertEqual(state["pending"], 1)
+                    if state["outbox_pending_bytes"] and state["status"] == "error":
+                        break
+                    if time.monotonic() >= deadline:
+                        break
                     time.sleep(.01)
-                state = writer.snapshot()
-                self.assertEqual(state["pending"], 1)
                 self.assertGreater(state["outbox_pending_bytes"], 0)
                 self.assertEqual(state["status"], "error")
             finally:

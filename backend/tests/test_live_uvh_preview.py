@@ -10,10 +10,10 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 from traffic_api.analysis import AnalysisSupervisor
 from traffic_api.live_uvh_preview import LivePreview
-from traffic_api.live_uvh_store import LiveUVHStore
+from traffic_api.live_uvh_store import LiveUVHStore, read_votes
 from traffic_api.main import create_app
 from study_classification.recording_uvh26 import UVH26_MODEL
-from vision.live_uvh import POLICY_ID, policy_sha256
+from vision.live_uvh import ARCHIVED_POLICY_ID, LEGACY_POLICY_ID, POLICY_ID, policy_sha256
 
 from test_api import FakeCamera, FakePersistence
 from test_analysis import FakeProcessFactory, FakeJob
@@ -43,6 +43,55 @@ class PreviewTests(unittest.TestCase):
         self.sid = str(uuid4())
         self.p.enabled = True
         self.p.begin(self.sid)
+
+    def test_explicit_replay_policy_and_mixed_worker_rejection(self):
+        p, sid = self.p, self.sid
+        self.assertEqual(p.snapshot(True)['policy_id'], 'uvh26_live_query_aware_v3')
+        for previous, current in [(LEGACY_POLICY_ID, POLICY_ID), (POLICY_ID, LEGACY_POLICY_ID),
+                                  (LEGACY_POLICY_ID, ARCHIVED_POLICY_ID)]:
+            p.begin(sid, policy_id=current)
+            p.frame(frame(sid))
+            for identity, digest in [(previous, previous), (previous, current), (current, previous)]:
+                p.packet(dict(packet(sid), policy_id=identity, policy_sha256=policy_sha256(10, digest)))
+            self.assertEqual(p.rejected, 3)
+            self.assertFalse(p.snapshot(True)['updates'])
+            p.packet(dict(packet(sid), policy_id=current, policy_sha256=policy_sha256(10, current)))
+            self.assertEqual(p.snapshot(True)['updates'][0]['study_class'], 'LV')
+        p.begin(sid, archived_v1=True)
+        self.assertEqual(p.policy_id, ARCHIVED_POLICY_ID)
+        with self.assertRaises(ValueError):
+            p.begin(sid, archived_v1=True, policy_id=POLICY_ID)
+        for invalid in ('uvh26_delay_test_v1', 'uvh26_live_query_aware_v4', ''):
+            with self.assertRaises(ValueError):
+                p.begin(sid, policy_id=invalid)
+
+    def test_sealed_archive_keeps_each_generation_and_its_original_digest(self):
+        with tempfile.TemporaryDirectory() as folder:
+            camera = str(uuid4())
+            path = Path(folder) / 'journal.sqlite3'
+            store = LiveUVHStore(path, None)
+            store.bind_camera(camera)
+            sessions = {}
+            store.open()
+            try:
+                for identity in (ARCHIVED_POLICY_ID, LEGACY_POLICY_ID, POLICY_ID):
+                    sid = str(uuid4())
+                    p = LivePreview()
+                    p.camera_id, p.store = camera, store
+                    p.begin(sid, policy_id=identity)
+                    p.frame(frame(sid))
+                    sessions[sid] = identity, policy_sha256(10, identity)
+                    p.packet(dict(packet(sid), state='stopped', policy_id=identity,
+                                  policy_sha256=sessions[sid][1]))
+                    p.finish()
+            finally:
+                store.close()
+            for sid, provenance in sessions.items():
+                context, votes = read_votes(path, camera, sid, [(None, 7)])
+                self.assertEqual((context['policy_id'], context['policy_sha256']), provenance)
+                self.assertEqual(context['integrity'], 'verified')
+                self.assertTrue(context['complete'], context)
+                self.assertEqual(votes[7]['study_class'], 'LV')
 
     def test_worker_profile_hash_binds_settings(self):
         import json

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import queue
+import shutil
+from collections import deque
 import sqlite3
 import threading
 import time
@@ -111,6 +113,12 @@ class TrackWriter:
         self._wake = threading.Event()
         self._assessment_recovery_at = 0.0
         self._assessment_health_at = 0.0
+        self._health_failed = False
+        self._health_checked = None
+        self._disk_free = None
+        self._usage_samples = deque(maxlen=61)
+        self._committed_rows = 0
+        self._journaled_rows = 0
 
     def open(self) -> None:
         with self._lock:
@@ -134,7 +142,10 @@ class TrackWriter:
                     self._pending_outbox = int(pending_count)
                     self._pending_outbox_bytes = int(pending_bytes)
                     self._oldest_pending_created_at = _parse_timestamp_or_none(oldest_created_at)
-                    assessment_rows = connection.execute("SELECT payload FROM track_outbox").fetchall()
+                    # Stream one payload at a time even after a prolonged outage.
+                    assessment_rows = connection.execute("SELECT payload FROM track_outbox")
+                    self._usage_samples.clear()
+                    self._usage_samples.append((time.monotonic(), pending_count, pending_bytes))
                     self._assessment_journaled = 0
                     self._assessment_journaled_bytes = 0
                     for (encoded,) in assessment_rows:
@@ -392,6 +403,7 @@ class TrackWriter:
             return {
                 "status": status,
                 "pending": pending,
+                **self._capacity_locked(),
                 "outbox_pending_bytes": self._pending_outbox_bytes,
                 "outbox_disk_bytes": self._outbox_disk_bytes,
                 "oldest_pending_age_seconds": round(oldest_age, 3) if oldest_age is not None else None,
@@ -410,11 +422,45 @@ class TrackWriter:
                     "sqlite_pending_bytes": self._assessment_journaled_bytes,
                     "dropped_count": self._assessment_dropped,
                     **self._assessment_database_health,
+                    "health_sample_failed": self._health_failed,
+                    "health_sample_at": self._health_checked,
                 },
                 "sqlite_version": sqlite3.sqlite_version,
                 "sqlite_journal_mode": _sqlite_journal_mode().lower(),
                 "sqlite_synchronous": "full",
             }
+
+    def _capacity_locked(self):
+        # This is net growth, so draining queues have no projected saturation.
+        now = time.monotonic()
+        rows, size = self._pending_outbox, self._pending_outbox_bytes
+        samples = self._usage_samples
+        while samples and now - samples[0][0] > 61:
+            samples.popleft()
+        if not samples or now - samples[-1][0] >= 1:
+            samples.append((now, rows, size))
+        start, first_rows, first_size = samples[0]
+        elapsed = now - start
+        row_cap = OUTBOX_LIMIT - OUTBOX_RESERVED_CONTROL_ROWS
+        cap = self.outbox_max_bytes - min(OUTBOX_RESERVED_CONTROL_BYTES, self.outbox_max_bytes // 10)
+        remaining = []
+        for used, old, limit in ((rows, first_rows, row_cap), (size, first_size, cap)):
+            if used >= limit:
+                remaining.append(0)
+            elif elapsed >= 5 and used > old:
+                remaining.append(int((limit - used) * elapsed / (used - old)))
+        eta = min(remaining, default=None)
+        pressure = max(rows / row_cap, size / cap)
+        warning = pressure >= .8 or (eta is not None and eta <= 900)
+        return {
+            "outbox_payload_limit": cap, "outbox_row_limit": row_cap,
+            "outbox_seconds_remaining": eta, "outbox_warning": warning,
+            "disk_free_bytes": self._disk_free,
+            "disk_warning": self._disk_free is not None and self._disk_free < 2 * 1024**3,
+            "accepted_since_start": self._ingress_sequence,
+            "journaled_since_start": self._journaled_rows,
+            "committed_since_start": self._committed_rows,
+        }
 
     def _refresh_disk_bytes_locked(self) -> None:
         now = time.monotonic()
@@ -430,6 +476,10 @@ class TrackWriter:
                 total += path.stat().st_size
             except OSError:
                 pass
+        try:
+            self._disk_free = shutil.disk_usage(self.outbox_path.parent).free
+        except OSError:
+            self._disk_free = None
         self._outbox_disk_bytes = total
         self._disk_stats_checked_at = now
 
@@ -568,6 +618,7 @@ class TrackWriter:
                 self._session_close.update(state='journaled', error=None)
             if self._last_error and self._last_error.startswith('Local persistence failed'):
                 self._last_error = None
+            self._journaled_rows += 1
             self._pending_outbox = current + 1
             self._pending_outbox_bytes = current_bytes + payload_bytes
             if self._pending_ingress > 0:
@@ -588,51 +639,44 @@ class TrackWriter:
             # Missing-track inbox work is independent of SQLite head order.
             now = time.monotonic()
             recovery_due = now >= self._assessment_recovery_at
-            health_due = now >= self._assessment_health_at
-            if recovery_due or health_due:
+            if recovery_due:
                 with self._session_factory() as session:
-                    if recovery_due:
-                        assessments.resolve_pending(session, self.batch_size)
-                    health = assessments.database_health(session) if health_due else None
+                    assessments.resolve_pending(session, self.batch_size)
                     session.commit()
-                if recovery_due:
-                    self._assessment_recovery_at = now + ASSESSMENT_RECOVERY_INTERVAL_SECONDS
-                if health_due:
-                    self._assessment_health_at = now + ASSESSMENT_HEALTH_INTERVAL_SECONDS
-                    with self._lock:
-                        self._assessment_database_health = health
+                self._assessment_recovery_at = now + ASSESSMENT_RECOVERY_INTERVAL_SECONDS
+            self._sample_health()
             with self._lock:
                 self._pending_outbox = 0
                 self._pending_outbox_bytes = 0
                 self._oldest_pending_created_at = None
             return {"processed": 0, "remaining": 0}
         with self._session_factory() as session:
-            for row_id, encoded, created_at in rows:
-                event = json.loads(encoded)
-                if event.get("kind") in {"assessment_context", "assessment"}:
-                    try:
-                        with session.begin_nested():
-                            self._apply(session, event)
-                    except (ValueError, TypeError, KeyError, IntegrityError) as exc:
-                        reason = str(exc) if isinstance(exc, ValueError) else "assessment_database_constraint_rejected"
-                        # Only controlled technical reason codes, never driver SQL/paths.
-                        if not reason.replace("_", "").isalnum() or len(reason) > 128:
-                            reason = "assessment_contract_rejected"
-                        assessments.quarantine(session, event, reason)
-                else:
-                    self._apply(session, event)
+            from traffic_api.passage_store import replay_batch
+            removed_assessments = removed_assessment_bytes = 0
+            with replay_batch(session):
+                for row_id, encoded, created_at in rows:
+                    event = json.loads(encoded)
+                    if event.get("kind") in {"assessment_context", "assessment"}:
+                        if event["kind"] == "assessment":
+                            removed_assessments += 1
+                            removed_assessment_bytes += len(encoded.encode("utf-8"))
+                        try:
+                            with session.begin_nested():
+                                self._apply(session, event)
+                        except (ValueError, TypeError, KeyError, IntegrityError) as exc:
+                            reason = str(exc) if isinstance(exc, ValueError) else "assessment_database_constraint_rejected"
+                            # Only controlled technical reason codes, never driver SQL/paths.
+                            if not reason.replace("_", "").isalnum() or len(reason) > 128:
+                                reason = "assessment_contract_rejected"
+                            assessments.quarantine(session, event, reason)
+                    else:
+                        self._apply(session, event)
             assessments.resolve_pending(session, self.batch_size)
             now = time.monotonic()
-            # Event-driven refresh preserves current delivery counters. Only
-            # empty idle turns use the separate five-second health cadence.
-            health_due = True
-            health = assessments.database_health(session)
             from traffic_api.turning_store import flush_states
             flush_states(session)
             session.commit()
         self._assessment_recovery_at = now + ASSESSMENT_RECOVERY_INTERVAL_SECONDS
-        if health_due:
-            self._assessment_health_at = now + ASSESSMENT_HEALTH_INTERVAL_SECONDS
         try:
             outbox.executemany("DELETE FROM track_outbox WHERE id=?", [(row[0],) for row in rows])
             outbox.commit()
@@ -650,16 +694,34 @@ class TrackWriter:
                 _parse_timestamp_or_none(next_oldest[0]) if next_oldest else None
             )
             self._last_success_at = datetime.now(timezone.utc)
-            if health is not None:
-                self._assessment_database_health = health
-            for _, encoded, _ in rows:
-                if json.loads(encoded).get("kind") == "assessment":
-                    self._assessment_journaled = max(0, self._assessment_journaled - 1)
-                    self._assessment_journaled_bytes = max(0, self._assessment_journaled_bytes - len(encoded.encode("utf-8")))
+            self._committed_rows += len(rows)
+            self._assessment_journaled = max(0, self._assessment_journaled - removed_assessments)
+            self._assessment_journaled_bytes = max(0, self._assessment_journaled_bytes - removed_assessment_bytes)
             if self._last_error and "persistence" in self._last_error.lower() and self._pending_outbox == 0:
                 self._last_error = None
 
+        # Only after both commits, so diagnostics cannot poison or retry a batch.
+        if removed_assessments:
+            self._assessment_health_at = min(self._assessment_health_at, time.monotonic() + 1)
+        self._sample_health()
         return {"processed": len(rows), "remaining": self._pending_outbox}
+
+    def _sample_health(self):
+        now = time.monotonic()
+        if now < self._assessment_health_at:
+            return
+        self._assessment_health_at = now + ASSESSMENT_HEALTH_INTERVAL_SECONDS
+        try:
+            with self._session_factory() as session:
+                sample = assessments.database_health(session)
+        except Exception:
+            with self._lock:
+                self._health_failed = True
+            return
+        with self._lock:
+            self._assessment_database_health = sample
+            self._health_checked = datetime.now(timezone.utc).isoformat()
+            self._health_failed = False
 
     def _apply(self, session: Session, event: dict[str, Any]) -> None:
         if event["kind"] == "assessment_context":
@@ -744,7 +806,7 @@ class TrackWriter:
                 .values(ended_at=VehicleTrack.last_seen_at, end_reason="not_seen")
             )
         values_by_track_id: dict[int, dict[str, Any]] = {}
-        turning_tracks = None
+        returned_tracks = {}
         for obj in event["objects"]:
             if motion_mode and not obj.get("confirmed", False):
                 continue
@@ -797,32 +859,38 @@ class TrackWriter:
                 },
                 where=VehicleTrack.ended_at.is_(None),
             )
-            if event.get('turning_context') is not None:
+            if event.get('turning_context') is not None or (event.get('counting_context') or {}).get('lines'):
                 returned=session.execute(statement.returning(VehicleTrack.id,VehicleTrack.source_track_id,
                                                              VehicleTrack.camera_id,VehicleTrack.ended_at)).all()
-                turning_tracks={row.source_track_id:row for row in returned}
+                returned_tracks = {row.source_track_id: row for row in returned}
             else:
                 session.execute(statement)
-        if motion_mode:
-            ended_ids = (event.get("tracking") or {}).get("ended_ids", [])
-            if ended_ids:
-                session.execute(
-                    update(VehicleTrack)
-                    .where(
-                        VehicleTrack.session_id == sid,
-                        VehicleTrack.source_track_id.in_(ended_ids),
-                        VehicleTrack.ended_at.is_(None),
-                    )
-                    .values(ended_at=VehicleTrack.last_seen_at, end_reason="tracker_lost")
+        ended_ids = (event.get("tracking") or {}).get("ended_ids", []) if motion_mode else []
+        if ended_ids:
+            session.execute(
+                update(VehicleTrack)
+                .where(
+                    VehicleTrack.session_id == sid,
+                    VehicleTrack.source_track_id.in_(ended_ids),
+                    VehicleTrack.ended_at.is_(None),
                 )
+                .values(ended_at=VehicleTrack.last_seen_at, end_reason="tracker_lost")
+            )
         from traffic_api.passage_store import apply_frame
-        apply_frame(session, event)
+        # Passage counting previously read only still-open tracks after
+        # tracker closure. Turning uses the pre-closure RETURNING rows.
+        open_tracks = returned_tracks
+        if ended_ids and returned_tracks:
+            open_tracks = returned_tracks.copy()
+            for identity in ended_ids:
+                open_tracks.pop(identity, None)
+        apply_frame(session, event, tracks=open_tracks)
         if event.get('speed') is not None:
             from traffic_api.live_speed import apply_speed_frame
             apply_speed_frame(session,event)
         if event.get('turning_context') is not None:
             from traffic_api.turning_store import apply_frame as apply_turning
-            apply_turning(session,event,tracks=turning_tracks if turning_tracks is not None else {})
+            apply_turning(session,event,tracks=returned_tracks)
 
 
 def _timestamp(value: datetime | str) -> datetime:

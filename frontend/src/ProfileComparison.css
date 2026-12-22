@@ -1,0 +1,40 @@
+.profile-comparison { min-width: 0; line-height: 1.5; font-size: .9rem }
+.profile-comparison summary { cursor: pointer; font-weight: 600 }
+.profile-comparison select { background: var(--ns-surface, #172333); color: #f0f4fc; padding: .55rem; border-radius: .4rem; border: 1px solid #526378; max-width: 100% }
+.profile-comparison progress { width: 100%; accent-color: #34d6a5 }
+.profile-comparison article { margin-top: 1.25rem; border-top: 1px solid #697f924d }
+.profile-comparison h4 { margin: 1rem 0 .4rem; font-size: 1rem }
+.profile-comparison a { color: inherit; text-decoration: underline }
+.profile-comparison__scroll { overflow-x: auto; max-width: 100% }
+.profile-comparison table { width: 100%; font-variant-numeric: tabular-nums; border-collapse: collapse; white-space: nowrap }
+.profile-comparison caption { text-align: left; padding: .25rem 0 }
+.profile-comparison th, .profile-comparison td { text-align: right; padding: .45rem .6rem; border-bottom: 1px solid #697f9233 }
+.profile-comparison th:first-child { text-align: left }
+.profile-comparison__full { background: #20c49f1a }
+.profile-comparison__diagnostics { padding: .75rem 1rem; border-inline-start: 3px solid #649db9; background: #649db910; margin-block: 1rem; font-variant-numeric: tabular-nums }
+.profile-comparison__diagnostics p { margin: .25rem 0 .65rem; overflow-wrap: anywhere }
+.profile-comparison__diagnostics p:last-child { margin-bottom: 0 }
+.profile-comparison__option { display: inline-flex; align-items: center; gap: .5rem; cursor: pointer }
+.profile-comparison__option input[type=checkbox] { width: 1rem; height: 1rem; margin: 0; accent-color: #34d6a5 }
+.profile-comparison__choice { display: grid; gap: .3rem; max-width: 30rem; margin: .75rem 0; font-weight: 600 }
+.profile-comparison__choice select { width: 100%; min-width: 0; font-weight: 400 }
+.profile-comparison [role=alert] { color: #ffcb97; background-color: #f39a3912; padding: .6rem .9rem; border-left: 3px solid #f6ae65; margin: .65rem 0 }
+.profile-comparison [role=status] { margin: .9rem 0 }
+.profile-comparison article p { margin: .35rem 0 }
+.profile-comparison__scroll + p { margin-top: .7rem }
+.profile-comparison__scroll { margin-top: .6rem }
+.profile-comparison .review-studio__actions { align-items: end; margin-top: .8rem }
+.profile-comparison .review-studio__actions label { min-width: 0 }
+.profile-comparison table caption { font-weight: 600 }
+.profile-comparison__metrics {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 12px; margin: 12px 0; font-variant-numeric: tabular-nums;
+}
+.profile-comparison__metrics > div {
+  padding: 12px 16px; border: 1px solid var(--ns-divider); border-radius: var(--ns-radius-panel);
+  background: var(--ns-raised); color: var(--ns-muted); font-size: 12px;
+}
+.profile-comparison__metrics dt { font-weight: 600 }
+.profile-comparison__metrics dd { margin: 0 }
+.profile-comparison__metrics dt + dd { color: var(--ns-text); font-size: 1.2rem; font-weight: 600 }
+.profile-comparison__coverage .profile-comparison__scroll { margin: 1rem 0 .6rem }

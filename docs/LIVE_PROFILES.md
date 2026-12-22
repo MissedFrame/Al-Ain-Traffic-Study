@@ -1,6 +1,6 @@
 # Live profile comparison and vehicle review
 
-The default `standard` profile retains the existing camera and recording configuration. Other profiles are optional experiments for a registered host camera or simulated live replay. Changes to the detector can alter tracks, crossing counts and classifications. Review suggestions never replace a UVH estimate or enter accepted counts.
+When live UVH-26 estimates are enabled, the default `standard` profile uses revised matching (`uvh26_live_query_aware_v3`) with the existing detector, tracker and voting rules. The extra motorcycle detector pass and experimental bus and truck tracker run only in an [isolated replay](VEHICLE_COMPARISON.md). The camera profiles below control detector and review settings separately. Review suggestions never replace a UVH estimate or enter accepted counts.
 
 | ANALYSIS_LIVE_PROFILE | Detector | CPU scheduling | Second opinions |
 |---|---|---|---|

@@ -73,7 +73,13 @@ def _json(value):
 
 
 def _digest(value):
-    return hashlib.sha256(_json(value)).hexdigest()
+    # Keep the published canonical byte stream without materializing a second
+    # full copy of all observations alongside the report and workbook.
+    checksum = hashlib.sha256()
+    encoder = json.JSONEncoder(sort_keys=True, ensure_ascii=True, allow_nan=False, separators=(',', ':'))
+    for part in encoder.iterencode(value):
+        checksum.update(part.encode('ascii'))
+    return checksum.hexdigest()
 
 
 def _readonly_index_uri(database):
@@ -394,8 +400,22 @@ def _summary_rows(facts, source_label, provenance):
     return rows
 
 
+class _ExportRows:
+    """Re-iterable row stream with a known length for workbook filters."""
+
+    def __init__(self, length, iterate):
+        self._length = length
+        self._iterate = iterate
+
+    def __len__(self):
+        return self._length
+
+    def __iter__(self):
+        return self._iterate()
+
+
 def _values(rows, columns):
-    return [tuple(row.get(column) for column in columns) for row in rows]
+    return _ExportRows(len(rows), lambda: (tuple(row.get(column) for column in columns) for row in rows))
 
 
 def _passage_intervals(measurement):
@@ -459,7 +479,9 @@ def _tables(facts, source_label, provenance, measurement, class_rows, minute_row
             yield ('Counts by minute', 'line_counts_by_minute.csv', MINUTE_COLUMNS, minute_rows)
         if summaries['passages']:
             columns = (*TARGET_COLUMNS, *COVERAGE_COLUMNS, 'count')
-            yield ('Passage intervals', 'passage_intervals.csv', columns, list(_passage_intervals(measurement)))
+            size = len(summaries['passages']) * len(measurement['coverage'])
+            yield ('Passage intervals', 'passage_intervals.csv', columns,
+                   _ExportRows(size, lambda: _passage_intervals(measurement)))
             columns = (*TARGET_COLUMNS, 'count', 'status')
             yield ('Passage summary', 'passage_summary.csv', columns, _values(summaries['passages'], columns))
         if summaries['turns']:

@@ -8,7 +8,8 @@ import re
 import signal
 import socket
 
-from starlette.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
 from traffic_api.studio_gateway import PRIVATE_PORT, StudioGateway
@@ -123,7 +124,19 @@ class DashboardIngress:
                 })(scope, receive, send)
                 return
         if self.studio_gateway is not None and self.studio_gateway.handles(path):
-            await self.studio_gateway(scope, receive, send)
+            comparisons = getattr(getattr(self.app, 'state', None), 'comparisons', None)
+            if (comparisons is not None and method == 'POST'
+                    and path in ('/api/prototype/runs', '/api/prototype/live-runs')):
+                if not await run_in_threadpool(comparisons.begin_studio_start):
+                    await JSONResponse({'detail':'Stop the vehicle comparison before starting analysis.'},
+                                       status_code=409)(scope, receive, send)
+                    return
+                try:
+                    await self.studio_gateway(scope, receive, send)
+                finally:
+                    comparisons.end_studio_start()
+            else:
+                await self.studio_gateway(scope, receive, send)
             return
         if method == "GET" and (path in {"/", "/guest"} or path.startswith("/assets/")):
             await self.frontend(method, path, pages={"/", "/guest"})(scope, receive, send)

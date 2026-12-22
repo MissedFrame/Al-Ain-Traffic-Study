@@ -1,0 +1,147 @@
+<Window x:Class="AlAin.Operator.OperatorWindow" x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Background="#0D1520" Foreground="#DEE8F2" FontFamily="Segoe UI" FontSize="13"
+        Width="1280" Height="800" MinWidth="640" MinHeight="460"
+        UseLayoutRounding="True" WindowStartupLocation="Manual">
+    <Window.Resources>
+        <Style TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="#C1D2E2"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Padding" Value="7,6"/>
+            <Setter Property="MinHeight" Value="34"/>
+            <Setter Property="Margin" Value="1,1"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Outline" Background="{TemplateBinding Background}" CornerRadius="6"
+                                Padding="{TemplateBinding Padding}" BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}">
+                            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Outline" Property="BorderBrush" Value="#E0F6FF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#213549"/>
+                    <Setter Property="Foreground" Value="#F5FAFF"/>
+                </Trigger>
+                <Trigger Property="Selector.IsSelected" Value="True">
+                    <Setter Property="Background" Value="#153D42"/>
+                    <Setter Property="BorderBrush" Value="#316E6D"/>
+                    <Setter Property="Foreground" Value="#79F2DC"/>
+                    <Setter Property="FontWeight" Value="SemiBold"/>
+                </Trigger>
+                <Trigger Property="IsPressed" Value="True"><Setter Property="Background" Value="#1C555B"/></Trigger>
+                <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".4"/></Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="Pane" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Padding" Value="10,6"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=WrapPanel}}" Value="Compact">
+                    <Setter Property="Padding" Value="5,6"/>
+                    <Setter Property="FontSize" Value="12"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style TargetType="Path">
+            <Setter Property="Stroke" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+            <Setter Property="StrokeThickness" Value="1.5"/>
+            <Setter Property="StrokeLineJoin" Value="Round"/>
+            <Setter Property="StrokeStartLineCap" Value="Round"/>
+            <Setter Property="StrokeEndLineCap" Value="Round"/>
+            <Setter Property="Width" Value="18"/>
+            <Setter Property="Height" Value="18"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="PaneIcon" TargetType="Path" BasedOn="{StaticResource {x:Type Path}}">
+            <Setter Property="Margin" Value="0,0,7,0"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=WrapPanel}}" Value="Compact">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+    <DockPanel>
+        <Border x:Name="Toolbar" DockPanel.Dock="Top" Padding="10,8" Background="#0E1B29"
+                BorderBrush="#293B50" BorderThickness="0,0,0,1">
+            <DockPanel>
+                <StackPanel Orientation="Horizontal" DockPanel.Dock="Left" Margin="0,0,6,0">
+                    <Button x:Name="Back" ToolTip="Back" AutomationProperties.Name="Back" Click="FollowHistory" IsEnabled="False">
+                        <Path Data="M15,9 H3 M9,3 L3,9 9,15"/>
+                    </Button>
+                    <Button x:Name="Forward" ToolTip="Forward" AutomationProperties.Name="Forward" Click="FollowHistory" IsEnabled="False">
+                        <Path Data="M3,9 H15 M9,3 L15,9 9,15"/>
+                    </Button>
+                    <Rectangle Width="1" Height="20" Fill="#33475A" Margin="5,0,0,0"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" Margin="6,0,0,0">
+                    <StackPanel Orientation="Horizontal" ToolTip="{Binding Text, ElementName=Connection}" Margin="0,0,7,0">
+                        <Ellipse x:Name="Signal" Width="7" Height="7" Fill="#96B0C6" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="Connection" FontSize="12" VerticalAlignment="Center" Foreground="#96B0C6" Margin="6,0"
+                                   Text="Connecting"/>
+                    </StackPanel>
+                    <Button x:Name="MoveDisplay" Click="NextDisplay" AutomationProperties.Name="Next display"
+                            ToolTip="Move to the next connected display" ToolTipService.ShowOnDisabled="True">
+                        <Path Data="M16,7 V3 H2 V13 H10 M9,13 V16 M6,16 H11 M10,11 H16 M13,8 L16,11 13,14"/>
+                    </Button>
+                    <Button Click="FullScreen" ToolTip="Full screen (F11)" AutomationProperties.Name="Full screen">
+                        <Path Data="M2,7 V2 H7 M11,2 H16 V7 M16,11 V16 H11 M7,16 H2 V11"/>
+                    </Button>
+                </StackPanel>
+                <WrapPanel x:Name="Panes" AutomationProperties.Name="Workspaces" IsEnabled="False">
+                    <Button Style="{StaticResource Pane}" AutomationProperties.Name="Camera wall" Tag="Wall" Click="OpenPane">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Style="{StaticResource PaneIcon}" Data="M2,2 H7 V7 H2 Z M11,2 H16 V7 H11 Z M2,11 H7 V16 H2 Z M11,11 H16 V16 H11 Z"/>
+                            <TextBlock Text="Camera wall"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource Pane}" AutomationProperties.Name="Field controls" Tag="Field" Click="OpenPane">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Style="{StaticResource PaneIcon}" Data="M2,4 H5 M9,4 H16 M2,9 H10 M14,9 H16 M2,14 H4 M8,14 H16 M5,4 A2,2 0 1 0 9,4 A2,2 0 1 0 5,4 M10,9 A2,2 0 1 0 14,9 A2,2 0 1 0 10,9 M4,14 A2,2 0 1 0 8,14 A2,2 0 1 0 4,14"/>
+                            <TextBlock Text="Field controls"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource Pane}" AutomationProperties.Name="Review Studio" Tag="Review" Click="OpenPane">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Style="{StaticResource PaneIcon}" Data="M2,3 H16 V15 H2 Z M7,6 L12,9 7,12 Z"/>
+                            <TextBlock Text="Review Studio"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource Pane}" AutomationProperties.Name="Projects" Tag="Projects" Click="OpenPane">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Style="{StaticResource PaneIcon}" Data="M2,15 V3 H7 L9,5 H16 V15 Z M2,7 H16"/>
+                            <TextBlock Text="Projects"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Style="{StaticResource Pane}" AutomationProperties.Name="Access and audit" Tag="Access" Click="OpenPane">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Style="{StaticResource PaneIcon}" Data="M9,1.5 L15,4 V8 Q15,13 9,16.5 Q3,13 3,8 V4 Z M6,9 L8,11 12,7"/>
+                            <TextBlock Text="Access &amp; audit"/>
+                        </StackPanel>
+                    </Button>
+                </WrapPanel>
+            </DockPanel>
+        </Border>
+        <Grid>
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="450">
+                <TextBlock Text="AL AIN   /   TRAFFIC STUDY" Foreground="#51DBC3" FontWeight="SemiBold"/>
+                <TextBlock x:Name="Reason" Text="Starting workspace" FontSize="22" FontWeight="SemiBold" Margin="0,12,0,6"/>
+                <TextBlock x:Name="Details" Foreground="#B4C8DC" TextWrapping="Wrap" FontSize="14" Margin="0,0,0,16"
+                           Text="Verifying the private connection to this computer."/>
+                <Button x:Name="Retry" Content="Retry connection" Click="Reconnect" HorizontalAlignment="Left" Margin="0"
+                        Background="#203142" Visibility="Collapsed"/>
+            </StackPanel>
+            <Grid x:Name="Surface" Visibility="Hidden"/>
+        </Grid>
+    </DockPanel>
+</Window>

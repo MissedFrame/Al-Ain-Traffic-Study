@@ -149,8 +149,7 @@ def _load(source, summary, sessions, folder):
     writer.open()
     store.open()
     try:
-        preview.begin(sid, archived_v1=summary.get('policy_id', 'uvh26_live_query_aware_v1')
-                      == 'uvh26_live_query_aware_v1')
+        preview.begin(sid, policy_id=summary.get('policy_id', 'uvh26_live_query_aware_v1'))
         if preview.bind_profile(summary['runtime'].get('live_tracking_profile')) is False:
             raise ValueError('Tracker policy mismatch')
         if summary.get('policy_sha256', preview.policy) != preview.policy:

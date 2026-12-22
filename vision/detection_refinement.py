@@ -10,8 +10,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import math
+import time
 from typing import Any
 
+import cv2
+import numpy as np
 from OTVision.domain.detection import Detection
 
 
@@ -99,6 +102,124 @@ def _iou(left: Detection, right: Detection) -> float:
     intersection = width * height
     union = max(0.0, left.w) * max(0.0, left.h) + max(0.0, right.w) * max(0.0, right.h) - intersection
     return intersection / union if union > 0 else 0.0
+
+
+class ReplayMotorcycleROI:
+    """One extra 640-square model pass around a simulated road count line.
+
+    At 640x360, stack two overlapping 352x160 strips with a neutral gutter.
+    Scale these windows with the source and preserve the aspect of each crop.
+    Never join observations from different frames or relabel a base box.
+    """
+
+    interval_us = 200_000
+    primary_budget_ms = 40
+    busy_stride = 10
+    line_y = .66
+    tile_width_fraction = .55
+    tile_height_fraction = 4/9
+    max_tile_aspect = 5/11  # height / width leaves at least 1/11 for the gutter
+    max_side = 640
+    edge = 2
+    same_iou = .50
+    vehicle_iou = .80
+    min_confidence = .27
+    max_extra = 16
+
+    def __init__(self):
+        self._last_us = None
+        self._since_check = 0
+
+    @property
+    def config(self):
+        return dict(policy_id='motorcycle_road_mosaic_v3', model_size=640,
+                    primary_budget_ms=self.primary_budget_ms, busy_stride=self.busy_stride,
+                    line_y=self.line_y, tile_width_fraction=self.tile_width_fraction,
+                    tile_height_fraction=self.tile_height_fraction, max_tile_aspect=self.max_tile_aspect,
+                    max_mosaic_side=self.max_side, edge_guard=self.edge, min_interval_us=self.interval_us,
+                    min_confidence=self.min_confidence, max_extra=self.max_extra,
+                    same_class_iou=self.same_iou, cross_motor_iou=self.vehicle_iou,
+                    preserve_primary=True, max_passes_per_frame=2)
+
+    def _mosaic(self, image):
+        height, width = image.shape[:2]
+        tile_w = round(width*self.tile_width_fraction)
+        tile_h = min(round(height*self.tile_height_fraction), round(tile_w*self.max_tile_aspect))
+        top = round(self.line_y*height) - tile_h//2
+        side = min(self.max_side, tile_w)
+        strip = max(1, round(tile_h*side/tile_w))
+        canvas = np.full((side, side, 3), 114, dtype=image.dtype)
+        right = width - tile_w
+        for x, y in ((0, 0), (right, side-strip)):
+            tile = image[top:top+tile_h, x:x+tile_w]
+            if side != tile_w:
+                tile = cv2.resize(tile, (side, strip), interpolation=cv2.INTER_AREA)
+            canvas[y:y+strip] = tile
+        return canvas, (side, strip, right, top, tile_w/side, tile_h/strip)
+
+    def _map(self, detection, geometry):
+        # This worker configures OTVision for top-left xywh in source pixels.
+        side, strip, right, top, sx, sy = geometry
+        x, y, w, h, score = map(float, (detection.x, detection.y, detection.w, detection.h, detection.conf))
+        if not all(map(math.isfinite, (x, y, w, h, score))) or not self.min_confidence <= score <= 1:
+            return None
+        bottom_half = y >= side - strip
+        if bottom_half:
+            y -= side - strip
+        # Reject cut-off boxes, including predictions spanning the gutter.
+        if not (self.edge <= x < x+w <= side-self.edge
+                and self.edge <= y < y+h <= strip-self.edge):
+            return None
+        return Detection('motorcycle', score, x*sx + (right if bottom_half else 0), y*sy + top, w*sx, h*sy)
+
+    def apply(self, detector, frame, primary, source_time, *, primary_ms=0.):
+        image = frame['data']
+        meta = dict(passes=0, candidates=0, accepted=0, duplicates=0, elapsed_ms=0., deferred=0)
+        if min(image.shape[:2]) < 32:
+            return primary, meta
+        seconds = (source_time or {}).get('relative_seconds')
+        if type(seconds) not in (float, int) or not math.isfinite(seconds) or seconds < 0:
+            raise ValueError('Motorcycle comparison requires source timestamps')
+        stamp = round(seconds * 1_000_000)
+        self._since_check += 1
+        if self._last_us is not None and stamp - self._last_us < self.interval_us:
+            return primary, meta
+        # Source time jumps when the single-slot decoder replaces late frames.
+        # Keep the optional pass from doubling every slow detection in that case.
+        if primary_ms > self.primary_budget_ms and self._since_check < self.busy_stride:
+            meta['deferred'] = 1
+            return primary, meta
+        self._since_check = 0
+        self._last_us = stamp
+        start = time.perf_counter()
+        mosaic, geometry = self._mosaic(image)
+        extra = detector._predict({**frame, 'data': mosaic})
+        meta['passes'] = 1
+        anchors = [d for d in primary.detections if d.label.lower() in VEHICLE_CLASSES]
+        candidates = []
+        for raw in extra.detections:
+            if raw.label.lower() == 'motorcycle':
+                meta['candidates'] += 1
+                mapped = self._map(raw, geometry)
+                if mapped is not None:
+                    candidates.append(mapped)
+        accepted = []
+        # Keep the worker's 300-box budget without displacing a primary box.
+        capacity = min(self.max_extra, 300 - len(primary.detections))
+        for item in sorted(candidates, key=lambda d: -d.conf):
+            if len(accepted) >= capacity:
+                break
+            if any(_iou(item, other) >= (self.same_iou if other.label.lower() == 'motorcycle'
+                                         else self.vehicle_iou) for other in anchors):
+                meta['duplicates'] += 1
+                continue
+            accepted.append(item)
+            anchors.append(item)
+        meta['accepted'] = len(accepted)
+        meta['elapsed_ms'] = round((time.perf_counter()-start)*1000, 4)
+        if accepted:
+            primary = replace(primary, detections=[*primary.detections, *accepted])
+        return primary, meta
 
 
 @dataclass

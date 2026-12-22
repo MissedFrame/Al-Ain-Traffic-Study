@@ -8,6 +8,10 @@ A track ID identifies a tracked object within a session. Use crossings of a conf
 
 ## Start an existing installation
 
+For Windows field work, see the [Windows workstation guide](docs/WINDOWS_WORKSTATION.md). Run **Build Windows Workstation** once or use **Build Windows Offline Installer** to prepare a separate per-user installation. Open **Accounts and audit** first under the intended workstation administrator's Windows account. Use the toolbar in the same window to switch between **Projects**, **Camera wall**, **Field controls**, **Review Studio** and **Access & audit**. Open a campaign from **Projects** or a [standalone MP4](docs/DESKTOP_IMPORT.md) from **Review Studio**. Switching pages leaves independent recorders running. See [backup and recovery](docs/DESKTOP_RECOVERY.md) and the [24-hour deployment test](docs/DESKTOP_ENDURANCE.md). The browser dashboard and its saved runs remain available.
+
+Before field deployment, use the [dual-stream camera checks](docs/CAMERA_QUALIFICATION.md) to verify recording and preview streams. The [distributed worker guide](docs/DISTRIBUTED_WORKERS.md) covers one GPU per host, failover and worker status. [Dense recovery](docs/DENSE_RECOVERY.md) is an optional per-camera classification trial. Use **Compare Dense Recovery (90s and 180s, GPU)** in VS Code to check it against production with the local fixtures.
+
 1. Open the repository root in VS Code. Run **Tasks: Run Task** from the Command Palette and select **Start Al Ain Dashboard** once.
 2. Wait for the relay, frontend build and API startup. Open the [owner dashboard](http://127.0.0.1:8000/). Confirm that **Live operations**, **Recordings**, **Review**, **Results** and **Reports** are available. Camera capture starts only on request.
 3. To shut down, finish active recordings, select **Stop all** for live capture and wait for pending writes. Save any provisional report you need before restarting. Use **Tasks: Terminate Task** to stop the dashboard/API and media relay tasks. Allow a few seconds for PostgreSQL to finish shutting down before relaunching. The dashboard stops only the project clusters it started. A live database that you started manually stays running until you stop it with `.\scripts\stop-postgres.ps1` after its clients exit.
@@ -21,7 +25,8 @@ For an upgrade, stop the tasks first, back up local data and keep your existing 
 | [Live operations](docs/LIVE_ANALYSIS.md) | Register a site and camera, track vehicles with YOLOv8n and OpenVINO on the CPU, draw counting lines and turning gates, and inspect image quality, frame gaps and processing rate. |
 | [Live class estimates](docs/LIVE_UVH.md) | Run UVH-26 RT-DETRv2-S on a CUDA GPU alongside CPU tracking. Inspect the detector label, provisional class and supporting views for each confirmed vehicle. |
 | [Tracking and performance experiments](docs/LIVE_PROFILES.md) | Draw a divider along a visible median, enable bus/truck continuity or cap previews at 10 Hz. Compare the default `standard` profile with `review`, `performance` and `rectangular`. The rectangular detector uses 640 × 384 input. |
-| [Recording analysis](docs/SOURCE_CHECKOUT.md#start-a-fresh-review-studio-on-windows) | Track imported video with YOLOv8m at 1280 input. New local Studio runs use the 10 Hz query-aware UVH-26 profile on saved track IDs, with extra samples for unresolved tracks. Earlier runs retain their original results. |
+| [Compare vehicle profiles](docs/VEHICLE_COMPARISON.md) | New CUDA 1280 recordings prepare the next frame on the CPU during GPU inference. In **Recordings**, choose **Coverage & speed · recordings** for optional UVH-26 recovery suggestions. Select **Use previous serial baseline** to compare scheduling. For simulated live feeds, choose **Evidence review · standard tracker** or the experimental tracker and motorcycle checks. Comparisons leave saved labels unchanged. |
+| [Recording analysis](docs/SOURCE_CHECKOUT.md#start-a-fresh-review-studio-on-windows) | Track imported video with YOLOv8m at 1280 input. New Studio runs and live UVH-26 estimates use revised matching by default. Recordings retain the 10 Hz sample plan and extra views for unresolved tracks. Earlier runs retain their original results. |
 | [Review and evidence](docs/RECORDING_REVIEW_EVIDENCE.md) | Inspect tracking overlays and review classes for light vehicles (LV), medium vehicles (MV), heavy vehicles (HV) and motorcycles (MC). Extract selected frames or a verified log archive. Weak or conflicting evidence can remain `UNKNOWN`. |
 | [Reports and exports](docs/LIVE_UVH_EXPORT.md) | Export saved recording results as PDF, Excel and CSV. Download a separate ZIP for a closed live session with event details, a ranked review queue and a checksum manifest. Optional second opinions leave the original counts intact. |
 
@@ -114,6 +119,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Role creation failed.' }
 & "$pg\createdb.exe" -h 127.0.0.1 -p 5432 -U postgres --owner=traffic_app traffic
 ```
 
+**Upgrading an existing installation** — Finish active work and stop both databases first. Use **Tasks → Run Task → Back Up Local Study (dashboard stopped)** and follow the [backup and recovery guide](docs/recovery/database-backups.md). The reversible `2c1e94f06d83` migration builds track indexes while writers are stopped. Apply the live migration below and run **Set Up Local Review Studio** for the separate Studio database. See [storage and scaling](docs/DATABASE_SCALING.md) for the migration checks and new recording format.
+
 **New installations and upgrades.** Start an existing cluster with `.\scripts\start-postgres.ps1` if needed. With the live database running, confirm that `DATABASE_URL` targets the right database. An environment variable set in the terminal takes precedence over `.env`. Back up an existing database before running migrations.
 
 ```powershell
@@ -153,6 +160,38 @@ Run [Start Al Ain Dashboard](#start-an-existing-installation). The owner dashboa
 2. For provisional classes, enable **Live class estimates (UVH-26)** before choosing **Start capture + analysis**. This option resets when the API restarts. Video recording is a separate action.
 3. Check the tracked image, image age, skipped frames and GPU sampling rate. A 10 Hz preview cap reduces JPEG traffic independently of the tracking rate.
 4. Select **Stop all** and wait for storage to finish. Check for dropped or rejected updates. Choose **Download provisional report (ZIP)** before starting another session. Keep the manifest with the event tables and inspect `review_queue.csv` for unresolved cases.
+
+## HSR traffic surveys
+
+For a new field project, record coordinates and conditions in **Site register**. Review incomplete intervals and outstanding checks in **Draft delivery**. Four guides cover the HSR workflows.
+
+| Workflow | Where to start |
+| --- | --- |
+| [HSR precision and repeat crossings](docs/HSR_ACCURACY.md) | Optional per-camera trial. Use **Compare HSR Precision (90s and 180s, Windows GPU)** with the local test fixtures. |
+| [Weaving origin and destination](docs/HSR_OD.md) | Configure all visible paths and compare tracked counts with independent observations. |
+| [Counter imports](docs/HSR_COUNTERS.md) | Import a device CSV with its JSON profile or run **Rehearse HSR Counter Imports (22 synthetic links)**. |
+| [Draft handover](docs/HSR_SUBMISSION.md) | Run **Assess HSR Delivery Package (draft)** to check the ZIP inventory, Excel workbook, classified counts and evidence. ITC acceptance requires independent verification. |
+
+HSR field surveys use **three OpenVINO CPU detector requests and one UVH-26 image per GPU inference** by default. Open **Live operations → Field cameras → HSR traffic survey** on the owner dashboard. The [HSR field guide](docs/HSR_SURVEY.md) covers classified pneumatic counter CSVs, Dubai survey schedules, turning and weaving gates, clock checks, manual review, provisional Excel and CSV reports, and local recovery.
+
+Start with **Rehearse HSR Week (accelerated, synthetic counts)** in VS Code. Use **Test HSR Clips (90s turning and 180s weaving, GPU)** and **Test HSR Cameras (2 simulated HD feeds, GPU)** separately to check local inference and camera recovery. For a new installation, **Create HSR Survey Plan** creates a disarmed template only when `data/field` is absent. Use a [separate campaign directory](docs/HSR_SURVEY.md#prepare-a-private-campaign) if that folder already exists. Replace the example gates and camera addresses, verify dates and clocks, then confirm the schedule before recording.
+
+[HSR production settings and capacity trials](docs/HSR_CAPACITY.md) cover parallel image preparation, worker warm-up, workload-based assignment, recovery checkpoints and per-camera backlog and delay. These features are enabled for new field surveys. The VS Code eight-, nine- and ten-camera Full HD tests inherit the production defaults. CUDA detection remains optional. Existing camera catalogs retain their recorded settings until explicitly upgraded.
+
+### Compare camera profiles on Windows
+
+Three optional profiles are available in the desktop project and field camera settings. [Parallel inference](docs/CONCURRENT_INFERENCE.md) overlaps CPU detection with ordered tracking and UVH-26. [Dense precision](docs/DENSE_PRECISION.md) adds targeted views around counting lines. [Overhead precision](docs/OVERHEAD_PRECISION.md) adds overlapping VisDrone views for small vehicles. Each uses the installed OpenVINO models and batch-one UVH-26. Leave the scene setting at production for normal surveys.
+
+With the local fixtures and desktop build available, run these VS Code tasks one at a time.
+
+1. **Compare Parallel Inference (90s and 180s, Windows GPU)** checks scheduling alone. **Compare Dense Precision (90s and 180s, Windows GPU)** checks the extra classification views. Each compares both recordings with fresh production inference and checks the exported tracks and classifications.
+2. **Test Production (10 distinct Full HD cameras)** and **Test Precision Profiles (10 distinct Full HD cameras)** exercise live capture and queue drain. They create separate projects under `output/field-pilots`. The trial uses dense precision on cameras 05 and 07, overhead precision on 08 and parallel inference on the other seven.
+3. **Compare Precision Profiles on Production Camera Archive** takes the production pilot ID and replays its verified footage twice. Read `precision-comparison.json` in the trial directory for matched frame counts, classes, repeat crossings, unknown reasons and processing rates. Capture intervals can vary between live tests.
+4. **Prepare Independent Passage Count (closed field shift)** creates an offline copy of one camera's footage for a human observer. Follow the [independent scoring guide](docs/FIELD_SCORING.md) before using changes in coverage to assess accuracy.
+
+## Optional field camera pilot
+
+[Field camera setup and staged tests](docs/FIELD_CAMERAS.md) cover one to ten wired RTSP cameras, independent recording, delayed shared analysis and per-camera exports in **Live operations → Field cameras**. Each camera keeps recording through temporary catalog stalls. Operators can review unresolved crossings, export shift totals and verify local backups. See the [profile table](docs/HSR_CAPACITY.md#select-a-profile-on-an-analysis-system) to select the previous two-request profile or the older single-request detector. Batch four, extra review views and distributed workers are optional. Use **Compare Field Profiles (90s and 180s, GPU)** in VS Code to compare settings. Ten-camera real-time analysis and 24-hour field reliability are unverified.
 
 ## Test without a camera
 

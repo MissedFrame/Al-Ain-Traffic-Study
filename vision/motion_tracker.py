@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 import math
 from typing import Any, Iterable
 
@@ -34,8 +35,16 @@ _HEAVY_IOU = .65
 _HEAVY_AMBIGUITY_IOU = .45
 _HEAVY_STREAK = 3
 _HEAVY_SUSTAINED_GAP = .20
+_ESTABLISHED_HITS = 12
+_ESTABLISHED_SECONDS = .75
+_ESTABLISHED_ALTERNATE_HITS = 2
+_ESTABLISHED_IOU = .80
 _DIVIDER_MARGIN = .01
 _DIVIDER_EPSILON = 1e-12
+_DENSE_TENTATIVE_SECONDS = .20
+_DENSE_CENTER_LIMIT = .95
+_DENSE_GAP_PENALTY = .14
+_DENSE_RECOVERY_FLOOR = .25
 
 
 def validated_divider(points):
@@ -118,6 +127,51 @@ def _pairwise_iou(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return np.divide(intersection, union, out=np.zeros_like(intersection), where=union > 0)
 
 
+# Vehicles in a frame often share time steps and covariance histories. Cache
+# only the exact numeric transform, never a detection, identifier or mean.
+_OBSERVATION = np.eye(4, 8, dtype=np.float64)
+_NOISE = np.diag([0.012**2, 0.012**2, 0.02**2, 0.02**2])
+_IDENTITY = np.eye(8, dtype=np.float64)
+
+
+@lru_cache(maxsize=128)
+def _prediction_matrices(dt: float):
+    transition = np.eye(8, dtype=np.float64)
+    transition[:4, 4:] = np.eye(4) * dt
+    process = np.zeros((8, 8), dtype=np.float64)
+    for index, acceleration_variance in enumerate((0.45**2, 0.45**2, 0.12**2, 0.12**2)):
+        p = index
+        v = index + 4
+        process[p, p] = acceleration_variance * dt**4 / 4
+        process[p, v] = process[v, p] = acceleration_variance * dt**3 / 2
+        process[v, v] = acceleration_variance * dt**2
+    transition.setflags(write=False)
+    process.setflags(write=False)
+    return transition, process
+
+
+@lru_cache(maxsize=1024)
+def _correction_matrices(key: bytes):
+    covariance = np.frombuffer(key, dtype=np.float64).reshape(8, 8)
+    innovation_covariance = _OBSERVATION @ covariance @ _OBSERVATION.T + _NOISE
+    gain = covariance @ _OBSERVATION.T @ np.linalg.inv(innovation_covariance)
+    # Joseph form keeps the covariance symmetric/positive under roundoff.
+    residual = _IDENTITY - gain @ _OBSERVATION
+    updated = residual @ covariance @ residual.T + gain @ _NOISE @ gain.T
+    gain.setflags(write=False)
+    updated.setflags(write=False)
+    return gain, updated
+
+
+@lru_cache(maxsize=1024)
+def _position_inverse(key: bytes):
+    # Keep the same scalar SVD and gate arithmetic, even for close decisions.
+    cov = np.frombuffer(key, dtype=np.float64).reshape(2, 2)
+    inverse = np.linalg.pinv(cov + _NOISE[:2, :2])
+    inverse.setflags(write=False)
+    return inverse
+
+
 class MotionTracker:
     """Kalman motion prediction with class-gated global assignment.
 
@@ -131,7 +185,7 @@ class MotionTracker:
     def __init__(self, max_lost_seconds: float = 1.5, min_hits: int = 3,
                  min_confidence: float = 0.27, *, recovery_min_confidence: float | None = None,
                  confirmed_relative_center_limit: float | None = None, car_truck_continuity: bool = False,
-                 live_continuity: bool = False, live_divider=None):
+                 live_continuity: bool = False, live_divider=None, dense_traffic: bool = False):
         if not math.isfinite(max_lost_seconds) or max_lost_seconds <= 0:
             raise ValueError("max_lost_seconds must be finite and positive")
         if min_hits < 1:
@@ -148,9 +202,16 @@ class MotionTracker:
             raise ValueError("confirmed_relative_center_limit must be finite and positive")
         if type(car_truck_continuity) is not bool:
             raise ValueError("car_truck_continuity must be boolean")
+        if type(dense_traffic) is not bool:
+            raise ValueError("dense_traffic must be boolean")
+        self.dense_traffic = dense_traffic
         self.max_lost_seconds = float(max_lost_seconds)
         self.min_hits = int(min_hits)
         self.min_confidence = float(min_confidence)
+        # The field detector already returns these observations. They may
+        # extend a uniquely matched confirmed vehicle, never start a track.
+        if dense_traffic and recovery_min_confidence is None and min_confidence > _DENSE_RECOVERY_FLOOR:
+            recovery_min_confidence = _DENSE_RECOVERY_FLOOR
         self.recovery_min_confidence = recovery_min_confidence
         self.confirmed_relative_center_limit = confirmed_relative_center_limit
         self.car_truck_continuity = car_truck_continuity
@@ -170,13 +231,16 @@ class MotionTracker:
         self._last_allocated_id = 0
         self.configure_live(live_continuity, live_divider)
 
-    def configure_live(self, continuity, divider):
+    def configure_live(self, continuity, divider, *, experimental_heavy=False):
         if self._last_frame_id is not None:
             raise ValueError('Cannot change geometry or association policy during tracking')
         if type(continuity) is not bool or (continuity and self.car_truck_continuity):
             raise ValueError('Expected a boolean and a single cross-label policy')
+        if type(experimental_heavy) is not bool or (experimental_heavy and not continuity):
+            raise ValueError('The heavy comparison requires live continuity')
         self.live_divider = validated_divider(divider)
         self.live_continuity = continuity
+        self.experimental_heavy = experimental_heavy
 
     def _side(self, box):
         if not self.live_divider:
@@ -212,6 +276,14 @@ class MotionTracker:
             "max_tracks": self.max_tracks,
             "classes": sorted(CLASSES),
         }
+        if self.dense_traffic:
+            configuration["dense_traffic"] = dict(
+                policy_id="recent_motor_association_v1",
+                tentative_gap_seconds=_DENSE_TENTATIVE_SECONDS,
+                predicted_center_limit=_DENSE_CENTER_LIMIT,
+                max_gap_penalty=_DENSE_GAP_PENALTY,
+                recovery_motor_only=True,
+            )
         if self.recovery_min_confidence is not None:
             configuration["confirmed_recovery"] = {
                 "min_confidence": self.recovery_min_confidence,
@@ -239,6 +311,12 @@ class MotionTracker:
                 confirmed_only=True, requires_unique_cross_label_pair=True,
                 policy_id='bus_truck_v2', sustained_hits=_HEAVY_STREAK,
                 sustained_gap_seconds=_HEAVY_SUSTAINED_GAP)
+            if self.experimental_heavy:
+                configuration['bus_truck_continuity'].update(
+                    policy_id='experimental_heavy_v3', established_hits=_ESTABLISHED_HITS,
+                    established_age_seconds=_ESTABLISHED_SECONDS,
+                    established_alternate_hits=_ESTABLISHED_ALTERNATE_HITS,
+                    established_min_iou=_ESTABLISHED_IOU)
         if self.live_divider:
             configuration['divider'] = dict(points=list(self.live_divider), anchor='bottom_center',
                                              margin=_DIVIDER_MARGIN, boundary_epsilon=_DIVIDER_EPSILON)
@@ -280,6 +358,8 @@ class MotionTracker:
             if confidence < self.min_confidence:
                 if self.recovery_min_confidence is None or confidence < self.recovery_min_confidence:
                     continue
+                if self.dense_traffic and label not in _MOTOR_LABELS:
+                    continue
                 low_confidence.append(len(parsed))
             parsed.append((detection, measurement, box, label, confidence))
 
@@ -306,8 +386,10 @@ class MotionTracker:
             track.confidence = confidence
             track.box = box
             if self.live_continuity and track.label in _HEAVY_LABELS:
-                track.alternate_hits = (min(_HEAVY_STREAK, track.alternate_hits + 1)
-                                        if detection['label'] != track.label else 0)
+                alternate = detection['label'] != track.label
+                if self.experimental_heavy:
+                    alternate = alternate and detection['label'] in _HEAVY_LABELS
+                track.alternate_hits = min(_HEAVY_STREAK, track.alternate_hits + 1) if alternate else 0
             if self.live_divider:
                 track.divider_side = self._side(box) or track.divider_side
             track.hits += 1
@@ -354,7 +436,17 @@ class MotionTracker:
         if self.live_continuity:
             for track in self._tracks.values():
                 if track.track_id not in observed:
-                    track.alternate_hits = 0
+                    # A miss can preserve only a two-hit hint, never the
+                    # weaker IoU gate allowed for an uninterrupted streak.
+                    if (self.experimental_heavy and track.alternate_hits >= _ESTABLISHED_ALTERNATE_HITS
+                            and self._established(track)
+                            and (now - track.last_seen_time).total_seconds() <= _HEAVY_SUSTAINED_GAP
+                            and not any(label in _ROAD_LABELS and _intersection_over_union(
+                                track.state[:4], box) >= _HEAVY_AMBIGUITY_IOU
+                                for _, box, _, label, _ in parsed)):
+                        track.alternate_hits = _ESTABLISHED_ALTERNATE_HITS
+                    else:
+                        track.alternate_hits = 0
 
         # Unmatched valid detections start tentative tracks. At capacity, evict
         # the stalest tentative/lost track first; if all slots are live confirmed
@@ -434,15 +526,7 @@ class MotionTracker:
         # Bound a single numerical prediction step; track lifetime still uses
         # the true timestamp delta and expires before stale identities can persist.
         dt = min(dt, max(0.0, self.max_lost_seconds) + self.tentative_lost_seconds)
-        transition = np.eye(8, dtype=np.float64)
-        transition[:4, 4:] = np.eye(4) * dt
-        process = np.zeros((8, 8), dtype=np.float64)
-        for index, acceleration_variance in enumerate((0.45**2, 0.45**2, 0.12**2, 0.12**2)):
-            p = index
-            v = index + 4
-            process[p, p] = acceleration_variance * dt**4 / 4
-            process[p, v] = process[v, p] = acceleration_variance * dt**3 / 2
-            process[v, v] = acceleration_variance * dt**2
+        transition, process = _prediction_matrices(dt)
         track.state = transition @ track.state
         track.state[2:4] = np.maximum(track.state[2:4], 1e-4)
         track.covariance = transition @ track.covariance @ transition.T + process
@@ -450,17 +534,10 @@ class MotionTracker:
 
     @staticmethod
     def _correct(track: _Track, measurement: np.ndarray, now: datetime) -> None:
-        observation = np.zeros((4, 8), dtype=np.float64)
-        observation[:, :4] = np.eye(4)
-        noise = np.diag([0.012**2, 0.012**2, 0.02**2, 0.02**2])
-        innovation = measurement - observation @ track.state
-        innovation_covariance = observation @ track.covariance @ observation.T + noise
-        gain = track.covariance @ observation.T @ np.linalg.inv(innovation_covariance)
+        innovation = measurement - _OBSERVATION @ track.state
+        gain, covariance = _correction_matrices(track.covariance.tobytes())
         track.state = track.state + gain @ innovation
-        identity = np.eye(8, dtype=np.float64)
-        # Joseph form keeps the covariance symmetric/positive under roundoff.
-        residual = identity - gain @ observation
-        track.covariance = residual @ track.covariance @ residual.T + gain @ noise @ gain.T
+        track.covariance = covariance.copy()
         track.state[2:4] = np.maximum(track.state[2:4], 1e-4)
         track.last_seen_time = now
         track.state_time = now
@@ -554,6 +631,11 @@ class MotionTracker:
                 pairs.append((track, index))
         return pairs
 
+    @staticmethod
+    def _established(track):
+        return (track.hits >= _ESTABLISHED_HITS
+                and (track.last_seen_time - track.first_seen_time).total_seconds() >= _ESTABLISHED_SECONDS)
+
     def _continue_heavy(self, unmatched, parsed, observed, now):
         """Bridge bus/truck and high-overlap car/heavy flicker after ordinary assignment.
 
@@ -593,7 +675,9 @@ class MotionTracker:
                         and overlap[row, col] >= _VAN_IOU):
                     pairs.append((track, index))
             elif labels == _HEAVY_LABELS and (
-                    gap <= self.recent_overlap_seconds or track.alternate_hits >= _HEAVY_STREAK):
+                    gap <= self.recent_overlap_seconds or track.alternate_hits >= _HEAVY_STREAK
+                    or (self.experimental_heavy and track.alternate_hits == _ESTABLISHED_ALTERNATE_HITS
+                        and self._established(track) and overlap[row, col] >= _ESTABLISHED_IOU)):
                 pairs.append((track, index))
         return pairs
 
@@ -606,7 +690,16 @@ class MotionTracker:
         measured = np.asarray([parsed[index][1] for index in detection_indices], dtype=np.float64)
         iou = _pairwise_iou(predicted[:, None, :], measured[None, :, :])
         eligible = (costs < .9) & (iou >= _RECOVERY_IOU)
-        if observed:
+        if self.dense_traffic:
+            # Include pending births and alternate raw motor labels. Detector
+            # flicker must not create a second weak car observation for a
+            # truck already present in the primary set.
+            primary = [box for _, box, _, label, score in parsed
+                       if label in _MOTOR_LABELS and score >= self.min_confidence]
+            if primary:
+                duplicates = _pairwise_iou(measured[:, None, :], np.asarray(primary)[None, :, :])
+                eligible &= ~(duplicates >= _RECOVERY_IOU).any(axis=1)[None, :]
+        elif observed:
             primary = np.asarray([_box_measurement(row[1])[0] for row in observed.values()])
             primary_labels = np.asarray([row[0]['label'] for row in observed.values()])
             labels = np.asarray([parsed[index][3] for index in detection_indices])
@@ -631,11 +724,11 @@ class MotionTracker:
         # operations. This avoids Python work for every candidate pair while
         # preserving the existing gates and cost matrix for Hungarian matching.
         predicted = np.asarray([track.state[:4] for track in tracks], dtype=np.float64)
-        covariances = np.asarray([
-            track.covariance[:2, :2] + np.diag([0.012**2, 0.012**2])
-            for track in tracks
-        ], dtype=np.float64)
-        inverses = np.asarray([np.linalg.pinv(covariance) for covariance in covariances])
+        if self.dense_traffic:
+            covariances = np.asarray([t.covariance[:2, :2] for t in tracks], dtype=np.float64)
+            inverses = np.linalg.pinv(covariances + _NOISE[:2, :2])
+        else:
+            inverses = np.asarray([_position_inverse(t.covariance[:2, :2].tobytes()) for t in tracks])
         ages = np.asarray([
             max(0.0, (now - track.last_seen_time).total_seconds()) for track in tracks
         ], dtype=np.float64)
@@ -697,6 +790,21 @@ class MotionTracker:
         size_cost = np.minimum(np.abs(np.log(size_ratio)) / math.log(9.0), 1.0)
         overlap_score = np.maximum(predicted_iou, np.where(recent_overlap, last_box_iou, 0.0))
         pair_costs = 0.62 * distance_cost + 0.28 * (1.0 - overlap_score) + 0.10 * size_cost
+        if self.dense_traffic:
+            # Tentative motion has little history and covariance grows during
+            # gaps. In a queue this can make a neighbouring motorist cheap to
+            # claim. Gate on predicted displacement in box units and reserve
+            # long-gap recovery for confirmed trajectories.
+            motor = np.asarray([t.label in _MOTOR_LABELS for t in tracks])[:, None]
+            scale = np.maximum(predicted[:, None, 2:4], measurements[None, :, 2:4])
+            close = np.all(np.abs(delta) <= _DENSE_CENTER_LIMIT * scale, axis=2)
+            recent = ages[:, None] <= _DENSE_TENTATIVE_SECONDS
+            eligible &= ~motor | ((confirmed | recent) & close)
+            # Prefer a recently observed vehicle in otherwise close matches.
+            # Decay smoothly to avoid swapping IDs at a single time boundary.
+            age_cost = np.clip((ages[:, None] - self.recent_overlap_seconds)
+                               / self.stale_track_gate_after_seconds, 0., 1.)
+            pair_costs += motor * _DENSE_GAP_PENALTY * age_cost
         costs[eligible] = pair_costs[eligible]
         return costs
 

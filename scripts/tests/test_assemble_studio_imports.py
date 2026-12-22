@@ -375,6 +375,12 @@ class StudioProcessPolicyTests(unittest.TestCase):
         self.assertEqual(check_policy(run, 'uvh26'), 'uvh26')
         with self.assertRaisesRegex(ValueError, 'UVH-26 recording classification is unavailable'):
             check_policy(run, 'adaptive')
+        for index, policy in enumerate(PILOT['UVH26_POLICIES']):
+            save(policy)
+            self.assertEqual(check_policy(run, PILOT['DEFAULT_UVH26_POLICY']), policy)
+            for older in PILOT['UVH26_POLICIES'][:index]:
+                with self.subTest(policy=policy, older=older), self.assertRaisesRegex(ValueError, 'unavailable'):
+                    check_policy(run, older)
         manifest.write_text('{}', encoding='utf-8')
         with self.assertRaisesRegex(ValueError, 'does not match the sealed run'):
             check_policy(run, 'adaptive')

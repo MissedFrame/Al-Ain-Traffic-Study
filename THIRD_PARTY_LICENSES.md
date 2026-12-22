@@ -9,6 +9,8 @@ The current selected detector is YOLOv8n on OpenVINO CPU, as recorded in
 `models/active-model.json`; historical medium/GPU descriptions below are retained
 for provenance and do not select an active runtime.
 
+The optional field-camera `overhead` comparison uses the [EdgeFirst VisDrone YOLOv8n detector](https://huggingface.co/EdgeFirst/visdrone-yolov8-det) (AGPL-3.0 on the model card). The setup task fetches only [the 640 FP32 ONNX file](https://huggingface.co/EdgeFirst/visdrone-yolov8-det/blob/fe0657ddd8a2f678e5596e15efb9189aac198d1b/640/onnx/visdrone-yolov8n-det-fp32-640.onnx) from revision `fe0657ddd8a2f678e5596e15efb9189aac198d1b`. SHA-256 is `9fcba665e90280a903e96decf7d527a48e550519c40817d4eb3923f86f53ca87`. The weights and VisDrone dataset are excluded from the source checkout. Check upstream terms for your deployment.
+
 - **OpenTrafficCam OTVision v0.7.2**: GPL-3.0-only; source is pinned in `third_party/OTVision`.
 - **OpenTrafficCam OTAnalytics v0.7.5**: GPL-3.0-only; Windows release source and license are in `third_party/OTAnalytics`.
 - **OTVision CPU inference extra**: includes Ultralytics 8.3.159, licensed AGPL-3.0. If we distribute or host an integrated derivative, the conservative plan is to release the corresponding source under AGPL-3.0 and meet its source-offer requirements. Do not add proprietary restrictions to covered code.

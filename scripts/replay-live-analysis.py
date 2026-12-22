@@ -33,7 +33,7 @@ def p95(values):
 
 
 @contextmanager
-def isolated_worker(proc, seconds, preview):
+def isolated_worker(proc, seconds, preview, *, previous=False):
     """On interruption, close only the process tree that this run created."""
     job = None
     watchdog = threading.Timer(seconds+240, proc.kill)
@@ -43,7 +43,11 @@ def isolated_worker(proc, seconds, preview):
         watchdog.start()
         if preview.store:
             preview.store.open()
-            preview.begin(preview.session)
+            if previous:
+                from vision.live_uvh import LEGACY_POLICY_ID
+                preview.begin(preview.session, policy_id=LEGACY_POLICY_ID)
+            else:
+                preview.begin(preview.session)
         yield
     finally:
         watchdog.cancel()
@@ -62,11 +66,20 @@ def digest(path):
 
 
 def replay(seconds, mode, hz, limit=None, *, divider=None, continuity=False, size=640, preview_hz=None,
-           profile='standard'):
+           profile='standard', comparison=False, source_file=None, source_frames=None, progress=None,
+           previous=False, evidence_review=False):
+    if evidence_review and (previous or comparison or profile != 'review' or mode != 'gpu'
+                            or not continuity or size != 640 or hz != 10):
+        raise ValueError('Evidence review requires its own 10 Hz GPU replay with standard tracking')
+    if previous and (profile != 'standard' or comparison or mode != 'gpu'):
+        raise ValueError('Previous matching is only available for standard GPU replays')
+    if comparison and (profile != 'review' or mode != 'gpu' or not continuity or size != 640 or hz != 10):
+        raise ValueError('Comparison requires the square 10 Hz review profile with continuity')
     if profile != 'standard' and (size != 640 or mode != 'gpu'):
         raise ValueError('Candidate profiles require --mode gpu --size 640')
     sid = str(uuid4())
-    clip = ROOT / f'output/vision/road-traffic-demo/road-traffic-demo-first-{seconds}-seconds.mp4'
+    clip = source_file or ROOT / f'output/vision/road-traffic-demo/road-traffic-demo-first-{seconds}-seconds.mp4'
+    expected_frames = source_frames if source_file else {90:2251,180:4501}.get(seconds)
     if not clip.is_file():
         raise FileNotFoundError(f'Missing local demo clip: {clip}')
     with clip.open('rb') as media:
@@ -114,13 +127,26 @@ def replay(seconds, mode, hz, limit=None, *, divider=None, continuity=False, siz
     image_count = 0
     last_pts = None
     latencies, times, scoring, events = [], [], [], []
+    review_samples = []
     stages = defaultdict(list)
     metrics, runtime, final, last = {}, {}, None, {}
     print(f'Start {seconds}s {mode} {dest}', flush=True)
+    env = worker_environment(evidence)
+    env.pop('TRAFFIC_EVIDENCE_REVIEW', None)
+    if evidence_review:
+        env['TRAFFIC_EVIDENCE_REVIEW'] = '1'
+    env.pop('TRAFFIC_UVH_LEGACY_MATCHING', None)
+    if previous:
+        env['TRAFFIC_UVH_LEGACY_MATCHING'] = '1'
+    for flag in ('TRAFFIC_COMPARE_UVH', 'TRAFFIC_COMPARE_MOTION'):
+        env.pop(flag, None)
+        if comparison:
+            env[flag] = '1'
+    next_update = 0
     with (dest/'worker.log').open('wb') as err, (dest/'observations.ndjson').open('w', encoding='utf8') as trace, \
-            subprocess.Popen(cmd, cwd=ROOT, env=worker_environment(evidence), stdout=subprocess.PIPE,
+            subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE,
                              stderr=err, stdin=subprocess.DEVNULL) as proc:
-        with isolated_worker(proc, seconds, preview):
+        with isolated_worker(proc, seconds, preview, previous=previous):
             for line in proc.stdout:
                 raw = json.loads(line)
                 if raw['session_id'] != sid:
@@ -138,6 +164,9 @@ def replay(seconds, mode, hz, limit=None, *, divider=None, continuity=False, siz
                     if preview.enabled:
                         preview.frame(f)
                     pts = raw['source_time']['relative_seconds']
+                    if progress and pts >= next_update:
+                        progress(pts, len(times)+1)
+                        next_update = pts + 2
                     if last_pts is not None:
                         max_gap = max(max_gap, pts-last_pts)
                         if pts-last_pts > LINE['max_gap_seconds'] + .000001:
@@ -174,6 +203,14 @@ def replay(seconds, mode, hz, limit=None, *, divider=None, continuity=False, siz
                     raw.pop('image_jpeg_base64', None)
                     last = raw
                 elif raw['type'] == 'live_uvh':
+                    sample = raw.pop('review_sample', None)
+                    if sample is not None:
+                        if (not evidence_review or len(sample) != 2 or type(sample[0]) is not int
+                                or sample[0] <= (review_samples[-1][0] if review_samples else 0)
+                                or (sample[1] is not None and
+                                    (type(sample[1]) is not int or not 0 < sample[1] <= sample[0]))):
+                            raise ValueError('Invalid scored frame record')
+                        review_samples.append(sample)
                     if preview.enabled:
                         preview.packet(raw)
                     final = raw['state']
@@ -188,14 +225,19 @@ def replay(seconds, mode, hz, limit=None, *, divider=None, continuity=False, siz
                 trace.write(json.dumps(raw, separators=(',',':'))+'\n')
             if proc.wait(timeout=15):
                 raise RuntimeError(f'Worker failed, see {dest}/worker.log')
-    if len(times)<2 or (not limit and last['frame_id'] != {90:2251,180:4501}[seconds]):
+    if len(times)<2 or (not limit and last['frame_id'] != expected_frames):
         raise RuntimeError('Incomplete simulated feed')
     if (not runtime or last['source_frames_decoded'] != len(times) + last['frames_replaced']) and not limit:
         raise RuntimeError('Frame ledger did not reconcile')
     elapsed = times[-1]-times[0]
     if not limit and abs(elapsed-seconds)>max(seconds*.05, 2):
         raise RuntimeError(f'Invalid pacing: {elapsed}')
-    if mode!='control' and (not metrics.get('scored') or metrics.get('errors') or final!='stopped'):
+    # A drained benchmark may have no confirmed vehicles to submit. Preserve
+    # that coverage failure separately from an unavailable or failed model.
+    empty_benchmark = (source_file is not None and not confirmed and not events
+                       and metrics.get('sampled') == 0 and metrics.get('untimed') == 0)
+    if mode!='control' and ((not metrics.get('scored') and not empty_benchmark)
+                            or metrics.get('errors') or final!='stopped'):
         raise RuntimeError(f'Incomplete classification: {dest}')
     journal = preview.store.snapshot()['storage'] if preview.store else None
     if journal and (any(journal[k] for k in ('pending','dropped','conflicts','error'))
@@ -233,7 +275,17 @@ def replay(seconds, mode, hz, limit=None, *, divider=None, continuity=False, siz
         class_latency_p95_ms=p95(scoring), first_class_p95_ms=p95([(v-confirmed[k])*1000 for k,v in first_class.items() if k in confirmed]),
         test_camera=preview.camera_id, storage=journal, final_state=final, metrics=metrics,
         picture_quality=preview.picture.snapshot())
-    record['live_profile'] = profile
+    record['live_profile'] = ('evidence_review' if evidence_review else 'comparison' if comparison
+                              else 'previous' if previous else profile)
+    if evidence_review:
+        if len(review_samples) != metrics['scored'] or runtime.get('review_queue_frames') != 2:
+            raise RuntimeError('Incomplete review sampling ledger')
+        record['evidence_sample_ids'] = [sid for sid, _ in review_samples]
+        record['review_selection'] = dict(
+            queue_frames=runtime['review_queue_frames'],
+            deferred=sum(original is not None for _, original in review_samples),
+            replacements=[dict(original=original, selected=selected)
+                          for selected, original in review_samples if original is not None and selected != original])
     if evidence is not None:
         if not evidence.is_file() or (metrics['scored'] and events and not evidence.stat().st_size):
             raise RuntimeError(f'Missing review evidence in {dest}')

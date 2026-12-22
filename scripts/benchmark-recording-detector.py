@@ -49,12 +49,18 @@ def native_clock(source_time):
     return tuple(source_time[key] for key in ('pts', 'time_base_num', 'time_base_den'))
 
 
-def saved_trace(path, run, frame_count):
+def saved_trace(path, run, frame_count, *, signature=None):
     """Verify the original worker trace and read an exact chronological prefix."""
     digest = sha256()
     clocks, signatures = [], []
+    import gzip
+    archive = path.with_suffix('.ndjson.gz')
+    if archive.exists():
+        if path.exists():
+            raise ValueError('Ambiguous worker evidence')
+        path = archive
     before = sealed._owned(path)
-    with path.open('rb') as stream:
+    with (gzip.open(path, 'rb') if path == archive else path.open('rb')) as stream:
         header = stream.readline()
         digest.update(header)
         ready = json.loads(header)
@@ -73,7 +79,7 @@ def saved_trace(path, run, frame_count):
                     clock[0] <= clocks[-1][0] if clocks else clock[0] != run['first_pts']):
                 raise ValueError('Saved worker trace does not match the native recording timeline')
             clocks.append(clock)
-            signatures.append(frame_signature(frame['objects']))
+            signatures.append(signature(frame) if signature else frame_signature(frame['objects']))
     if (len(clocks) != frame_count or sealed._owned(path) != before or
             digest.hexdigest() != run['worker_trace_sha256']):
         raise ValueError('Worker trace differs from the sealed completed run')

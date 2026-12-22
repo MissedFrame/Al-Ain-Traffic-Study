@@ -16,10 +16,13 @@ from time import perf_counter
 from study_classification.recording_uvh26 import UVH26_MODEL, uvh26_review_flag
 from study_classification.recording_visual_classification import MOTOR_LABELS
 from study_classification.uvh26_matching import classify_track, match_frame, matching_policy
+from study_classification.uvh26_revised import REVISED_POLICY
 from vision.live_uvh_child import MAX_FRAME_BYTES
 
 
-POLICY_ID = 'uvh26_live_query_aware_v2'
+ARCHIVED_POLICY_ID = 'uvh26_live_query_aware_v1'
+LEGACY_POLICY_ID = 'uvh26_live_query_aware_v2'
+POLICY_ID = 'uvh26_live_query_aware_v3'
 MAX_VIEWS = 128
 MAX_TRACKS = 2048
 MAX_WAIT_S = .3
@@ -30,8 +33,10 @@ MATCHING = matching_policy()
 def policy_sha256(hz, policy_id=POLICY_ID):
     policy = dict(policy_id=policy_id, hz=hz, matching=MATCHING, query_aware=True,
                   max_views=MAX_VIEWS, expire_us=EXPIRE_US, queue_deadline_ms=round(MAX_WAIT_S * 1000))
-    if policy_id == POLICY_ID:
+    if policy_id in (LEGACY_POLICY_ID, POLICY_ID):
         policy['endpoint'] = 'extend_same_class_if_short_v1'
+    if policy_id == POLICY_ID:
+        policy['same_query_dominance'] = REVISED_POLICY
     return sha256(json.dumps(policy, sort_keys=True, separators=(',', ':')).encode('ascii')).hexdigest()
 
 
@@ -47,6 +52,8 @@ class _Frame:
     height: int
     width: int
     disagreements: frozenset[int] = frozenset()
+    non_heavy: frozenset[int] = frozenset()
+    deferred_from: int | None = None
 
 
 @dataclass
@@ -182,9 +189,12 @@ class DelayDetector:
 class _Cuda:
     """Exactly one request in flight over private pipes, framed by native frame ID."""
 
-    def __init__(self, root, *, review=False):
+    startup_timeout = 240
+
+    def __init__(self, root, *, review=False, legacy=False):
         self.root = root
         self.review = review
+        self.legacy = legacy
         self.process = self.job = None
         self.deadline = math.inf
         self.done = threading.Event()
@@ -196,6 +206,11 @@ class _Cuda:
                 return
 
     def start(self):
+        self.launch()
+        self.wait_ready()
+
+    def launch(self):
+        """Start the child with its own GPU environment and a bounded watchdog."""
         from backend.src.traffic_api.process_job import ProcessJob
         from backend.src.traffic_api.python_runtime import python_command
 
@@ -207,15 +222,22 @@ class _Cuda:
         cmd = python_command(python, ['-m', 'vision.live_uvh_child'])
         if self.review:
             cmd.append('--review')
+        elif self.legacy:
+            cmd.append('--legacy-matching')
         env = dict(os.environ, CUDA_VISIBLE_DEVICES='0', OMP_NUM_THREADS='1', MKL_NUM_THREADS='1',
                    HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1')
         self.process = subprocess.Popen(cmd, cwd=self.root, env=env, stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         self.job = ProcessJob(self.process)
-        # A cold Torch import can exceed a minute on a busy host.
-        self.deadline = perf_counter() + 150
+        # A cold Torch import plus model initialization exceeded 170 s on the
+        # field host. Only the initial handshake gets this budget. Predict
+        # retains its five-second deadline and the job closes on cancellation.
+        self.deadline = perf_counter() + self.startup_timeout
         threading.Thread(target=self._watch, daemon=True, name='uvh-watchdog').start()
+
+    def wait_ready(self):
+        """Do not admit work until the child confirms its exclusive reservation."""
         status = self.process.stdout.readline(64).rstrip(b'\r\n')
         if status == b'busy':
             raise BlockingIOError('GPU in use')
@@ -258,7 +280,7 @@ class _Cuda:
 class LiveUVH:
     """Single producer, single consumer. One replaceable pending source frame."""
 
-    def __init__(self, root, session_id, emit, *, hz=10, detector=None):
+    def __init__(self, root, session_id, emit, *, hz=10, detector=None, simulate_live=False):
         if type(hz) is not int or hz not in (5, 10):
             raise ValueError('Live UVH-26 supports 5 or 10 Hz')
         self.session_id, self.emit, self.hz = session_id, emit, hz
@@ -269,14 +291,33 @@ class LiveUVH:
         self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._run, daemon=True, name='live-uvh')
         self._review_path = os.environ.get('TRAFFIC_UVH_REVIEW_PATH') if detector is None else None
+        self._compare = bool(simulate_live and self._review_path
+                             and os.environ.get('TRAFFIC_COMPARE_UVH') == '1')
+        # A replay can explicitly benchmark v2. A real camera never inherits
+        # the historical matcher, even when started from the same terminal.
+        self._legacy = bool(simulate_live and detector is None
+                            and os.environ.get('TRAFFIC_UVH_LEGACY_MATCHING') == '1')
+        self._evidence_review = bool(simulate_live and self._review_path
+                                     and os.environ.get('TRAFFIC_EVIDENCE_REVIEW') == '1')
+        if self._evidence_review and (self._legacy or self._compare):
+            raise ValueError('Evidence review cannot mix replay policies')
+        self._sampler = None
+        if self._evidence_review:
+            if hz != 10:
+                raise ValueError('Evidence review requires 10 Hz')
+            from vision.review_sampler import ReviewSampler
+            self._sampler = ReviewSampler()
         self._root = Path(root)
-        self._detector = detector if detector is not None else _Cuda(self._root, review=bool(self._review_path))
+        self._detector = detector if detector is not None else _Cuda(
+            self._root, review=bool(self._review_path) and not self._evidence_review, legacy=self._legacy)
         self._votes = _Votes(session_id)
         self._pending = None
         self._generation = 0
         self._epoch = self._last_bin = None
         self._stamp = -1
-        self._policy_id = POLICY_ID if detector is None else 'uvh26_delay_test_v1'
+        self._policy_id = LEGACY_POLICY_ID if self._legacy else POLICY_ID
+        if detector is not None:
+            self._policy_id = 'uvh26_delay_test_v1'
         self._model_sha = UVH26_MODEL['checkpoint_sha256'] if detector is None else '0'*64
         self._digest = policy_sha256(hz, self._policy_id)
         self.metrics = dict(hz=hz, sampled=0, scored=0, dropped=0, untimed=0, errors=0,
@@ -285,16 +326,20 @@ class LiveUVH:
     def start(self):
         self._thread.start()
 
-    def _send(self, state, rows=(), *, error=None):
+    def _send(self, state, rows=(), *, error=None, sample=None):
         for offset in range(0, max(1, len(rows)), 50):
             self.emit(dict(type='live_uvh', session_id=self.session_id, state=state,
                            policy_id=self._policy_id, policy_sha256=self._digest,
                            model_sha256=self._model_sha, **({'error': error} if error else {}),
-                           updates=list(rows[offset:offset+50]), metrics=self.metrics.copy()))
+                           updates=list(rows[offset:offset+50]), metrics=self.metrics.copy(),
+                           **({'review_sample': [sample.frame_id, sample.deferred_from]}
+                              if self._sampler and sample is not None and offset == 0 else {})))
 
     def _reset(self, epoch):
         self._generation += 1
         self._epoch, self._stamp, self._last_bin = epoch, -1, None
+        if self._sampler:
+            self._sampler = type(self._sampler)()
         if self._pending is not None:
             self.metrics['dropped'] += 1
             self._pending = None
@@ -324,10 +369,11 @@ class LiveUVH:
                 return
             self._stamp = stamp
             bucket = stamp * self.hz // 1_000_000
-            if bucket == self._last_bin:
+            if bucket == self._last_bin and not self._sampler:
                 return
             objects = {}
             disagreements = set()
+            non_heavy = set()
             for obj in metadata['objects']:
                 if obj.get('confirmed') is not True or obj.get('observed') is not True:
                     continue
@@ -335,22 +381,41 @@ class LiveUVH:
                 box = tuple(obj['box'])
                 if session == self.session_id and box[0] < box[2] and box[1] < box[3]:
                     objects[int(key)] = obj['label'], box
+                    if self._evidence_review and obj.get('detector_label') not in ('truck','bus'):
+                        non_heavy.add(int(key))
                     if (self._review_path and obj.get('detector_label')
                             and obj['label'] != obj['detector_label']):
                         disagreements.add(int(key))
-            if not any(label in MOTOR_LABELS for label, _ in objects.values()):
+            replace_id = None
+            if self._sampler:
+                waiting = self._sampler.deadline is not None
+                take, replace_id = self._sampler.observe(stamp, objects, bucket == self._last_bin,
+                                                          self._pending, perf_counter())
+                if waiting:
+                    self._wake.set()
+                if not take:
+                    return
+            elif not any(label in MOTOR_LABELS for label, _ in objects.values()):
                 return
             self._last_bin = bucket
-            self.metrics['sampled'] += 1
+            if replace_id is None:
+                self.metrics['sampled'] += 1
             if (not self.ready.is_set() or bgr.nbytes > MAX_FRAME_BYTES or bgr.dtype.name != 'uint8'
                     or bgr.shape != (metadata['height'], metadata['width'], 3)):
-                self.metrics['dropped'] += 1
+                if self._sampler:
+                    self._sampler.release()
+                if replace_id is None:
+                    self.metrics['dropped'] += 1
                 return
-            if self._pending is not None:
+            admitted = self._pending.admitted if replace_id is not None else perf_counter()
+            if self._pending is not None and replace_id is None:
                 self.metrics['dropped'] += 1
                 self._pending = None
-            self._pending = _Frame(self._generation, epoch, metadata['frame_id'], stamp, perf_counter(),
-                                   objects, bgr.tobytes(), *bgr.shape[:2], frozenset(disagreements))
+            if self._sampler and self._sampler.deadline is not None:
+                replace_id = metadata['frame_id']
+            self._pending = _Frame(self._generation, epoch, metadata['frame_id'], stamp, admitted,
+                                   objects, bgr.tobytes(), *bgr.shape[:2], frozenset(disagreements),
+                                   frozenset(non_heavy), replace_id)
             self._wake.set()
         except Exception:
             self.metrics['errors'] += 1
@@ -364,7 +429,12 @@ class LiveUVH:
             if self._review_path:
                 from vision.live_uvh_review import ReviewVotes, open_review
                 stream = open_review(self._root, self._review_path)
-                self._votes = ReviewVotes(self.session_id, stream, hz=self.hz)
+                if self._evidence_review:
+                    from vision.evidence_votes import EvidenceVotes
+                    self._votes = EvidenceVotes(self.session_id, stream, hz=self.hz)
+                else:
+                    self._votes = ReviewVotes(self.session_id, stream, hz=self.hz, adaptive=self._compare,
+                                              legacy=self._legacy)
             started = perf_counter()
             self._detector.start()
             self.metrics['load_ms'] = round((perf_counter() - started) * 1000)
@@ -405,10 +475,18 @@ class LiveUVH:
         generation = previous_dropped = 0
         completions = deque(maxlen=24)
         last_status = perf_counter()
+        timeout = .25
         while True:
-            self._wake.wait(.25)
+            self._wake.wait(timeout)
             with self._lock:
                 self._wake.clear()
+                timeout = .25
+                if self._sampler and self._pending is not None:
+                    delay = self._sampler.remaining(perf_counter())
+                    if delay and not self._stop.is_set():
+                        timeout = delay
+                        continue
+                    self._sampler.release()
                 frame, self._pending = self._pending, None
                 if generation != self._generation:
                     self._votes.clear()
@@ -447,7 +525,7 @@ class LiveUVH:
                 self.metrics['scored_hz'] = round((len(completions)-1) / (now-completions[0]), 2)
             degraded = self.metrics['dropped'] > previous_dropped or self.metrics['latency_ms'] > 300
             previous_dropped = self.metrics['dropped']
-            self._send('degraded' if degraded else 'running', rows)
+            self._send('degraded' if degraded else 'running', rows, sample=frame)
             if self._stop.is_set() and self._pending is None:
                 return
 

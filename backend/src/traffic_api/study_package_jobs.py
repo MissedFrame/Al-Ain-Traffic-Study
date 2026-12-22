@@ -172,21 +172,40 @@ class PackageJobs:
                 lease.release();raise
 
     def _run(self,record,document,lease,cancel):
+        # Publish terminal state and release admission under the same guard.
+        # A polling owner must never return a terminal job while its worker
+        # still needs that owner's guard to unlock the package directory.
+        record = dict(record)
+        failure = None
         try:
-            record=dict(record);record['state']='running';self._save(record)
-            with cancellation_scope(cancel):manifest=self.generate(document,package_id=record['package_id'])
-            record.update(state='completed',manifest=manifest,error=None);self._save(record)
+            record["state"] = "running"
+            self._save(record)
+            with cancellation_scope(cancel):
+                manifest = self.generate(document, package_id=record["package_id"])
         except BaseException as error:
-            record.update(state='interrupted' if isinstance(error,InterruptedError) else 'failed',manifest=None,
-                error='Package export interrupted; retained snapshot evidence is preserved.' if isinstance(error,InterruptedError) else
-                    ('Package validation failed: '+str(error)[:240] if isinstance(error,ValueError) else 'Package export/storage failed. Retained artifacts may require reconciliation.'))
-            try:self._save(record)
-            except (OSError,ValueError):pass  # Next explicit GET detects the released orphan lease.
-        finally:
-            # Keep the tiny last-owner record. Releasing the OS lease is the
-            # authoritative liveness signal; avoiding unlink closes a reader race.
-            with self.guard:
-                lease.release();self.thread=None;self.cancel=None
+            failure = error
+        with self.guard:
+            try:
+                if failure is None:
+                    record.update(state="completed", manifest=manifest, error=None)
+                    try:
+                        self._save(record)
+                        return
+                    except BaseException as error:
+                        failure = error
+                interrupted = isinstance(failure, InterruptedError)
+                message = ("Package export interrupted; retained snapshot evidence is preserved."
+                           if interrupted else "Package validation failed: " + str(failure)[:240]
+                           if isinstance(failure, ValueError) else
+                           "Package export/storage failed. Retained artifacts may require reconciliation.")
+                record.update(state="interrupted" if interrupted else "failed", manifest=None, error=message)
+                try:
+                    self._save(record)
+                except (OSError, ValueError):
+                    pass  # Next explicit GET detects the released orphan lease.
+            finally:
+                lease.release()
+                self.thread = self.cancel = None
 
     def close(self,*,cancel=True,timeout=10):
         """Stop admission; cancel=True requests cooperative interruption, False only waits."""

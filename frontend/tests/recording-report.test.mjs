@@ -99,6 +99,26 @@ test('pilot classes require the same observed motor cohort and preserve genuine 
   }
 })
 
+test('Revised and previous UVH-26 reports require valid processing evidence before export', () => {
+  for (const policy_id of ['uvh26_revised_matching_v1', 'uvh26_query_aware_v1']) {
+    const read = processing => decodePreview({ ...preview, results_sha256: hash, automatic_classification: {
+      state: 'exploratory', model_id: 'uvh26', policy_id, observed_facts_sha256: preview.observed_facts_sha256,
+      counts: { LV: 1498, MV: 0, HV: 35, MC: 0, UNKNOWN: 35 }, processing,
+    } }, run, whole)
+    const evidence = { first_frames: 42, recovery_frames: 13, first_ms: 400, recovery_ms: 200 }
+    const result = read(evidence)
+    assert.equal(result.automatic_classification.policy_id, policy_id)
+    assert.deepEqual({ ...result.automatic_classification.processing }, { frames: 55, recoveryFrames: 13, milliseconds: 600 })
+    assert.equal(canPinResults(result), true)
+    for (const invalid of [undefined, {}, { ...evidence, recovery_ms: -10 }, { ...evidence, first_ms: Number.MAX_SAFE_INTEGER },
+      { ...evidence, first_frames: 3.2 }, { ...evidence, recovery_frames: summary.observed_frames }]) {
+      const unavailable = read(invalid)
+      assert.equal(unavailable.automatic_classification.state, 'unverified')
+      assert.equal(canPinResults(unavailable), false)
+    }
+  }
+})
+
 test('whole-range jobs reconcile unresolved, interrupted and frozen responses without widening download scope', () => {
   assert.equal(decodeJob(queued, run, job).start_us, null)
   assert.equal(decodeJob({...queued, state:'interrupted', error:'recording_report_interrupted'}, run, job).state, 'interrupted')

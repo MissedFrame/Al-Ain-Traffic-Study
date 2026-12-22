@@ -99,6 +99,22 @@ class ReviewQueuePaginationTests(unittest.TestCase):
     def test_file_queue_uses_last_returned_track_after_rollback(self):
         self._assert_pagination(self._file_queue())
 
+    def test_live_review_has_constant_query_count(self):
+        queue = self._closed_live_queue()
+        statements = []
+
+        def count(connection, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+
+        event.listen(self.engine, 'before_cursor_execute', count)
+        self.addCleanup(event.remove, self.engine, 'before_cursor_execute', count)
+        for size in (1, 4, 25, 100):
+            with self.subTest(limit=size):
+                statements.clear()
+                page = queue(self.run_id, limit=size)
+                self.assertEqual(len(page['items']), min(size, len(self.track_ids)))
+                self.assertEqual(len(statements), 4)
+
     def test_file_queue_reads_heads_counts_and_evidence_once_for_the_page(self):
         queue = self._file_queue()
         statements = []

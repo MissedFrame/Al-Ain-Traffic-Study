@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from postgres_test_helper import isolated_postgres_schema
 from traffic_api.models import (
@@ -171,6 +171,26 @@ class RegistryApiTests(unittest.TestCase):
         with self.session_factory() as session:
             active_ids = session.scalars(select(Camera.id).where(Camera.is_active.is_(True))).all()
         self.assertEqual(active_ids, [UUID(first["id"])])
+
+    def test_viewers_share_aggregate_but_receive_fresh_queue_alerts(self):
+        queries = []
+
+        def record(connection, cursor, statement, parameters, context, executemany):
+            if 'GROUP BY vehicle_tracks.observed_label' in statement:
+                queries.append(statement)
+
+        event.listen(self.engine, 'before_cursor_execute', record)
+        self.addCleanup(event.remove, self.engine, 'before_cursor_execute', record)
+        first = self.client.get('/api/registry/status').json()['persistence']
+        self.assertFalse(first['disk_warning'])
+        self.persistence.update(disk_warning=True, outbox_warning=True, outbox_seconds_remaining=35,
+                                disk_free_bytes='private path')
+        second = self.client.get('/api/registry/status').json()['persistence']
+        self.assertTrue(second['disk_warning'])
+        self.assertTrue(second['outbox_warning'])
+        self.assertEqual(second['outbox_seconds_remaining'], 35)
+        self.assertIsNone(second['disk_free_bytes'])
+        self.assertEqual(len(queries), 1)
 
     def test_tracks_are_filtered_paginated_and_keep_generic_labels(self):
         site = self.create_site()

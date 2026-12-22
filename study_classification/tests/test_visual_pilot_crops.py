@@ -44,8 +44,12 @@ class VisualPilotCropTests(unittest.TestCase):
         write('worker-ready', ready)
         write('close-receipt', {'completed': True})
         write('drain-receipt', {'state': 'drained'})
-        write('status', status)
-        self.assertEqual(pilot._sealed_run(root)[0]['recording_execution_profile'], profile)
+        for policy in ('adaptive', 'uvh26', 'uvh26_query_aware', 'uvh26_revised_matching'):
+            with self.subTest(policy=policy):
+                manifest['recording_pilot_policy'] = status['recording_pilot_policy'] = policy
+                status['run_manifest_sha256'] = write('manifest', manifest)
+                write('status', status)
+                self.assertEqual(pilot._sealed_run(root)[0]['recording_execution_profile'], profile)
         manifest['recording_execution_profile'] = {**profile, 'runtime_manifest_sha256': 'e' * 64}
         status['run_manifest_sha256'] = write('manifest', manifest)
         write('status', status)
@@ -169,6 +173,32 @@ class VisualPilotCropTests(unittest.TestCase):
             yield pts, {source_id: {'label': label, 'tracked_label': label, 'confidence': .82 if pts == 0 else .61,
                                     'box': box[:], 'confirmed': confirmed, 'observed': observed}
                         for source_id, label, box, confirmed, observed in rows}
+
+    def test_shared_video_accepts_only_historical_handle_timestamp_drift(self):
+        media = self.root / 'runs' / 'first' / 'retained-input.mp4'
+        media.parent.mkdir(parents=True)
+        data = b'fixture media'
+        digest = hashlib.sha256(data).hexdigest()
+        master = self.root / 'media' / 'sha256' / (digest + '.mp4')
+        master.parent.mkdir(parents=True)
+        master.write_bytes(data)
+        os.link(master, media)
+        with media.open('rb') as stream:
+            saved = pilot._signature(os.fstat(stream.fileno()))
+        saved[-1] -= 1000
+        fingerprint = {'video_identity': pilot._signature(media.lstat()), 'video_handle_identity': saved}
+        run = {'retention': {'bytes': len(data)}, 'input_sha256': digest, 'state': 'completed'}
+        source = {'time_base_num': 1, 'time_base_den': 1000, 'source_width': 12, 'source_height': 10}
+        video = SimpleNamespace(codec_context=SimpleNamespace())
+        container = Mock(streams=SimpleNamespace(video=[video]))
+        container.decode.return_value = []
+        fake_av = SimpleNamespace(open=Mock(return_value=nullcontext(container)))
+        with patch.dict(sys.modules, av=fake_av):
+            pilot._visit_native_crops(media, {}, [], run, source, fingerprint, None)
+            saved[1] += 1
+            with self.assertRaisesRegex(ValueError, 'saved SHA-256'):
+                pilot._visit_native_crops(media, {}, [], run, source, fingerprint, None)
+            self.assertEqual(fake_av.open.call_count, 1)
 
     def test_exact_pts_and_source_digest_are_checked_before_publishing_pixels(self):
         media = self.root / 'sample.mp4'

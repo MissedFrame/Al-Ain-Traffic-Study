@@ -1,6 +1,7 @@
 """Sealed replay evidence and phase telemetry without a camera or GPU."""
 
 from hashlib import sha256
+import gzip
 import json
 from pathlib import Path
 from queue import Queue
@@ -52,6 +53,12 @@ class DetectorBenchmarkTests(unittest.TestCase):
             run['first_pts'] = 0
             with self.assertRaisesRegex(ValueError, 'native recording timeline'):
                 BENCHMARK['saved_trace'](path, run, 1)
+            run['first_pts'] = 1
+            path.with_suffix('.ndjson.gz').write_bytes(gzip.compress(data))
+            with self.assertRaisesRegex(ValueError, 'Ambiguous'):
+                BENCHMARK['saved_trace'](path, run, 1)
+            path.rename(path.parent / 'legacy-copy')
+            self.assertEqual(BENCHMARK['saved_trace'](path, run, 1)[0], clocks)
 
     def test_benchmark_requires_recorded_native_pts_and_reports_all_phases(self):
         clock = {'pts': 17, 'time_base_num': 1, 'time_base_den': 25}

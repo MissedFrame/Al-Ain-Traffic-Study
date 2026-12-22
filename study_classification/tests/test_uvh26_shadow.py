@@ -93,6 +93,43 @@ class UVH26ShadowTests(unittest.TestCase):
         deltas = [b - a for a, b in zip(sorted(plan), sorted(plan)[1:])]
         self.assertTrue(all(delta >= 200 for delta in deltas))
 
+    def test_v5_votes_use_the_v4_recovery_plan_even_for_newly_resolved_tracks(self):
+        scored = []
+
+        def evidence(images):
+            rows = []
+            for image in images:
+                pts = self.clocks[int(image[0, 0, 0])]
+                scored.append(pts)
+                if pts % 100 == 0:
+                    # Track 1 is unresolved in v4 but resolved in the first v5 pass.
+                    hits = [(1, ('Sedan', .9, self.boxes[1])), (1, ('Van', .4, self.boxes[1]))]
+                    if pts in (100, 500):
+                        hits.append((2, ('Van', .9, self.boxes[2])))
+                else:
+                    # Track 2 needs revised matches from its scheduled recovery frames.
+                    hits = [(2, ('Van', .9, self.boxes[2])), (2, ('Sedan', .4, self.boxes[2]))]
+                hits.append((3, ('Two-wheeler', .9, self.boxes[3])))
+                rows.append(hits)
+            return rows
+
+        self.detector.predict_query_aware.side_effect = lambda images: [
+            [detection for _, detection in frame] for frame in evidence(images)]
+        original = self._score()
+        expected = (self.visits.copy(), scored.copy())
+        self.visits.clear()
+        scored.clear()
+        self.detector = Mock(spec=['predict_query_evidence'])
+        self.detector.predict_query_evidence.side_effect = evidence
+        revised = self._score(revised=True)
+        self.assertEqual((self.visits, scored), expected)
+        self.assertEqual(len(scored), revised.first_frames + revised.recovery_frames)
+        self.assertEqual((original.recovery_tracks, revised.recovery_tracks), (2, 2))
+        self.assertEqual([r['study_class'] for r in original.rows], ['UNKNOWN'] * 4)
+        self.assertEqual([r['study_class'] for r in revised.first_rows], ['LV', 'UNKNOWN', 'UNKNOWN', 'UNKNOWN'])
+        self.assertEqual([r['study_class'] for r in revised.rows], ['LV', 'MV', 'UNKNOWN', 'UNKNOWN'])
+        self.assertEqual(revised.rows[2]['reason'], 'motorcycle_family_conflict')
+
     def test_recovery_does_not_thin_the_two_passes_before_combining(self):
         match = TrackMatch('Van', 'MV', 0.9, 1.0)
         first = {2: [(150_000, match), (300_000, match), (600_000, match)]}

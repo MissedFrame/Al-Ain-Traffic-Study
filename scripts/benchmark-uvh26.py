@@ -67,17 +67,32 @@ def _unique_keys(pairs):
     return result
 
 
-def load_evidence(run_directory: Path, report_directory: Path, *, shadow=False) -> SavedEvidence:
+def load_evidence(run_directory: Path, report_directory: Path, *, shadow=False, query_aware=False,
+                  revised=False) -> SavedEvidence:
     run, receipts = crops._sealed_run(run_directory)
     baseline_name = 'Production UVH-26' if shadow else 'TinyCLIP'
     filename = pilot.UVH26_RECEIPT_NAME if shadow else pilot.ADAPTIVE_RECEIPT_NAME
+    version = 3 if shadow else 2
+    if revised and not query_aware:
+        raise ValueError('Revised matching requires query-aware recording evidence')
+    if query_aware:
+        if not shadow:
+            raise ValueError('Query-aware evidence requires a saved UVH-26 run')
+        version, filename = 4, pilot.UVH26_QUERY_RECEIPT_NAME
+        if revised:
+            version, filename = 5, pilot.UVH26_REVISED_RECEIPT_NAME
     if shadow and any(os.path.lexists(report_directory / other)
-                      for other in (pilot.RECEIPT_NAME, pilot.ADAPTIVE_RECEIPT_NAME)):
+                      for other in (pilot.RECEIPT_NAME, pilot.ADAPTIVE_RECEIPT_NAME,
+                                    pilot.UVH26_RECEIPT_NAME, pilot.UVH26_QUERY_RECEIPT_NAME,
+                                    pilot.UVH26_REVISED_RECEIPT_NAME)
+                      if other != filename):
         raise ValueError('Conflicting saved classification receipts')
     receipt = json.loads(crops._read(report_directory / filename, 1024 * 1024),
                          object_pairs_hook=_unique_keys)
     fields = {'schema_version', *_RUN_KEYS, 'run_manifest_sha256', 'final_status_sha256', 'observed_facts_sha256',
               'model', 'policy', 'scope', 'evidence', 'rows'}
+    if query_aware:
+        fields.add('processing')
     if (type(receipt) is not dict or set(receipt) != {'payload', 'payload_sha256'}
             or type(receipt['payload']) is not dict or set(receipt['payload']) != fields):
         raise ValueError(f'Invalid {baseline_name} receipt envelope')
@@ -86,14 +101,31 @@ def load_evidence(run_directory: Path, report_directory: Path, *, shadow=False) 
     model = payload['model']
     if shadow:
         device = model.get('device') if isinstance(model, dict) else None
-        valid_profile = (run.get('recording_pilot_policy') == 'uvh26' and device in ('cpu', 'cuda')
-                         and model == {**UVH26_MODEL, 'device': device} and payload['policy'] == uvh26_policy())
+        expected_policy, name = uvh26_policy(), 'uvh26'
+        if query_aware:
+            from study_classification.uvh26_shadow import query_aware_policy
+
+            expected_policy = query_aware_policy(production=True, revised=revised)
+            name = 'uvh26_revised_matching' if revised else 'uvh26_query_aware'
+            data = payload['processing']
+            if (type(data) is not dict or set(data) != {'first_frames', 'recovery_frames', 'recovery_tracks',
+                                                       'model_load_ms', 'first_ms', 'recovery_ms'}
+                    or any(type(n) is not int or not 0 <= n <= 2**31-1 for n in data.values())
+                    or data['first_frames'] + data['recovery_frames'] > run['accepted_frames']
+                    or data['recovery_frames'] > expected_policy['recovery_frame_limit']
+                    or data['recovery_tracks'] > len(payload['rows'])
+                    or data['recovery_frames'] > expected_policy['recovery_views_per_track'] * data['recovery_tracks']
+                    or bool(data['recovery_frames']) != bool(data['recovery_tracks'])):
+                raise ValueError('Invalid UVH-26 processing evidence')
+        valid_profile = (run.get('recording_pilot_policy') == name and device in ('cpu', 'cuda')
+                         and model == {**UVH26_MODEL, 'device': device}
+                         and crops._canonical(payload['policy']) == crops._canonical(expected_policy))
     else:
         valid_profile = (model == {'model_id': pilot.MODEL_ID, 'revision': pilot.MODEL_REVISION,
                                    'weights_sha256': pilot.MODEL_SHA256}
                          and payload['policy'] == pilot._adaptive_policy())
     if (digest != receipt['payload_sha256']
-            or type(payload['schema_version']) is not int or payload['schema_version'] != (3 if shadow else 2)
+            or type(payload['schema_version']) is not int or payload['schema_version'] != version
             or any(payload[key] != run[key] for key in _RUN_KEYS)
             or any(payload[key] != receipts[key] for key in ('run_manifest_sha256', 'final_status_sha256'))
             or not valid_profile or not _HEX.fullmatch(payload['observed_facts_sha256'])):

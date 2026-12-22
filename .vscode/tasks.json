@@ -2,6 +2,423 @@
   "version": "2.0.0",
   "tasks": [
     {
+      "label": "Build Windows Offline Installer",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/package-workstation.py"],
+      "options": {"cwd":"${workspaceFolder}"},
+      "dependsOn": "Build Windows Workstation",
+      "problemMatcher": []
+    },
+    {
+      "label": "Test Windows Review Studio MP4 Imports (90s and 180s, GPU)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/desktop-import-check.py"],
+      "options": {"cwd":"${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Check Windows Camera Deployment (24 hours)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/desktop-endurance.py","preflight","--home","${input:workstationCampaign}"],
+      "options": {"cwd":"${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Monitor Windows Recording (24 hours, does not start cameras)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/desktop-endurance.py","watch","--home","${input:workstationCampaign}"],
+      "options": {"cwd":"${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Back Up Windows Workstation",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/desktop-recovery.py","create","--destination","${input:workstationNewFolder}"],
+      "options": {"cwd":"${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Verify Windows Workstation Backup",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/desktop-recovery.py","verify","--snapshot","${input:workstationBackup}"],
+      "options": {"cwd":"${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Restore Windows Workstation to New Folder",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/desktop-recovery.py","restore","--snapshot","${input:workstationBackup}","--destination","${input:workstationNewFolder}"],
+      "options": {"cwd":"${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Open Windows Projects",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/start-desktop.py","--projects"],
+      "options": {"cwd":"${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Rebuild Review Studio overlays for saved test runs (CPU)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/vision-openvino/.venv","--","${workspaceFolder}/scripts/replay-desktop-overlays.py","--all","--frame-cache","--skip-complete"],
+      "options": {"cwd":"${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Open Windows Review Studio",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/start-desktop.py","--review"],
+      "options": {"cwd":"${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Open Windows Access",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/start-desktop.py","--access"],
+      "options": {"cwd":"${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Open Ten Camera Simulation (Windows)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I", "-S", "${workspaceFolder}/scripts/run-python.py", "--venv", "${workspaceFolder}/backend/.venv", "--", "${workspaceFolder}/scripts/start-desktop.py", "--demo"],
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Build Windows Workstation",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": ["-NoProfile","-NonInteractive","-ExecutionPolicy","RemoteSigned","-File","${workspaceFolder}/scripts/build-desktop.ps1"],
+      "options": {"cwd":"${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Open Windows Workstation",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/start-desktop.py"],
+      "options": {"cwd":"${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Open Windows Field Controls",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/start-desktop.py","--field"],
+      "options": {"cwd":"${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Start Independent Field Recorder",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/start-desktop.py","--recorder","start"],
+      "options": {"cwd":"${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Check Independent Field Recorder",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/start-desktop.py","--recorder","status"],
+      "options": {"cwd":"${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Stop Independent Field Recorder",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/start-desktop.py","--recorder","stop"],
+      "options": {"cwd":"${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Test Windows Review Studio, Projects and Access (completed pilot)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/desktop-workspace-check.py","${input:desktopPilotId}"],
+      "options": {"cwd":"${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Test Worker and Camera Readiness (10 simulated Full HD feeds, GPU)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/field-pilot.py","--desktop","--distinct-sources","--hsr","--analysis","--levels","10","--width","1920","--segment-seconds","5","--seconds","5","--drain","1800","--source-port","27555","--relay-port","27556","--loopback-worker","--qualify","--dense-recovery","cam05"],
+      "options": {"cwd":"${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Compare Dense Recovery (90s and 180s, GPU)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/desktop-classification-check.py"],
+      "options": {"cwd":"${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Compare Dense Recovery (camera 5, completed pilot, GPU)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/desktop-classification-check.py","--pilot","${input:desktopPilotId}","--camera","cam05"],
+      "options": {"cwd":"${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Test Windows Workstation (10 Full HD feeds, GPU)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/field-pilot.py","--desktop","--distinct-sources","--hsr","--analysis","--levels","10","--width","1920","--segment-seconds","5","--seconds","5","--drain","1800","--source-port","23555","--relay-port","23556"],
+      "options": {"cwd":"${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Test Windows Workstation (90s and 180s archived clips, GPU)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/desktop_validation.py"],
+      "options": {"cwd":"${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Create HSR Survey Plan",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I", "-S", "${workspaceFolder}/scripts/run-python.py", "--venv", "${workspaceFolder}/backend/.venv", "--", "${workspaceFolder}/scripts/hsr-survey.py", "init", "--home", "${workspaceFolder}/data/field", "--monday", "${input:hsrMonday}"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Check HSR Survey Plan",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I", "-S", "${workspaceFolder}/scripts/run-python.py", "--venv", "${workspaceFolder}/backend/.venv", "--", "${workspaceFolder}/scripts/hsr-survey.py", "check"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Rehearse HSR Counter Imports (22 synthetic links)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/hsr-counter-check.py"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Assess HSR Delivery Package (draft)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/hsr-survey.py","assess","--zip","${input:hsrPackage}"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Compare Parallel Inference (90s and 180s, Windows GPU)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/desktop-classification-check.py","--profile","parallel_precision"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Compare Dense Precision (90s and 180s, Windows GPU)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/desktop-classification-check.py","--profile","dense_precision"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Test Production (10 distinct Full HD cameras)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/field-pilot.py","--desktop","--distinct-sources","--hsr","--analysis","--levels","10","--width","1920","--segment-seconds","5","--seconds","3","--drain","3600","--source-port","33555","--relay-port","33556"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Test Precision Profiles (10 distinct Full HD cameras)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/field-pilot.py","--desktop","--distinct-sources","--hsr","--analysis","--levels","10","--width","1920","--segment-seconds","5","--seconds","3","--drain","3600","--source-port","34555","--relay-port","34556","--parallel-precision","cam01","--parallel-precision","cam02","--parallel-precision","cam03","--parallel-precision","cam04","--dense-precision","cam05","--parallel-precision","cam06","--dense-precision","cam07","--overhead-precision","cam08","--parallel-precision","cam09","--parallel-precision","cam10"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Compare Precision Profiles on Production Camera Archive",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/field-precision-check.py","${input:desktopPilotId}"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Prepare Independent Passage Count (closed field shift)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/field-reference.py","--home","${input:observerHome}","--camera","${input:observerCam}","--shift","${input:observerShift}","--destination","${input:observerDestination}"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Compare HSR Precision (90s and 180s, Windows GPU)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I","-S","${workspaceFolder}/scripts/run-python.py","--venv","${workspaceFolder}/backend/.venv","--","${workspaceFolder}/scripts/desktop-classification-check.py","--profile","hsr_precision"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Rehearse HSR Week (accelerated, synthetic counts)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I", "-S", "${workspaceFolder}/scripts/run-python.py", "--venv", "${workspaceFolder}/backend/.venv", "--", "${workspaceFolder}/scripts/hsr-endurance.py"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Install Optional Overhead Camera Detector (VisDrone)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I", "${workspaceFolder}/scripts/setup-field-overhead.py"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Compare HSR Capacity Profiles (90s and 180s, GPU)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I", "-S", "${workspaceFolder}/scripts/run-python.py", "--venv", "${workspaceFolder}/vision-openvino/.venv", "--", "${workspaceFolder}/scripts/field-compare.py", "--profiles", "default,previous,compact,compact-cuda", "--repeats", "1", "--hsr"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Test HSR Capacity (8 simulated Full HD feeds, GPU)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I", "-S", "${workspaceFolder}/scripts/run-python.py", "--venv", "${workspaceFolder}/backend/.venv", "--", "${workspaceFolder}/scripts/field-pilot.py", "--hsr", "--analysis", "--segment-seconds", "5", "--levels", "8", "--width", "1920", "--seconds", "4"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Test HSR Capacity (9 simulated Full HD feeds, GPU)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I", "-S", "${workspaceFolder}/scripts/run-python.py", "--venv", "${workspaceFolder}/backend/.venv", "--", "${workspaceFolder}/scripts/field-pilot.py", "--hsr", "--analysis", "--segment-seconds", "5", "--levels", "9", "--width", "1920", "--seconds", "4"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Test HSR Capacity (10 simulated Full HD feeds, GPU)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I", "-S", "${workspaceFolder}/scripts/run-python.py", "--venv", "${workspaceFolder}/backend/.venv", "--", "${workspaceFolder}/scripts/field-pilot.py", "--hsr", "--analysis", "--segment-seconds", "5", "--levels", "10", "--width", "1920", "--seconds", "4"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Test HSR Cameras (2 simulated HD feeds, GPU)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I", "-S", "${workspaceFolder}/scripts/run-python.py", "--venv", "${workspaceFolder}/backend/.venv", "--", "${workspaceFolder}/scripts/field-pilot.py", "--hsr", "--analysis", "--levels", "2", "--width", "1920", "--seconds", "12", "--fault", "--lock-test"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Test HSR Clips (90s turning and 180s weaving, GPU)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I", "-S", "${workspaceFolder}/scripts/run-python.py", "--venv", "${workspaceFolder}/vision-openvino/.venv", "--", "${workspaceFolder}/scripts/field-compare.py", "--profiles", "default", "--repeats", "1", "--hsr"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Monitor HSR Field Health (7 days, read only)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I", "-S", "${workspaceFolder}/scripts/run-python.py", "--venv", "${workspaceFolder}/backend/.venv", "--", "${workspaceFolder}/scripts/hsr-watch.py"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Check Field Camera Configuration",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I", "-S", "${workspaceFolder}/scripts/run-python.py", "--venv", "${workspaceFolder}/backend/.venv", "--", "${workspaceFolder}/scripts/field-cameras.py", "--check"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Start Field Cameras",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I", "-S", "${workspaceFolder}/scripts/run-python.py", "--venv", "${workspaceFolder}/backend/.venv", "--", "${workspaceFolder}/scripts/field-cameras.py"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Stop Field Cameras",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I", "-S", "${workspaceFolder}/scripts/run-python.py", "--venv", "${workspaceFolder}/backend/.venv", "--", "${workspaceFolder}/scripts/field-cameras.py", "--stop"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Test Field Cameras (simulated 2-10, GPU)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I", "-S", "${workspaceFolder}/scripts/run-python.py", "--venv", "${workspaceFolder}/backend/.venv", "--", "${workspaceFolder}/scripts/field-pilot.py", "--analysis", "--fault", "--seconds", "4"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Compare Field Profiles (90s and 180s, GPU)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I", "-S", "${workspaceFolder}/scripts/run-python.py", "--venv", "${workspaceFolder}/vision-openvino/.venv", "--", "${workspaceFolder}/scripts/field-compare.py", "--profiles", "default,previous,single,four,async-four,async-four-review", "--repeats", "3"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Test Field Worker Transport (2 simulated HD feeds, GPU)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I", "-S", "${workspaceFolder}/scripts/run-python.py", "--venv", "${workspaceFolder}/backend/.venv", "--", "${workspaceFolder}/scripts/field-pilot.py", "--levels", "2", "--analysis", "--width", "1920", "--seconds", "8", "--loopback-worker", "--fault"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Back Up Local Study (dashboard stopped)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I", "-S", "${workspaceFolder}/scripts/study_backup.py", "create", "--local-only", "--destination", "${workspaceFolder}/output/local-backups"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Review Study Storage and Retention (read only)",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-I", "-S", "${workspaceFolder}/scripts/study_retention.py"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
       "label": "Set Up Local Review Studio",
       "type": "process",
       "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
@@ -154,6 +571,57 @@
     }
   ],
   "inputs": [
+    {
+      "id": "workstationCampaign",
+      "type": "promptString",
+      "description": "Full local campaign folder containing cameras.json"
+    },
+    {
+      "id": "workstationNewFolder",
+      "type": "promptString",
+      "description": "Full path to a new local destination outside the data and backup folders"
+    },
+    {
+      "id": "workstationBackup",
+      "type": "promptString",
+      "description": "Full path to the local workstation backup folder"
+    },
+    {
+      "id": "desktopPilotId",
+      "type": "promptString",
+      "description": "Completed Windows test UUID in output/field-pilots. The test works on a new copy."
+    },
+    {
+      "id": "observerHome",
+      "type": "promptString",
+      "description": "Local camera project folder containing cameras.json and field.sqlite3"
+    },
+    {
+      "id": "observerCam",
+      "type": "pickString",
+      "options": ["cam01", "cam02", "cam03", "cam04", "cam05", "cam06", "cam07", "cam08", "cam09", "cam10"],
+      "description": "Camera for independent passage counting"
+    },
+    {
+      "id": "observerShift",
+      "type": "promptString",
+      "description": "Closed shift ID from Review Studio"
+    },
+    {
+      "id": "observerDestination",
+      "type": "promptString",
+      "description": "New empty local destination path outside your camera project"
+    },
+    {
+      "id": "hsrPackage",
+      "type": "promptString",
+      "description": "Full path to the closed HSR ZIP file. Omit quotation marks."
+    },
+    {
+      "id": "hsrMonday",
+      "type": "promptString",
+      "description": "Survey start Monday (YYYY-MM-DD). Creates a disarmed plan only in a new data/field folder."
+    },
     {
       "id": "uvh26RunId",
       "type": "promptString",

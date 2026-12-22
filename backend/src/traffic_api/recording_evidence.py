@@ -12,9 +12,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
+from traffic_api.recording_storage import read_worker, worker_path
 from traffic_api.recording_measurements import (
     _MAX_LINE, _digest, _file_identity, _handle_signature, _hash_file, _owned_directory,
-    _read_json, _receipt, _require,
+    _linked_binding, _read_json, _receipt, _require, _same_linked_fingerprint,
 )
 
 
@@ -39,7 +40,7 @@ def _binding(studio, run_id):
              and status['accepted_frames'] == status['processed_frames'] > 0
              and status['run_manifest_sha256'] == hashes['run_manifest_sha256'],
              'Select a closed and drained imported recording')
-    trace, media = run / 'worker.ndjson', run / 'retained-input.mp4'
+    trace, media = worker_path(run), run / 'retained-input.mp4'
     raw, video = _file_identity(trace), _file_identity(media)
     matches = []
     for path in cache.glob('*.json'):
@@ -52,9 +53,18 @@ def _binding(studio, run_id):
                      and source['input_sha256'] == status['input_sha256'] == fingerprint['source_sha256']
                      and source['frames'] == status['accepted_frames']
                      and all(source[k] == v for k, v in hashes.items()), 'Inconsistent projection receipt')
-            matches.append((path, digest, source))
+            matches.append((path, digest, source, fingerprint))
+    if len(matches) > 1:
+        # Earlier builds could create an extra projection when the same MP4 was linked again.
+        binding = _linked_binding(cache, media, status, hashes)
+        if binding:
+            sealed = [item for item in matches if item[0].stem == binding['projection_id']]
+            _require(len(sealed) == 1 and sealed[0][2]['trajectory_sha256'] == binding['trajectory_sha256']
+                     and all(source == sealed[0][2] and _same_linked_fingerprint(fp, sealed[0][3])
+                             for _, _, source, fp in matches), 'Conflicting Studio trajectories')
+            matches = sealed
     _require(len(matches) == 1, 'Expected one matching Studio trajectory receipt. Preview the recording in Studio first.')
-    path, digest, source = matches[0]
+    path, digest, source, _ = matches[0]
     compact = path.with_suffix('.ndjson')
     _require(_hash_file(compact, _file_identity(compact), None) == source['trajectory_sha256']
              and _hash_file(media, video, None) == source['input_sha256'], 'Recording or projection hash changed')
@@ -65,12 +75,14 @@ def _extract(trace, signature, status, source, frames, archive, destination):
     raw_hash = hashlib.sha256()
     compressed = destination / 'worker.ndjson.gz'
     records = []
-    with trace.open('rb') as stream, (gzip.open(compressed, 'xb', compresslevel=1)
+    original_bytes = 0
+    with read_worker(trace) as stream, (gzip.open(compressed, 'xb', compresslevel=1)
                                       if archive else nullcontext()) as output:
         original = _handle_signature(stream, signature)
         for number in range(status['accepted_frames'] + 1):
             data = stream.readline(_MAX_LINE + 1)
             _require(len(data) <= _MAX_LINE and data.endswith(b'\n'), 'Truncated or oversized worker frame')
+            original_bytes += len(data)
             raw_hash.update(data)
             if output:
                 output.write(data)
@@ -97,7 +109,7 @@ def _extract(trace, signature, status, source, frames, archive, destination):
                 restored.update(block)
         _require(restored.digest() == raw_hash.digest(), 'Archive round trip failed')
         info = _file_identity(compressed)
-        archived = dict(name=compressed.name, bytes=info[2], original_bytes=signature[2],
+        archived = dict(name=compressed.name, bytes=info[2], original_bytes=original_bytes,
                         sha256=_hash_file(compressed, info, None), restored_sha256=restored.hexdigest())
     return records, archived
 
@@ -119,7 +131,7 @@ def extract(root, run_id, *, frames=(), archive=False):
     with TemporaryDirectory(dir=parent) as tmp:
         staging = Path(tmp) / 'package'
         staging.mkdir()
-        records, archived = _extract(run / 'worker.ndjson', signature, status, source, set(frames), archive, staging)
+        records, archived = _extract(worker_path(run), signature, status, source, set(frames), archive, staging)
         for filename, key in _RECEIPTS.items():
             _require(_receipt(run / filename)[1] == source[key], 'Recording receipt changed during export')
         cache = root / 'data/studio/data/recording-reports' / run_id / 'trajectory-cache'

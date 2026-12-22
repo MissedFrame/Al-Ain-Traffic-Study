@@ -1,0 +1,30 @@
+{
+  "batch_size": 1,
+  "requests": 3,
+  "capacity_profile": true,
+  "compact_prepare": true,
+  "detector_backend": "openvino",
+  "crossing_review": false,
+  "local_worker": true,
+  "workers": [],
+  "relay_port": 18555,
+  "segment_seconds": 5,
+  "shift_hours": 24,
+  "reserve_gib": 10,
+  "cameras": [
+    {
+      "camera_id": "cam01",
+      "name": "Approach 1",
+      "main": "rtsp://192.168.50.101/main",
+      "sub": "rtsp://192.168.50.101/sub",
+      "max_mbps": 8
+    },
+    {
+      "camera_id": "cam02",
+      "name": "Approach 2",
+      "main": "rtsp://192.168.50.102/main",
+      "sub": "rtsp://192.168.50.102/sub",
+      "max_mbps": 8
+    }
+  ]
+}

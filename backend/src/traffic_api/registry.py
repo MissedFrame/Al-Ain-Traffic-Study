@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 import json
 import logging
 import math
+import time
 import re
 from threading import RLock
 from typing import Any
@@ -17,7 +18,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import and_, desc, func, or_, select, update
+from sqlalchemy import desc, func, select, tuple_, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -185,7 +186,13 @@ def _persistence_snapshot(callback: Callable[[], Mapping[str, Any]] | None) -> d
             "dropped_count": dropped_count, "last_success_at": last_success_at,
             "outbox_pending_bytes": outbox_pending_bytes,
             "outbox_disk_bytes": outbox_disk_bytes,
-            "oldest_pending_age_seconds": oldest_age}
+            "oldest_pending_age_seconds": oldest_age,
+            "outbox_warning": state.get("outbox_warning") is True,
+            "disk_warning": state.get("disk_warning") is True,
+            **{name: _nonnegative_int(state[name]) if type(state.get(name)) is int else None
+               for name in ("outbox_payload_limit", "outbox_row_limit", "outbox_seconds_remaining",
+                            "disk_free_bytes", "accepted_since_start", "journaled_since_start",
+                            "committed_since_start", "ingress_pending", "journal_pending")}}
 
 
 def _nonnegative_int(value: Any) -> int:
@@ -212,6 +219,22 @@ def create_registry_router(
     control guard and lifecycle lock so camera selection cannot race Start.
     """
     router = APIRouter(prefix="/api")
+    # Only aggregate history is cached. Camera readiness and queue pressure
+    # must remain fresh, even if a second viewer polls within this window.
+    counts_lock = RLock()
+    counts_until = 0.0
+    counts = ()
+
+    def history_totals(session):
+        nonlocal counts, counts_until
+        with counts_lock:
+            if time.monotonic() >= counts_until:
+                counts = session.execute(
+                    select(VehicleTrack.observed_label, func.count(VehicleTrack.id))
+                    .group_by(VehicleTrack.observed_label)
+                ).all()
+                counts_until = time.monotonic() + 5
+            return counts
 
     def db_session() -> Generator[Session, None, None]:
         with session_factory() as session:
@@ -314,10 +337,7 @@ def create_registry_router(
                 raise HTTPException(status_code=503, detail="Active camera state is invalid")
             active_camera = rows[0][0] if rows else None
             site_name = rows[0][1] if rows else ""
-            counts = session.execute(
-                select(VehicleTrack.observed_label, func.count(VehicleTrack.id))
-                .group_by(VehicleTrack.observed_label)
-            ).all()
+            counts = history_totals(session)
             saved_by_label = {label: 0 for label in TRACK_LABELS}
             saved_tracks = 0
             for label, count_value in counts:
@@ -411,10 +431,9 @@ def create_registry_router(
             statement = select(VehicleTrack).where(VehicleTrack.camera_id == selected_camera_id)
             if cursor:
                 cursor_time, cursor_id = _decode_cursor(cursor)
-                statement = statement.where(or_(
-                    VehicleTrack.started_at < cursor_time,
-                    and_(VehicleTrack.started_at == cursor_time, VehicleTrack.id < cursor_id),
-                ))
+                statement = statement.where(
+                    tuple_(VehicleTrack.started_at, VehicleTrack.id) < tuple_(cursor_time, cursor_id)
+                )
             tracks = session.scalars(statement.order_by(desc(VehicleTrack.started_at), desc(VehicleTrack.id))
                                      .limit(limit + 1)).all()
             has_more = len(tracks) > limit

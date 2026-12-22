@@ -5,6 +5,7 @@ import type { AnalysisSnapshot, CameraAction, CameraSnapshot, HealthStatus, Regi
 import { AnalysisPanel } from './AnalysisPanel'
 import { LiveClassControl, LiveClassEvents, LivePictureQuality, LiveTrackingControl, useLiveClasses } from './LiveClasses'
 import { LiveCameraPlayer } from './LiveCameraPlayer'
+import { FieldCameras } from './FieldCameras'
 import { RegistryPanel } from './RegistryPanel'
 import type { RegistrySummary } from './RegistryPanel'
 import { PassagePanel } from './PassagePanel'
@@ -22,6 +23,7 @@ const pollIntervalMs = 2_000
 
 const operationSections = [
   ['live', 'Live camera'],
+  ['field', 'Field cameras'],
   ['registry', 'Sites and cameras'],
   ['counts', 'Counts and movements'],
   ['reports', 'Capture reports'],
@@ -479,6 +481,7 @@ export function DashboardOperations({ visible, section, onSectionChange }: Dashb
     </nav>
     <div className="dashboard-operations__content">
       <div hidden={section !== 'live'}>{health}{liveAnalysis}{section === 'live' && classEvents}{playback}</div>
+      {active && section === 'field' && <FieldCameras />}
       <div hidden={section !== 'registry'}>{registry}</div>
       <div hidden={section !== 'counts'}>{section === 'counts' && classEvents}{counts}</div>
       <div hidden={section !== 'reports'}>{studies}</div>

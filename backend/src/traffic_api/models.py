@@ -152,7 +152,12 @@ class VehicleTrack(Base):
         ),
         CheckConstraint("observation_count > 0", name="ck_track_observation_count_positive"),
         Index("ix_track_camera_started", "camera_id", "started_at"),
-        Index("ix_track_session_last_seen", "session_id", "last_seen_at"),
+        # Keep an all-history index for the session FK and reports. The writer
+        # can find just open tracks without indexing a timestamp that changes
+        # on every observed frame.
+        Index("ix_track_session", "session_id"),
+        Index("ix_track_open_session_source", "session_id", "source_track_id",
+              postgresql_where=ended_at.is_(None)),
     )
 
 

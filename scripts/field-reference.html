@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; media-src 'self' file:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Independent passage count · Al Ain Traffic Study</title>
+<style>
+*{box-sizing:border-box}body{background:#101923;color:#eef6fa;font:15px/1.5 "Segoe UI",sans-serif;margin:0 auto;max-width:1640px;padding:24px}
+header,nav,.actions{display:flex;align-items:center;flex-wrap:wrap;gap:9px}header{justify-content:space-between;margin-bottom:18px}
+h1,h2,p{margin:0}h1{font-size:26px;letter-spacing:-.55px}h2{font-size:18px}small,p{color:#b6ccdd}
+.eyebrow{color:#7ce4cf;font-weight:650;font-size:12px;letter-spacing:1.8px}
+main{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,340px);gap:22px}
+aside{background:#172735;border:1px solid #284253;border-radius:12px;padding:18px;display:flex;flex-direction:column;gap:15px}
+button,select{background:#22394b;color:inherit;padding:9px 13px;border:1px solid #426079;border-radius:7px;cursor:pointer;font:inherit;font-weight:600}
+button:disabled{opacity:.42;cursor:default}button:hover:enabled,select:hover{background:#30526b}button:focus-visible,select:focus-visible{outline:3px solid #ffc975}
+button.primary{background:#7ce4cf;color:#13262c}button.primary:hover{background:#a4efdf}
+#stage{position:relative;background:#000;line-height:0;margin:14px 0;border-radius:10px;overflow:hidden}
+video{width:100%;max-height:65vh;display:block;object-fit:contain}svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#stamp{font-variant-numeric:tabular-nums;color:#90edd5;margin-left:auto}
+#mark{display:grid;grid-template-columns:1fr 1fr;gap:8px}#mark button:last-child{grid-column:span 2}
+#history{max-height:210px;overflow:auto;font-variant-numeric:tabular-nums}#history div{border-top:1px solid #34505f;padding:5px 0}
+#alert{color:#ffcb7b}#dir{width:100%}#count{color:#87ead7}footer{margin-top:22px;color:#9cb6c8}
+@media(max-width:850px){main{grid-template-columns:1fr}body{padding:12px}}
+</style>
+<header><div><span class="eyebrow">AL AIN TRAFFIC STUDY / FIELD REVIEW</span><h1>Independent passage count</h1></div><div id="scope"></div></header>
+<main>
+<section>
+<nav><button id="prev">Previous</button><select id="clip" aria-label="Recording segment"></select><button id="next">Next</button><strong id="stamp"></strong></nav>
+<div id="stage"><video id="video" controls muted playsinline preload="auto"></video>
+<svg id="guides" aria-hidden="true"><line id="line" stroke="#ffce55" stroke-width="2" vector-effect="non-scaling-stroke"/>
+<g fill="#ffd56a" stroke="#000" stroke-width="4" paint-order="stroke" font-size="26" font-weight="bold" text-anchor="middle">
+<text id="positive">+</text><text id="negative">−</text></g></svg></div>
+<nav><button id="back">−40 ms</button><button id="forward">+40 ms</button>
+<label>Playback <select id="speed"><option>0.25</option><option selected>0.5</option><option>1</option><option>2</option></select> ×</label>
+<label><input id="guide" type="checkbox" checked> Counting line</label></nav>
+<p style="margin:14px 0">Pause when the bottom center of a vehicle crosses the yellow segment. Count separate return trips once each. Check both sides of each clip boundary.</p>
+<nav><label><input id="reviewed" type="checkbox" disabled> I reviewed this entire clip</label><strong id="progress"></strong></nav>
+</section>
+<aside>
+<div><h2>Record a passage</h2><p>Select its direction, then its class.</p></div>
+<select id="dir" aria-label="Passage direction"><option value="negative_to_positive">− to +</option><option value="positive_to_negative">+ to −</option></select>
+<div id="mark"></div>
+<div><h2 id="count"></h2><div id="history"></div></div>
+<div class="actions"><button id="undo">Undo last</button><button id="draft">Save draft CSV</button></div>
+<label><input id="complete" type="checkbox" disabled> I independently counted all crossings in this shift.</label>
+<button class="primary" id="save" disabled>Save final CSV</button>
+<p id="alert" role="status" aria-live="polite"></p>
+<button id="verified" hidden>I checked the downloaded file</button>
+<small>Use UNKNOWN for an unclear class. Edits stay in memory. A draft backs up entries for manual reference only. This page cannot reload it.</small>
+</aside>
+</main>
+<footer id="identity"></footer>
+<script>
+'use strict'
+const manifest = __SOURCE_MANIFEST__
+const $ = id => document.getElementById(id)
+const movie = $('video'), select = $('clip'), rows = [], rowClips = []
+__REFERENCE_UTILITIES__
+const at = () => manifest.clips[select.selectedIndex]
+const progress = new ObserverProgress(manifest.clips.length)
+
+function controls() {
+  $('reviewed').checked = progress.reviewed.has(select.selectedIndex)
+  $('progress').textContent = progress.reviewed.size + ' of ' + progress.count + ' clips reviewed'
+  $('complete').disabled = !progress.complete
+  $('save').disabled = !progress.complete || !$('complete').checked
+  $('verified').hidden = !progress.pending
+}
+function review(index, checked) {
+  progress.review(index, checked)
+  const option = select.options[index]
+  option.text = option.text.replace(/^✓ /, '')
+  if (checked) option.text = '✓ ' + option.text
+  $('complete').checked = false
+  controls()
+}
+
+function render() {
+  $('count').textContent = rows.length + (rows.length === 1 ? ' passage' : ' passages')
+  $('undo').disabled = !rows.length
+  $('history').replaceChildren()
+  for (const row of rows.slice(-20).reverse()) {
+    const item = document.createElement('div')
+    item.textContent = [row[2], row[3].slice(11,23), row[4] === 'negative_to_positive' ? '− → +' : '+ → −', row[5]].join('  ')
+    $('history').append(item)
+  }
+}
+function showTime() {
+  try { $('stamp').textContent = passageTime(manifest, at(), movie.currentTime).slice(11,23) + ' UTC' }
+  catch { $('stamp').textContent = 'End of clip' }
+}
+function change(index) {
+  movie.pause()
+  select.selectedIndex = index
+  $('prev').disabled = index === 0
+  $('next').disabled = index === manifest.clips.length - 1
+  $('reviewed').disabled = true
+  movie.src = at().name
+  movie.playbackRate = Number($('speed').value)
+  if (!progress.pending) $('alert').textContent = ''
+  controls()
+}
+function draw() {
+  const w = movie.videoWidth, h = movie.videoHeight
+  $('guides').setAttribute('viewBox', '0 0 ' + w + ' ' + h)
+  const [x1,y1,x2,y2] = manifest.line.map((n,i) => n * (i%2 ? h : w))
+  for (const [key,value] of Object.entries({x1,y1,x2,y2})) $('line').setAttribute(key,value)
+  const norm = Math.hypot(x2-x1,y2-y1)
+  for (const [name,d] of [['positive',1],['negative',-1]]) {
+    $(name).setAttribute('x',(x1+x2)/2 - d*38*(y2-y1)/norm)
+    $(name).setAttribute('y',(y1+y2)/2 + d*38*(x2-x1)/norm + 8)
+  }
+  showTime()
+}
+function record(label) {
+  movie.pause()
+  try {
+    if (movie.readyState < 2 || movie.seeking || movie.error || movie.ended) throw Error('Wait for a visible frame.')
+    rows.push(passage(manifest,at(),movie.currentTime,$('dir').value,label,rows.length+1))
+    rowClips.push(select.selectedIndex)
+    review(select.selectedIndex, false)
+    $('alert').textContent = 'Passage added. Check the list before saving.'
+    render()
+  } catch (e) { $('alert').textContent = e.message }
+}
+
+$('scope').textContent = manifest.camera_id + ' · ' + manifest.clips.length + ' clips'
+$('identity').textContent = 'Shift ' + manifest.shift_id + ' · ' + manifest.start_utc + ' to ' + manifest.end_utc
+manifest.clips.forEach((clip,i) => select.add(new Option('Clip '+(i+1)+' · '+clip.start.slice(11,19)+' UTC',String(i))))
+for (const label of labels) {
+  const b = document.createElement('button')
+  b.textContent = label
+  b.onclick = () => record(label)
+  $('mark').append(b)
+}
+select.onchange = () => change(select.selectedIndex)
+$('prev').onclick = () => change(select.selectedIndex - 1)
+$('next').onclick = () => change(select.selectedIndex + 1)
+$('speed').onchange = () => { movie.playbackRate = Number($('speed').value) }
+$('guide').onchange = () => { $('guides').style.display = $('guide').checked ? '' : 'none' }
+for (const [id,delta] of [['back',-.04],['forward',.04]]) $(id).onclick = () => {
+  movie.pause()
+  movie.currentTime = Math.max(0, Math.min(at().duration-.001, movie.currentTime + delta))
+}
+movie.ontimeupdate = showTime
+movie.onloadedmetadata = draw
+movie.onloadeddata = () => { $('reviewed').disabled = false }
+movie.onerror = () => {
+  $('reviewed').disabled = true
+  if (progress.reviewed.has(select.selectedIndex)) review(select.selectedIndex, false)
+  $('alert').textContent = 'Cannot play this clip. Keep all original files beside this page.'
+}
+$('reviewed').onchange = () => {
+  review(select.selectedIndex, $('reviewed').checked)
+  $('alert').textContent = progress.complete ? 'All clips reviewed. Confirm the complete count before saving.' : ''
+}
+$('complete').onchange = controls
+$('undo').onclick = () => {
+  rows.pop()
+  const index = rowClips.pop()
+  review(index, false)
+  render()
+  $('alert').textContent = 'Last entry removed. Review clip ' + (index + 1) + ' again.'
+}
+function save(draft) {
+  const csv = progress.download(rows, draft, $('complete').checked)
+  const url = URL.createObjectURL(new Blob([csv], {type:'text/csv;charset=utf-8'}))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = manifest.camera_id + '-' + manifest.shift_id + (draft ? '-draft.csv' : '-reference.csv')
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url),60000)
+  controls()
+  $('alert').textContent = 'Open ' + link.download + ' and verify ' + rows.length + ' entries. If missing, save again.'
+}
+$('draft').onclick = () => save(true)
+$('save').onclick = () => save(false)
+$('verified').onclick = () => {
+  progress.verified()
+  controls()
+  $('alert').textContent = 'Download check confirmed.'
+}
+window.onbeforeunload = event => { if (progress.dirty) { event.preventDefault(); event.returnValue = true } }
+render()
+change(0)
+</script>
+</html>

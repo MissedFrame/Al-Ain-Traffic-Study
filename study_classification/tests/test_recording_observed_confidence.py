@@ -1,3 +1,4 @@
+import gzip
 import hashlib
 import json
 import os
@@ -56,6 +57,20 @@ class RecordingObservedConfidenceTests(unittest.TestCase):
         self.assertEqual((first[0], second[0]), (100, 110))
         self.assertEqual(first[1][12]['confidence'], .68)
         self.assertEqual(first[1][12]['label'], 'motorcycle')
+
+    def test_gzip_keeps_original_observations_and_rejects_dual_sources(self):
+        self.seal()
+        original = self.read()
+        raw = self.directory / 'worker.ndjson'
+        zipped = self.directory / 'worker.ndjson.gz'
+        zipped.write_bytes(gzip.compress(raw.read_bytes()))
+        with self.assertRaisesRegex(ValueError, 'Ambiguous'):
+            self.read()
+        raw.rename(self.directory / 'legacy-copy')
+        self.fingerprint['worker_identity'] = evidence.crops._owned(zipped)
+        with zipped.open('rb') as stream:
+            self.fingerprint['worker_handle_identity'] = evidence.crops._signature(os.fstat(stream.fileno()))
+        self.assertEqual(self.read(), original)
 
     def test_rejects_bytes_different_from_the_sealed_raw_digest(self):
         self.seal()

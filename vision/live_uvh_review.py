@@ -1,18 +1,17 @@
-"""Opt-in, review-only same-query comparison. Never emits an official class."""
+"""Keep historical matching and optional adaptive opinions separate from official votes."""
 
 from collections import defaultdict, deque
 from dataclasses import dataclass, field, replace
 import json
 from pathlib import Path
 
-from study_classification.uvh26_detector import _duplicate_query_indices
-from study_classification.uvh26_matching import _label_key, match_frame
-from vision.live_uvh import MATCHING, MOTOR_LABELS, _Track, _Votes, policy_sha256
+from study_classification.uvh26_matching import match_frame
+from study_classification.uvh26_revised import MIN_MARGIN, MIN_WINNER, compare_queries
+from vision.live_uvh import LEGACY_POLICY_ID, MAX_VIEWS, MOTOR_LABELS, POLICY_ID, _Track, _Votes, policy_sha256
+from vision.uvh_view_selection import LINE_Y, SELECTION_POLICY, select_views, summarize, view
 
 
 POLICY = 'uvh26_same_query_review_v1'
-MIN_WINNER = .65
-MIN_MARGIN = .20
 MAX_EXAMPLES = 5
 FAMILY_FLAGS = frozenset({'car_to_heavy_vehicle', 'motorcycle_family_conflict'})
 
@@ -27,65 +26,42 @@ def open_review(root, destination):
     return path.open('x', encoding='utf-8', newline='\n', buffering=1)
 
 
-def compare_queries(rows):
-    """Return production and review inputs from one decoder output.
-
-    Query IDs are local to a frame. Equal box coordinates alone must never
-    identify a shared query. Ignore below-threshold rows in both paths.
-    """
-    groups = defaultdict(list)
-    detections, queries = [], []
-    for query, (name, score, box) in rows:
-        if type(query) is not int or query < 0 or not 0 <= score <= 1:
-            raise ValueError('Invalid UVH query evidence')
-        if score < MATCHING['min_detection_score']:
-            continue
-        if groups[query] and tuple(detections[groups[query][0]][2]) != tuple(box):
-            raise ValueError('Inconsistent geometry within a UVH query')
-        groups[query].append(len(detections))
-        detections.append((name, score, box))
-        queries.append(query)
-
-    mapping = MATCHING['class_map']
-    duplicates = _duplicate_query_indices(queries, detections, MATCHING['min_detection_score'], mapping)
-    baseline = [row for index, row in enumerate(detections) if index not in duplicates]
-    changes = {}
-    for query, indices in groups.items():
-        if len(indices) < 2:
-            continue
-        strongest = max(indices, key=lambda i: detections[i][1])
-        leader = detections[strongest]
-        winner = mapping.get(_label_key(leader[0]))
-        if winner is None or leader[1] < MIN_WINNER:
-            continue
-        group = [detections[i] for i in indices]
-        other = max((s for name, s, _ in group if mapping.get(_label_key(name)) != winner), default=None)
-        # Single-class duplicate queries have already been handled in production.
-        if other is not None and leader[1] - other >= MIN_MARGIN - 1e-12:
-            changes[query] = strongest, dict(
-                query_id=query, winner=leader[0], confidence=leader[1], margin=leader[1] - other,
-                hypotheses=[[name, score] for name, score, _ in group])
-    if not changes:
-        return baseline, baseline, {}
-    # Use original indices to distinguish equal coordinates from different queries.
-    revised, evidence = [], {}
-    for index, (query, row) in enumerate(zip(queries, detections, strict=True)):
-        if index in duplicates:
-            continue
-        if query in changes:
-            strongest, detail = changes[query]
-            if strongest != index:
-                continue
-            evidence[len(revised)] = detail
-        revised.append(row)
-    return baseline, revised, evidence
-
-
 @dataclass
 class _Comparison:
     track: _Track
     recovered: int = 0
     examples: deque = field(default_factory=lambda: deque(maxlen=MAX_EXAMPLES))
+
+
+@dataclass
+class _Adaptive:
+    # One bounded window of light metadata only. Never retain frame pixels.
+    matches: deque = field(default_factory=lambda: deque(maxlen=2*MAX_VIEWS))
+    observed_label: str = ''
+    matched_views: int = 0
+    decision: dict = field(default_factory=dict)
+
+    def sample(self, frame, key, candidate):
+        self.observed_label, box = frame.objects[key]
+        if candidate is not None:
+            self.matched_views += 1
+            self.matches.append(view(frame.elapsed_us, candidate, box, frame.width, frame.height,
+                                     key in frame.disagreements, line_y=LINE_Y))
+
+    def evaluate(self, track, query_only, query_recovered):
+        selected = select_views(list(self.matches))[-MAX_VIEWS:]
+        opinion = summarize([(v.stamp, v.match) for v in selected], self.observed_label)
+        baseline = dict(track.evidence()[1])
+        new = [s for s in selected if baseline.get(s.stamp) != s.match]
+        recovered = sum(s.match.study_class == opinion['study_class'] for s in new)
+        details = dict(policy=SELECTION_POLICY, line_y=LINE_Y, matched_views=self.matched_views,
+                       truncated_views=self.matched_views-len(self.matches), selected_views=len(selected),
+                       changed_views=len(new), supporting_changes=recovered,
+                       near_line_views=sum(s.near_line for s in selected),
+                       disagreement_views=sum(s.disagreement for s in selected),
+                       query_only_class=query_only['study_class'], query_only_reason=query_only['reason'],
+                       query_recovered_matches=query_recovered)
+        return opinion, details
 
 
 def _summary(track):
@@ -103,18 +79,31 @@ def _summary(track):
 class ReviewVotes(_Votes):
     """Fork a bounded track history only at the first altered spatial match."""
 
-    def __init__(self, session_id, stream, *, hz):
+    def __init__(self, session_id, stream, *, hz, adaptive=False, legacy=False):
         super().__init__(session_id)
         self.stream = stream
-        self.policy_digest = policy_sha256(hz)
+        self.legacy = legacy
+        self.policy_id = LEGACY_POLICY_ID if legacy else POLICY_ID
+        self.policy_digest = policy_sha256(hz, self.policy_id)
         self.alternates = {}
         self.disagreements = defaultdict(int)
+        self.adaptive = defaultdict(_Adaptive) if adaptive else None
 
     def clear(self):
         # Mirror production when the source timeline is discontinuous.
         super().clear()
         self.alternates.clear()
         self.disagreements.clear()
+        if self.adaptive is not None:
+            self.adaptive.clear()
+
+    def _row(self, key, track):
+        row = super()._row(key, track)
+        if self.adaptive is not None:
+            self.adaptive[key].decision = dict(
+                decision_frame_id=row['frame_id'], decision_supporting_views=row['supporting_views'],
+                decision_score=_summary(track)['score'])
+        return row
 
     def _matches(self, frame, boxes, detections):
         for key in frame.disagreements:
@@ -122,7 +111,7 @@ class ReviewVotes(_Votes):
                 self.disagreements[key] += 1
         primary, alternate, evidence = compare_queries(detections)
         matches = match_frame(boxes, primary)
-        if not evidence and not self.alternates:
+        if not evidence and not self.alternates and self.adaptive is None:
             return matches
         indices = {}
         revised = match_frame(boxes, alternate, matched_indices=indices) if evidence else matches
@@ -130,6 +119,8 @@ class ReviewVotes(_Votes):
             if label not in MOTOR_LABELS:
                 continue
             candidate = revised.get(key)
+            if self.adaptive is not None:
+                self.adaptive[key].sample(frame, key, candidate)
             if key not in self.alternates:
                 if candidate == matches.get(key):
                     continue
@@ -138,29 +129,46 @@ class ReviewVotes(_Votes):
                          _Track(frame.elapsed_us, frame.elapsed_us, frame.frame_id))
                 self.alternates[key] = _Comparison(track)
             comparison = self.alternates[key]
-            comparison.track.advance(frame, label, candidate)
+            # The alternate is always the opposite matcher. Both paths use
+            # the same bounded, chronological evidence and family vetoes.
+            comparison.track.advance(frame, label, candidate if self.legacy else matches.get(key))
             if candidate is not None and key not in matches:
                 comparison.recovered += 1
                 detail = evidence.get(indices.get(key))
                 if detail:
                     comparison.examples.append(dict(frame_id=frame.frame_id, elapsed_us=frame.elapsed_us,
                                                     overlap=candidate.overlap, **detail))
-        return matches
+        return matches if self.legacy else revised
 
     def _finalize(self, key, track):
         comparison = self.alternates.pop(key, None)
         base = _summary(track)
-        opinion = _summary(comparison.track) if comparison else base
+        opposite = _summary(comparison.track) if comparison else base
+        opinion = opposite if self.legacy else base
+        recovered = comparison.recovered if comparison else 0
+        additional = dict(policy_id=self.policy_id)
+        if not self.legacy:
+            additional['legacy'] = opposite
+        eligible = self.legacy and recovered > 0
+        if self.adaptive is not None:
+            samples = self.adaptive.pop(key)
+            opinion, details = samples.evaluate(track, opinion, recovered)
+            additional.update(adaptive=details, **samples.decision)
+            # In comparison mode only count selected, genuinely new matches
+            # supporting the proposed class. Retain raw query counts separately.
+            recovered = details['supporting_changes']
+            eligible = (recovered > 0 and details['query_only_reason'] not in FAMILY_FLAGS
+                        and details['query_only_class'] in ('UNKNOWN', opinion['study_class']))
         proposed = opinion['study_class']
         recovery = (base['study_class'] == 'UNKNOWN' and base['reason'] not in FAMILY_FLAGS
-                    and proposed != 'UNKNOWN' and comparison is not None and comparison.recovered > 0)
+                    and proposed != 'UNKNOWN' and eligible)
         record = dict(schema_version=1, review_only=True, review_policy=POLICY,
                       min_confidence=MIN_WINNER, min_margin=MIN_MARGIN, policy_sha256=self.policy_digest,
                       session_id=self.session_id, track_id=f'{self.session_id}:{key}', epoch=self.epoch,
                       frame_id=track.frame_id, elapsed_us=track.last_us, **base,
                       recovery_class=proposed if recovery else None,
                       sampled_detector_disagreements=self.disagreements.pop(key, 0),
-                      recovered_matches=comparison.recovered if comparison else 0,
+                      recovered_matches=recovered, **additional,
                       examples=list(comparison.examples) if comparison else [])
         for name, value in opinion.items():
             record['candidate_class' if name == 'study_class' else 'candidate_' + name] = value

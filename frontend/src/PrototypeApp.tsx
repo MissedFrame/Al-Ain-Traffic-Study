@@ -116,9 +116,10 @@ function StudioSection({id,title,children}:{id:string;title:string;children:Reac
 type DashboardProps = {
   VisitorInvitations?: ComponentType<{ visible: boolean; onOpenRegistry?: () => void }>
   Operations?: ComponentType<DashboardOperationsProps>
+  Comparison?: ComponentType<{ disabled: boolean }>
 }
 
-export default function PrototypeApp({ VisitorInvitations, Operations }: DashboardProps = {}) {
+export default function PrototypeApp({ VisitorInvitations, Operations, Comparison }: DashboardProps = {}) {
   const surveyOnly = Operations !== undefined
   const [cameraPreviewOpen,setCameraPreviewOpen] = useState(false)
   const [catalog,setCatalog] = useState<Catalog|null>(null), [runs,setRuns] = useState<FileRun[]>([]), [inputId,setInputId] = useState('')
@@ -902,6 +903,9 @@ export default function PrototypeApp({ VisitorInvitations, Operations }: Dashboa
       {run&&!surveyOnly&&<><p role="status">Run <strong>{run.state}</strong> · delivery {run.drain_state} · processed {run.processed_frames}, accepted {run.accepted_frames}, rejected {run.rejected_frames}, journal pending {run.journal_pending??'unknown'}.</p><p>Saved tracks {run.persisted_tracks} · {isImportedRecording(run.input_id)?'passage and turning counts unavailable':`passages ${run.persisted_passages} · turns ${run.persisted_turns} (separate populations)`}.</p><details><summary>Run and input identity</summary><p style={word}>Run {run.run_id}<br/>Camera {run.camera_id}<br/>Session {run.session_id}<br/>Input SHA256 {run.input_sha256}<br/>Model SHA256 {run.model_sha256}<br/>{isImportedRecording(run.input_id)?'Capture date unknown':`Declared origin ${run.origin} (${run.origin_kind})`}</p></details>{run.error_code&&<p role="alert" className="review-studio__feedback review-studio__feedback--error">Run failure: {run.error_code}. Retained accepted data is not erased.</p>}</>}
       {run&&<ProcessingObserver run={run} paused={busy!==null||operationsActive||!pageVisible} surveyOnly={surveyOnly}/>}
     </StudioSection>
+    {Comparison && <StudioSection id="profile-comparison" title="Compare vehicle profiles">
+      <Comparison disabled={navigationLocked || !!activeFileOwner || liveOwnsSlot || !!recordingFile} />
+    </StudioSection>}
     <StudioSection id="studio-camera-preview" title={surveyOnly?'Live survey camera':'Optional browser-camera analysis'}><details onToggle={(event)=>setCameraPreviewOpen(event.currentTarget.open)}><summary>{surveyOnly?'Camera and counting setup':'Live analysis setup (closed by default)'}</summary>{cameraPreviewOpen&&<BrowserCameraPreview surveyOnly={surveyOnly} snapshot={capture} onStart={()=>void startLive()} onStop={()=>void stopLive()} rawPreview={<p className="review-studio__subtle"><a href="#live-capture-source">Persistent raw source preview</a>.</p>} processedFrame={<LiveProcessedFrame ack={capture.result} currentRun={capture.run} source={sourceSize}/>} geometry={capture.run&&sourceSize.width>0&&sourceSize.height>0?<LiveGeometryEditor source={{...sourceSize,source_epoch:capture.run.source_epoch}} value={geometryDraft} locked={locked||capture.phase!=='running'||!displayedLiveGeometry(geometryFront,capture.result,capture.run,sourceSize)} message={geometryMessage} media={<LiveProcessedFrame planeOnly ack={capture.result} currentRun={capture.run} source={sourceSize} onDecoded={setGeometryFront}/>} onChange={changeGeometry} onSave={()=>void saveLiveGeometry()} onCancel={cancelGeometry}/>:<p>Start the camera, then draw and save the counting line and turning gates.</p>}/>}</details></StudioSection>
     {!surveyOnly&&<StudioSection id="studio-closed-live" title="Closed live segments">
       <p>Only configured, closed, drained segments with accepted frames can be selected for manual review and reports. Active capture is separate.</p>

@@ -997,10 +997,15 @@ class AnalysisSupervisor:
         if tracking is not None:
             result['tracking'] = tracking
         try:
-            from traffic_api.live_speed import validate_source_time, validate_speed
+            # Keep the optional speed and persistence dependencies off the
+            # stdout reader's first-frame path for ordinary camera previews.
             if message.get('source_time') is not None:
+                from traffic_api.live_speed import validate_source_time
+
                 result['source_time'] = validate_source_time(message['source_time'])
             if 'speed' in message:
+                from traffic_api.live_speed import validate_speed
+
                 result['speed'] = validate_speed(message['speed'],session_id=session_id,frame_id=frame_id,
                     source_time=result.get('source_time'),camera_id=self._speed_camera_id)
         except (ValueError,TypeError,KeyError,OverflowError,ZeroDivisionError):
@@ -1202,12 +1207,14 @@ class AnalysisSupervisor:
         logger.propagate = False
         handler: RotatingFileHandler | None = None
         try:
-            self.log_dir.mkdir(parents=True, exist_ok=True)
+            # Launch already prepared the directory. A silent worker can exit
+            # before a slow file open returns, leaving a Windows handle in use.
             handler = RotatingFileHandler(
                 self.log_dir / "analysis.log",
                 maxBytes=1_048_576,
                 backupCount=2,
                 encoding="utf-8",
+                delay=True,
             )
             logger.addHandler(handler)
             while True:

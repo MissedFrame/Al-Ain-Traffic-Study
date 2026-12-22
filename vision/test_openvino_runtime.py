@@ -10,6 +10,52 @@ from unittest.mock import patch
 
 @unittest.skipUnless(importlib.util.find_spec("openvino"), "optional OpenVINO environment")
 class OpenVinoRuntimeTests(unittest.TestCase):
+    def test_full_hd_center_selection_matches_linear_resize_without_sharing_memory(self):
+        import cv2
+        import numpy as np
+        from openvino_runtime import full_hd_input, rgb_input
+
+        # Non-contiguous, flipped and offset sources exercise actual frame strides.
+        buffer = np.random.default_rng(2203).integers(0, 256, (1080, 1924, 3), dtype=np.uint8)
+        for image in (buffer[:, :1920], buffer[::-1, 3:1923, ::-1]):
+            resized = cv2.resize(image, (640, 360), interpolation=cv2.INTER_LINEAR)
+            expected = rgb_input(cv2.copyMakeBorder(resized, 140, 140, 0, 0, cv2.BORDER_CONSTANT, value=(114,)*3))
+            actual = full_hd_input(image)
+            self.assertTrue(np.array_equal(expected, actual))
+            self.assertTrue(actual.flags.c_contiguous)
+            self.assertFalse(np.shares_memory(actual, full_hd_input(image)))
+        with self.assertRaises(ValueError):
+            full_hd_input(buffer)
+
+    def test_field_output_detaches_and_preserves_exact_nms_order_scores_and_boxes(self):
+        import numpy as np
+        import torch
+        from openvino_runtime import _detach_field_output
+        from ultralytics.utils.ops import non_max_suppression
+
+        def nms(array):
+            return non_max_suppression(torch.from_numpy(array), conf_thres=.25, iou_thres=.45)[0]
+
+        rng = np.random.default_rng(131)
+        for n in (0, 1, 6, 7, 150, 4500):
+            with self.subTest(anchors=n):
+                raw = np.zeros((1, 84, 8400), np.float32)
+                raw[0, :4, :] = rng.uniform(10, 300, (4, 8400))
+                raw[0, 4:, :] = .25  # exactly at the cutoff
+                positions = rng.choice(8400, n, replace=False)
+                raw[0, 5, positions] = np.nextafter(np.float32(.25), np.float32(.5))
+                raw[0, 7, positions[::3]] = .9
+                raw[0, 9, positions[1::3]] = .9
+                detached = _detach_field_output(raw, .25)
+                self.assertFalse(np.shares_memory(raw, detached))
+                self.assertEqual(detached.shape[-1], 8400 if n in (6, 4500) else n)
+                self.assertTrue(torch.equal(nms(raw.copy()), nms(detached)))
+        for shape in [(1, 14, 8400), (1, 84, 6), (2, 84, 8400)]:
+            other = np.zeros(shape, np.float32)
+            result = _detach_field_output(other, .25)
+            self.assertTrue(np.array_equal(result, other))
+            self.assertFalse(np.shares_memory(result, other))
+
     def test_explicit_1280_export_runs_on_cpu_and_rejects_mismatched_size(self):
         import onnx
         import torch
@@ -65,6 +111,16 @@ class OpenVinoRuntimeTests(unittest.TestCase):
             self.assertEqual(runtime['runtime_properties']['effective_threads'],6)
             self.assertEqual(runtime['runtime_properties']['core_type'],'PCORE_ONLY')
             self.assertEqual(runtime['runtime_properties']['precision'],'FP32')
+            predictor = detector._model.predictor
+            predictor.imgsz = (640, 640)
+            rng = np.random.default_rng(55)
+            for h, w in ((1080, 1920), (641, 397), (640, 640)):
+                im = rng.integers(0, 256, size=(h, w, 3), dtype=np.uint8)
+                expected = super(type(predictor), predictor).preprocess([im])
+                actual = predictor.preprocess([im])
+                self.assertTrue(actual.is_contiguous())
+                self.assertTrue(torch.equal(actual, expected))
+            self.assertTrue(torch.equal(predictor.preprocess(actual), actual))
             first = backend(torch.full((1, 3, 640, 640), .25))[0]
             second = backend(torch.full((1, 3, 640, 640), 1.5))[0]
             self.assertGreaterEqual(detector._model.predictor.stages_ms['forward'],0)

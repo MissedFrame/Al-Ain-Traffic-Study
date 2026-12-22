@@ -5,7 +5,7 @@ import threading
 import shutil
 import tempfile
 from uuid import UUID
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, ExitStack
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -13,13 +13,13 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
-from starlette.background import BackgroundTask
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictFloat, StrictInt
 
 from traffic_api.analysis import AnalysisSupervisor, CaptureStartBlocked
 from traffic_api.camera import CameraSupervisor
 from traffic_api.health import check_database, check_relay, relay_available
-from traffic_api.settings import PROJECT_ROOT, settings
+from traffic_api.settings import PROJECT_ROOT, RUNTIME_DATA, settings
+from traffic_api.comparison_jobs import Comparisons
 from traffic_api.database import SessionLocal
 from traffic_api.registry import create_registry_router
 from traffic_api.passage_api import create_passage_router
@@ -32,6 +32,20 @@ ALLOWED_ORIGINS = [
     "http://localhost:5173", "http://127.0.0.1:5173",
     "http://localhost:8000", "http://127.0.0.1:8000",
 ]
+
+
+class _LiveReviewDownload(FileResponse):
+    """Hold the export slot through transmission, including disconnects."""
+
+    def __init__(self, path, *, cleanup, **kwargs):
+        super().__init__(path, **kwargs)
+        self.cleanup = cleanup
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.cleanup.close()
 
 
 def require_local_camera_origin(request: Request) -> None:
@@ -49,7 +63,7 @@ def require_camera_control(request: Request) -> None:
 
 
 def configure_logging() -> None:
-    log_dir = PROJECT_ROOT / "data" / "logs"
+    log_dir = RUNTIME_DATA / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger("traffic_api")
     if not any(isinstance(handler, RotatingFileHandler) for handler in logger.handlers):
@@ -80,7 +94,7 @@ def create_app(supervisor=None, database_probe=None, relay_probe=None, analysis_
         height=settings.camera_height, fps=settings.camera_fps,
         ffmpeg_path=settings.ffmpeg_executable,
         publish_url=settings.camera_publish_url,
-        log_dir=PROJECT_ROOT / "data" / "logs", relay_available=relay_available,
+        log_dir=RUNTIME_DATA / "logs", relay_available=relay_available,
     )
 
     def capture_available():
@@ -92,7 +106,7 @@ def create_app(supervisor=None, database_probe=None, relay_probe=None, analysis_
     analysis = analysis_supervisor or AnalysisSupervisor(
         python_path=settings.analysis_python, worker_path=settings.analysis_worker,
         weights_path=profile.weights, source_url=settings.camera_publish_url,
-        log_dir=PROJECT_ROOT / "data" / "logs", source_available=capture_available,
+        log_dir=RUNTIME_DATA / "logs", source_available=capture_available,
         max_fps=settings.analysis_max_fps, cpu_threads=profile.threads,
         cpu_core_type=profile.core_type, input_height=profile.input_height, review_evidence=profile.review,
         opencv_threads=settings.analysis_opencv_threads,
@@ -115,9 +129,11 @@ def create_app(supervisor=None, database_probe=None, relay_probe=None, analysis_
     )
     action_lock = threading.RLock()
     from traffic_api.live_uvh_store import LiveUVHStore
-    live_store = LiveUVHStore(PROJECT_ROOT / 'data/live-uvh.sqlite3', session_factory)
+    live_store = LiveUVHStore(RUNTIME_DATA / 'live-uvh.sqlite3', session_factory)
 
     def host_stopped():
+        if comparisons.active():
+            return False
         snapshots = (camera.snapshot(), analysis.snapshot())
         return all(not state.get('desired_running') and state.get('state') == 'stopped'
                    and not state.get('pid') for state in snapshots) and not (
@@ -139,13 +155,15 @@ def create_app(supervisor=None, database_probe=None, relay_probe=None, analysis_
         remote = RemoteCapture(
             action_lock=action_lock, host_stopped=host_stopped, sessions=session_factory,
             persistence=persistence, worker_factory=remote_worker_factory,
-            root=remote_root if remote_root is not None else PROJECT_ROOT / 'data' / 'remote-recordings',
+            root=remote_root if remote_root is not None else RUNTIME_DATA / 'remote-recordings',
             **options,
         )
 
     def pipeline_running():
         return bool((remote is not None and remote.active())
                     or camera.snapshot()['desired_running'] or analysis.snapshot()['desired_running'])
+
+    comparisons = Comparisons(PROJECT_ROOT, pipeline_running, action_lock)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
@@ -159,8 +177,11 @@ def create_app(supervisor=None, database_probe=None, relay_probe=None, analysis_
             yield
         finally:
             try:
-                if remote is not None:
-                    await asyncio.to_thread(remote.close)
+                try:
+                    await asyncio.to_thread(comparisons.close)
+                finally:
+                    if remote is not None:
+                        await asyncio.to_thread(remote.close)
             finally:
                 try:
                     await asyncio.to_thread(study_router.study_package_jobs.close, cancel=True, timeout=10)
@@ -184,6 +205,11 @@ def create_app(supervisor=None, database_probe=None, relay_probe=None, analysis_
     application.state.camera = camera
     application.state.analysis = analysis
     application.state.persistence = persistence
+    application.state.comparisons = comparisons
+    application.include_router(comparisons.router(require_local_camera_origin, require_camera_control))
+    from traffic_api.field_api import field_router
+    from traffic_api.field_store import field_home
+    application.include_router(field_router(field_home(PROJECT_ROOT), require_local_camera_origin, require_camera_control))
     if remote is not None:
         application.state.remote_capture = remote
         for router in create_remote_routers(remote, require_local_camera_origin):
@@ -227,6 +253,9 @@ def create_app(supervisor=None, database_probe=None, relay_probe=None, analysis_
     application.include_router(create_live_speed_router(session_factory))
 
     def require_capture_admission():
+        if comparisons.active():
+            raise HTTPException(status_code=409, detail={
+                'code': 'capture_busy', 'message': 'Stop the vehicle comparison before starting capture.'})
         if remote is not None and remote.active():
             raise HTTPException(status_code=409, detail={
                 'code': 'capture_busy', 'message': 'A guest capture is active or still closing'})
@@ -296,33 +325,35 @@ def create_app(supervisor=None, database_probe=None, relay_probe=None, analysis_
                      dependencies=[Depends(require_local_camera_origin)], tags=['analysis'])
     def live_class_export(camera_id: UUID, session_id: UUID):
         from traffic_api.live_uvh_export import freeze, export
+        from traffic_api.live_uvh_spool import check_space, export_spool
         from traffic_api.live_review_priority import include_host_review
         from sqlalchemy.exc import SQLAlchemyError
         import sqlite3
         if not export_lock.acquire(blocking=False):
-            raise HTTPException(409, 'A live review package is already being built')
-        temp = None
+            raise HTTPException(409, 'A live review package is already being built or downloaded')
+        cleanup = ExitStack()
+        cleanup.callback(export_lock.release)
         try:
-            temp = tempfile.TemporaryDirectory(prefix='live-review-')
-            snapshot = freeze(live_store.path, session_factory, str(camera_id), str(session_id))
-            include_host_review(snapshot, PROJECT_ROOT)
-            package = Path(temp.name) / 'review'
-            export(snapshot, package)
+            work = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix='live-review-')))
+            package = work / 'review'
+            with export_spool(work) as spool:
+                snapshot = freeze(live_store.path, session_factory, str(camera_id), str(session_id), spool=spool)
+                include_host_review(snapshot, PROJECT_ROOT)
+                export(snapshot, package)
+            check_space(work, sum(item.stat().st_size for item in package.iterdir()))
             archive = shutil.make_archive(str(package), 'zip', package)
-            response = FileResponse(archive, media_type='application/zip',
-                                    filename=f'live-review-{session_id}.zip',
-                                    headers={'Cache-Control':'no-store'},
-                                    background=BackgroundTask(temp.cleanup))
-            temp = None  # FileResponse now owns the temporary directory
+            response = _LiveReviewDownload(archive, media_type='application/zip',
+                                           filename=f'live-review-{session_id}.zip',
+                                           headers={'Cache-Control':'no-store'}, cleanup=cleanup)
+            cleanup = None  # The download now owns the temporary directory and slot.
             return response
         except ValueError as error:
             raise HTTPException(409, str(error)) from None
         except (OSError, sqlite3.Error, SQLAlchemyError):
             raise HTTPException(503, 'The review journal, database or export directory is unavailable') from None
         finally:
-            export_lock.release()
-            if temp:
-                temp.cleanup()
+            if cleanup is not None:
+                cleanup.close()
 
     @application.put('/api/analysis/live-classes', dependencies=[Depends(require_camera_control)], tags=['analysis'])
     def set_live_classes(selection: LiveClassSelection, response: Response) -> dict:

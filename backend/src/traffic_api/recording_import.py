@@ -22,6 +22,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
+from traffic_api.recording_catalog import ImportCatalog
+
 
 MAX_RECORDING_BYTES = 5_000_000_000
 RECORDING_UPLOAD_TIMEOUT_SECONDS = 30 * 60
@@ -135,6 +137,7 @@ class RecordingImportStore:
         self.ffprobe = Path(ffprobe).resolve()
         self.max_bytes = max_bytes
         self._upload = Lock()
+        self._catalog = ImportCatalog()
 
     def _probe(self, path: Path) -> tuple[dict, float | None]:
         try:
@@ -189,6 +192,7 @@ class RecordingImportStore:
             handle.flush()
             os.fsync(handle.fileno())
         directory.rename(target)
+        self._catalog.invalidate()
         return recording
 
     async def upload(self, request: Request, *, label: str, length: int | None) -> ImportedRecording:
@@ -276,12 +280,13 @@ class RecordingImportStore:
     def list_inputs(self) -> tuple[ImportedRecording, ...]:
         if not _is_owned_item(self.root, directory=True):
             return ()
-        result = (self.get(directory.name) for directory in self.root.iterdir())
-        return tuple(sorted((item for item in result if item is not None),
-                            key=lambda item: (item.created_at, item.input_id), reverse=True))
+        return self._catalog.listing(self.root, self.get, _IMPORT_ID.fullmatch)
 
     def find_by_sha256(self, input_sha256: str) -> ImportedRecording | None:
-        return next((item for item in self.list_inputs() if item.input_sha256 == input_sha256), None)
+        if (not isinstance(input_sha256, str) or not _DIGEST.fullmatch(input_sha256)
+                or not _is_owned_item(self.root, directory=True)):
+            return None
+        return self._catalog.find(self.root, self.get, _IMPORT_ID.fullmatch, input_sha256)
 
 
 def create_recording_import_router(store: RecordingImportStore, require_local,

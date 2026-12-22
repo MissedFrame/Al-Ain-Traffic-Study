@@ -15,6 +15,7 @@ from sqlalchemy.engine import URL
 from sqlalchemy.orm import sessionmaker
 
 from traffic_api.analysis import AnalysisSupervisor
+from traffic_api.recording_storage import retain_video
 from traffic_api.live_frame_protocol import AnalysisSlot
 from traffic_api.live_run_controller import LiveRunController
 from traffic_api.local_postgres import managed_postgres
@@ -145,7 +146,7 @@ def shadow_runner(root, environment):
 
 
 def pilot_runner(root, python, worker_env):
-    from scripts.studio_recording_pilot import UVH26_POLICIES, recording_policy
+    from scripts.studio_recording_pilot import DEFAULT_UVH26_POLICY, UVH26_POLICIES, recording_policy
 
     private = root / STUDIO_ROOT
     temporary = private / 'tmp'
@@ -155,7 +156,7 @@ def pilot_runner(root, python, worker_env):
                                 'HF_HUB_DISABLE_TELEMETRY': '1'}
 
     def run(run_directory, trajectory, facts, cancelled):
-        policy = recording_policy(run_directory, 'uvh26_query_aware')
+        policy = recording_policy(run_directory, DEFAULT_UVH26_POLICY)
         if policy in UVH26_POLICIES:
             interpreter, device = uvh26_runtime(root)
             env = offline_env | {'ALAIN_UVH26_DEVICE': device}
@@ -214,6 +215,8 @@ class RecordingExecutor:
 
 
 def create_local_studio(root):
+    from scripts.studio_recording_pilot import DEFAULT_UVH26_POLICY
+
     private = (root / STUDIO_ROOT).resolve()
     if private != root / STUDIO_ROOT:
         raise RuntimeError('Review Studio requires a private directory inside this checkout')
@@ -306,6 +309,10 @@ def create_local_studio(root):
         argv.insert(1, '-B')
         if analysis_profile is not None:
             argv.extend(('--tracker-profile', analysis_profile['tracker_profile'], '--recording-model-sha256', model_hash))
+            # Only the verified offline 1280 CUDA worker can overlap preprocessing.
+            # Keep live, CPU and classification policies independent of scheduling.
+            if execution is not None:
+                argv.append('--recording-lookahead')
         return WorkerCommand(tuple(argv), root, recording_env, private / 'runs' / spec.run_id / 'worker-launch.json')
 
     def launch(spec):
@@ -325,12 +332,10 @@ def create_local_studio(root):
     def retain(item, run_id, directory):
         recording = approved(item)
         output = directory / 'retained-input.mp4'
-        with recording.path.open('rb') as source, output.open('xb') as target:
-            shutil.copyfileobj(source, target, length=1024 * 1024)
-            target.flush()
-            os.fsync(target.fileno())
-        if output.stat().st_size != recording.size_bytes or digest(output) != item.input_sha256:
-            raise PrototypeRunError(503, 'local_recording_retention_mismatch')
+        try:
+            retain_video(private, recording.path, directory, item.input_sha256, recording.size_bytes)
+        except (OSError, ValueError) as exc:
+            raise PrototypeRunError(503, 'local_recording_retention_mismatch') from exc
         duration = recording.duration_seconds
         receipt = {'mode': 'retained_input_copy', 'sha256': item.input_sha256, 'bytes': recording.size_bytes,
                    'duration_seconds': duration, 'duration_basis': 'measured_metadata' if duration else 'unknown'}
@@ -355,9 +360,9 @@ def create_local_studio(root):
         command_factory=launch, executor=executor, frame_validator=validator, retention_adapter=retain,
         analysis_slot=slot, recording_imports=imports, imported_camera_id=IMPORT_CAMERA,
         imported_command_factory=launch, imported_executor=executor, imported_command_validator=validate,
-        imported_retention_adapter=retain, imported_model=recording_model,
+        imported_retention_adapter=retain, imported_model=recording_model, compress_recording_logs=True,
         imported_cpu_profile=(6, input_size, 1), imported_analysis_profile=analysis_profile,
-        import_execution_profile=execution, classification_policy='uvh26_query_aware',
+        import_execution_profile=execution, classification_policy=DEFAULT_UVH26_POLICY,
     )
     live_id, live_weights, live_hash = live_model
     live = LiveRunController(session_factory=sessions, site_id=SITE, model_id=live_id, model_sha256=live_hash,

@@ -13,8 +13,9 @@ PILOT_RECEIPT = 'automatic-classification-v1.json'
 ADAPTIVE_PILOT_RECEIPT = 'automatic-classification-v2.json'
 UVH26_PILOT_RECEIPT = 'automatic-classification-v3.json'
 UVH26_QUERY_RECEIPT = 'automatic-classification-v4.json'
-_RECEIPTS = (PILOT_RECEIPT, ADAPTIVE_PILOT_RECEIPT, UVH26_PILOT_RECEIPT, UVH26_QUERY_RECEIPT)
-_UVH26_VERSIONS = {'uvh26': 3, 'uvh26_query_aware': 4}
+UVH26_REVISED_RECEIPT = 'automatic-classification-v5.json'
+_RECEIPTS = (PILOT_RECEIPT, ADAPTIVE_PILOT_RECEIPT, UVH26_PILOT_RECEIPT, UVH26_QUERY_RECEIPT, UVH26_REVISED_RECEIPT)
+_UVH26_VERSIONS = {'uvh26': 3, 'uvh26_query_aware': 4, 'uvh26_revised_matching': 5}
 MAX_PILOT_TRACKS = 4096
 MAX_PILOT_BYTES = 1024 * 1024
 _CLASSES = (*STUDY_CLASSES, 'UNKNOWN')
@@ -80,7 +81,7 @@ def _classification_counts(payload, run, facts, cohort, *, version):
     fields = {'schema_version', *_RUN_FIELDS, 'observed_facts_sha256', 'scope', 'model', 'rows'}
     if version >= 2:
         fields.update(('policy', 'evidence'))
-    if version == 4:
+    if version >= 4:
         fields.add('processing')
     if (type(payload) is not dict or set(payload) != fields
             or type(payload['schema_version']) is not int or payload['schema_version'] != version
@@ -103,10 +104,10 @@ def _classification_counts(payload, run, facts, cohort, *, version):
         if (type(model) is not dict or model.get('device') not in ('cpu', 'cuda')
                 or model != {**UVH26_MODEL, 'device': model['device']}):
             raise ValueError('Invalid UVH-26 model provenance')
-        if version == 4:
+        if version >= 4:
             from study_classification.uvh26_shadow import query_aware_policy
 
-            expected_policy = query_aware_policy(production=True)
+            expected_policy = query_aware_policy(production=True, revised=version == 5)
             processing = payload['processing']
             if (type(processing) is not dict or set(processing) != {'first_frames', 'recovery_frames', 'recovery_tracks',
                     'model_load_ms', 'first_ms', 'recovery_ms'}
@@ -154,7 +155,7 @@ def _classification_counts(payload, run, facts, cohort, *, version):
               'observed_facts_sha256': facts['observed_facts_sha256']}
     if version >= 2:
         result['policy_id'] = policy['policy_id']
-    if version == 4:
+    if version >= 4:
         result['processing'] = processing
     return result
 

@@ -84,9 +84,16 @@ class LivePreview:
         return dict(config, sha256=digest)
 
 
-    def begin(self, session_id, *, archived_v1=False):
-        from vision.live_uvh import POLICY_ID, policy_sha256
-        self.policy_id = 'uvh26_live_query_aware_v1' if archived_v1 else POLICY_ID
+    def begin(self, session_id, *, archived_v1=False, policy_id=None):
+        """Pin one policy before accepting packets, including restored v1/v2 traces."""
+        from vision.live_uvh import ARCHIVED_POLICY_ID, LEGACY_POLICY_ID, POLICY_ID, policy_sha256
+        if archived_v1 and policy_id not in (None, ARCHIVED_POLICY_ID):
+            raise ValueError('Conflicting live UVH-26 policies')
+        if policy_id is None:
+            policy_id = ARCHIVED_POLICY_ID if archived_v1 else POLICY_ID
+        if policy_id not in (ARCHIVED_POLICY_ID, LEGACY_POLICY_ID, POLICY_ID):
+            raise ValueError('Unsupported live UVH-26 policy')
+        self.policy_id = policy_id
         self.policy = policy_sha256(self.hz, self.policy_id)
         self._changed.clear()
         self._floor = self._last_vote = 0
@@ -241,7 +248,7 @@ class LivePreview:
             continuity=self.continuity, delta=False,
             revision=self.revision, state=self.state if self.enabled else 'disabled', error=self.error,
             metrics=dict(self.metrics,rejected=self.rejected), updates=[], last_run=None,
-            model_sha256=UVH26_MODEL['checkpoint_sha256'],policy_sha256=self.policy)
+            model_sha256=UVH26_MODEL['checkpoint_sha256'],policy_sha256=self.policy,policy_id=self.policy_id)
         if not self.enabled:
             return result
         if self.session:

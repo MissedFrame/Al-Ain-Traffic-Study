@@ -631,6 +631,10 @@ class RecordingReportJobs:
             if cancel.is_set():
                 raise InterruptedError
             self._stage(directory, job, stage='write_package')
+            # Preserve headroom for live capture and the durable journal.
+            # The staging directory is never published if either check fails.
+            if shutil.disk_usage(directory).free < 2 * 1024**3:
+                raise PrototypeRunError(507, 'recording_report_low_disk')
             staging.mkdir()
             provenance = {'refresh_source': reuse['lineage']} if reuse is not None else {}
             manifest = write_recording_package(staging, facts, source_label=label, run=run, measurement=measurement,
@@ -645,6 +649,8 @@ class RecordingReportJobs:
                 raise PrototypeRunError(413, 'recording_report_artifact_too_large')
             if cancel.is_set():
                 raise InterruptedError
+            if shutil.disk_usage(directory).free < 2 * 1024**3:
+                raise PrototypeRunError(507, 'recording_report_low_disk')
             staging.rename(directory / 'files')
             self._stage(directory, job, state='completed', stage=None, files=files,
                         measurement_summary=measurement['summaries'] if measurement is not None else None)

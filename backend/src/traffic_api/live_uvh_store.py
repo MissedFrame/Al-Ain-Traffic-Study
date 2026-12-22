@@ -11,6 +11,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from hashlib import sha256
 from hmac import compare_digest
+from itertools import batched
 from pathlib import Path
 import json
 import queue
@@ -111,12 +112,13 @@ def _empty():
     return dict.fromkeys((*_LABELS, 'UNAVAILABLE', 'total'), 0)
 
 
-def read_events(db, camera_id, session_id):
+def read_events(db, camera_id, session_id, *, spool=None):
     """A single statement preserves distinct events even on an identical route."""
     camera, sid = UUID(camera_id), UUID(session_id)
     passages = select(
-        literal('passages'), PassageEvent.source_track_id, PassageEvent.crossed_at,
-        PassageEvent.line_id, PassageEvent.direction, PassageEvent.id, PassageEvent.observed_label,
+        literal('passages').label('event_kind'), PassageEvent.source_track_id,
+        PassageEvent.crossed_at.label('observed_at'), PassageEvent.line_id,
+        PassageEvent.direction, PassageEvent.id.label('event_id'), PassageEvent.observed_label,
     ).where(PassageEvent.camera_id == camera, PassageEvent.session_id == sid)
     turns = select(
         literal('turns'), TurningEvent.source_track_id, TurningEvent.entered_at,
@@ -124,8 +126,12 @@ def read_events(db, camera_id, session_id):
         TurningEvent.from_approach + '>' + TurningEvent.to_approach + ':' + TurningEvent.turn,
         TurningEvent.id, TurningEvent.observed_label,
     ).where(TurningEvent.camera_id == camera, TurningEvent.session_id == sid)
-    statement = union_all(passages, turns).execution_options(yield_per=_PAGE_SIZE)
+    statement = union_all(passages, turns).order_by('observed_at', 'event_kind', 'event_id')
+    statement = statement.execution_options(yield_per=_PAGE_SIZE)
     with db.execute(statement) as rows:
+        if spool is not None:
+            spool.capture(rows)
+            return spool
         return list(rows)
 
 
@@ -192,9 +198,9 @@ def _receipt_facts(db, context):
         return dict(facts, integrity='failed', error='journal_integrity_failed', tracking={})
 
 
-def read_votes(journal, camera_id, session_id, events):
+def read_votes(journal, camera_id, session_id, events, *, spool=None):
     """Read one consistent snapshot. Ambiguous timeline changes stay unavailable."""
-    labels = {}
+    labels = {} if spool is None else spool.votes
     if not Path(journal).is_file():
         return None, labels
     with closing(sqlite3.connect(Path(journal).resolve().as_uri() + '?mode=ro', uri=True, timeout=.25)) as db:
@@ -207,9 +213,8 @@ def read_votes(journal, camera_id, session_id, events):
         facts = _receipt_facts(db, context)
         if facts['integrity'] == 'failed':
             return facts, labels
-        tracks = sorted({row[1] for row in events})
-        for start in range(0, len(tracks), 500):
-            keys = tracks[start:start + 500]
+        tracks = sorted({row[1] for row in events}) if spool is None else spool.track_ids()
+        for keys in batched(tracks, 500):
             slots = ','.join('?' for _ in keys)
             # PostgreSQL stores the source ID but no media epoch. Do not
             # attach a vote from a different epoch after a clock reset.
@@ -238,7 +243,7 @@ def summarize_events(camera_id, session_id, events, labels):
         key = (quarter.isoformat(), kind, str(geometry), direction)
         if key not in intervals:
             intervals[key] = _empty()
-        label = labels[track]['study_class'] if track in labels else 'UNAVAILABLE'
+        label = labels.get(track, {}).get('study_class', 'UNAVAILABLE')
         for bucket in (result[kind], intervals[key]):
             bucket[label] += 1
             bucket['total'] += 1
@@ -398,7 +403,10 @@ class LiveUVHStore:
     def __init__(self, path, session_factory, *, capacity=32):
         self.path = Path(path)
         self._sessions = session_factory
-        self._queue = queue.Queue(maxsize=max(1, capacity))
+        # Bound data packets separately. Lifecycle receipts must stay behind
+        # already accepted updates, even when the data allowance is exhausted.
+        self._packet_limit = max(1, capacity)
+        self._queue = queue.Queue(maxsize=self._packet_limit + 2)
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._refresh = threading.Event()
@@ -501,6 +509,10 @@ class LiveUVHStore:
                     context = (packet['session_id'], self._camera, packet['model_sha256'],
                                packet['policy_sha256'], packet['policy_id'])
                     rows = [tuple(u[k] for k in _FIELDS) for u in updates]
+                    # All producers hold _lock. The single consumer can only
+                    # free capacity between the size check and admission.
+                    if self._queue.qsize() >= self._packet_limit:
+                        raise queue.Full
                     self._queue.put_nowait(('rows', context, rows))
                     self._pending += n
                     return True

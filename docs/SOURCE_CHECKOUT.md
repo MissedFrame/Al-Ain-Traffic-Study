@@ -97,8 +97,9 @@ classifier, run `scripts/setup-local-studio.py --classification --uvh26-device c
 in the backend Python environment. The recording tracker uses OpenVINO CPU with
 an optional CUDA runtime provisioned by adding `--cuda` to setup.
 
-New recording runs use the 10 Hz query-aware UVH-26 profile to assign study
-classes to saved track IDs after tracking. The profile scores one observation
+New recording runs use revised UVH-26 matching (`uvh26_revised_matching_v1`)
+and save `automatic-classification-v5.json`. This profile assigns study classes
+to saved track IDs after tracking. It scores one observation
 per 100 ms window and can score up to 128 more frames for unresolved tracks.
 The Results panel shows the classifier, class counts and processing time. Motorcycle
 family conflicts and saved car tracks called heavy vehicles stay `UNKNOWN` for

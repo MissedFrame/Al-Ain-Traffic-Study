@@ -1,0 +1,126 @@
+.field-cameras {
+  display: grid; gap: 12px; min-width: 0; padding-top: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.field-cameras :is(h2, h3, p, dl, dt, dd) { margin: 0; overflow-wrap: anywhere; }
+.field-cameras__heading, .field-cameras__actions, .field-camera__title, .field-cameras__toolbar, .field-camera__footer,
+.field-cameras__summary, .field-cameras__actions label {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+}
+.field-cameras__heading, .field-camera__title, .field-cameras__toolbar, .field-camera__footer { justify-content: space-between; }
+.field-cameras__heading a { color: var(--ns-text); }
+.field-cameras__setup, .field-cameras__toolbar, .dashboard-operations.ns-live-ops .field-camera {
+  padding: 16px; background: var(--ns-surface);
+  border: 1px solid var(--ns-divider); border-radius: var(--ns-radius-panel);
+}
+.field-cameras__setup { display: flex; gap: 16px; align-items: flex-start; }
+.field-cameras__setup h3 { margin-bottom: 8px; font-size: 16px; }
+.field-cameras__setup .field-cameras__primary {
+  display: inline-flex; align-items: center; min-height: 40px; padding: 8px 16px; margin-top: 14px;
+  border-radius: var(--ns-radius-control); font-weight: 600; font-size: 14px;
+  color: var(--ns-on-primary); background: var(--ns-primary); text-decoration: none;
+}
+.field-cameras__primary:hover { text-decoration: underline; }
+.field-cameras__setup code { color: var(--ns-text); font-family: var(--ns-mono); }
+.field-cameras__toolbar { gap: 16px; }
+.field-cameras__summary { gap: 8px 24px; }
+.field-cameras__summary span { display: grid; gap: 2px; }
+.field-cameras__summary strong { font-size: 20px; font-weight: 600; color: var(--ns-text); }
+.field-cameras__summary, .field-cameras__help, .field-cameras__setup p, .field-cameras__actions label,
+.field-camera dt, .field-camera h3 span { color: var(--ns-muted); font-size: 13px; }
+.field-cameras__help + .field-cameras__help { margin-top: -8px; }
+.field-cameras__group, .field-cameras__actions label, .field-cameras__actions select { min-width: 0; max-width: 100%; }
+.field-cameras__actions select { font-size: 14px; color: var(--ns-text); }
+.field-cameras__confirm, .field-cameras__notice, .field-cameras .field-camera__error {
+  padding: 12px; border-left: 3px solid var(--ns-warning); background: var(--ns-warning-surface);
+  font-size: 14px;
+}
+.field-cameras__confirm { display: grid; gap: 8px; margin-top: 12px; }
+.field-cameras .field-camera__error { border-color: var(--ns-critical); background: var(--ns-critical-surface); }
+.field-cameras__grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 358px), 1fr));
+  gap: 16px; min-width: 0;
+}
+.field-camera {
+  display: flex; flex-direction: column; gap: 12px; min-width: 0;
+}
+.field-camera h3 { display: grid; gap: 2px; font-size: 16px; min-width: 0; }
+.field-camera h3 span { font: 12px var(--ns-mono); }
+.field-camera[data-stopped=true] { gap: 6px; padding: 12px; }
+.field-camera[data-stopped=true] h3 { display: block; }
+.field-camera[data-stopped=true] h3 span { margin-right: 8px; }
+.field-camera[data-stopped=true] .field-camera__stats { row-gap: 4px; }
+.field-camera[data-stopped=true] .field-camera__classes { padding-block: 5px; }
+.field-camera__preview {
+  position: relative; display: grid; place-items: center; overflow: hidden;
+  background: var(--ns-ground); color: var(--ns-muted); border-radius: var(--ns-radius-control);
+  height: clamp(144px, 14cqw, 212px);
+}
+.field-camera__preview img { position: absolute; width: 100%; height: 100%; object-fit: contain; }
+.field-camera__preview span { display: grid; place-items: center; gap: 6px; font-size: 13px; }
+.field-camera__preview time {
+  position: absolute; left: 8px; bottom: 8px; border-radius: 4px; padding: 2px 6px;
+  font: 12px var(--ns-mono); color: white; background: #0b1015db;
+}
+.field-camera__stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.field-camera dd { font-weight: 600; font-size: 15px; }
+.field-camera__warning { color: var(--ns-warning); }
+.field-camera__classes {
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px;
+  background: var(--ns-raised); padding: 8px 12px; border-radius: var(--ns-radius-control);
+}
+.field-camera__footer {
+  margin-top: auto; border-top: 1px solid var(--ns-divider); padding-top: 8px;
+}
+.field-cameras__more { font-size: 13px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.field-cameras__more summary { cursor: pointer; padding-block: 8px; }
+.field-cameras__more[open] { flex-basis: 100%; }
+.field-cameras__more .field-camera__stats { margin-block: 4px 12px; }
+.field-cameras__more .field-cameras__help + .field-cameras__help { margin-top: 4px; }
+.field-camera__controls button { flex: 1 1 auto; padding-inline: 10px; }
+.field-camera__footer a { display: inline-flex; gap: 6px; align-items: center; min-height: 36px; font-size: 13px; color: var(--ns-text); }
+.field-closeout {
+  display: grid; gap: 10px; min-width: 0; border-top: 1px solid var(--ns-divider);
+  padding-top: 12px; font-size: 13px;
+}
+.field-closeout label { display: grid; gap: 4px; min-width: 0; }
+.field-closeout :is(input, select, img) { min-width: 0; width: 100%; max-width: 100%; }
+.field-closeout img { border-radius: var(--ns-radius-control); }
+.field-closeout a { color: var(--ns-text); text-decoration: underline; }
+.field-survey, .field-survey__block {
+  display: grid; min-width: 0; gap: 12px;
+  font-size: 14px; overflow-wrap: anywhere;
+}
+.field-survey[data-open="true"], .field-performance[open] {
+  padding: 12px 16px; background: var(--ns-surface);
+  border: 1px solid var(--ns-divider); border-radius: var(--ns-radius-panel);
+}
+.field-survey__block { gap: 8px; padding: 12px; background: var(--ns-raised); border-radius: var(--ns-radius-control); }
+.field-survey a { display: inline-flex; align-items: center; gap: 6px; color: var(--ns-text); text-decoration: underline; }
+.field-survey summary, .field-performance summary { cursor: pointer; }
+.field-performance { min-width: 0; font-size: 14px; }
+.field-performance[open] { flex-basis: 100%; }
+.field-performance[open] summary, .field-performance[open] .field-cameras__help { margin-bottom: 10px; }
+.field-survey details[open] > summary { margin-bottom: 8px; }
+.field-survey details[open] > p { margin-top: 6px; }
+.field-performance table { width: 100%; min-width: 740px; border-collapse: collapse; }
+.field-performance :is(th,td) { padding: 8px; text-align: left; border-bottom: 1px solid var(--ns-divider); overflow-wrap: anywhere; }
+.field-performance thead th { position: sticky; top: 0; background: var(--ns-raised); }
+.field-performance :is(th,td):nth-child(n+4) { text-align: right; white-space: nowrap; }
+.field-performance small { display: block; margin-top: 2px; color: var(--ns-muted); font-weight: 400; }
+.field-performance td:nth-child(3)::first-letter { text-transform: uppercase; }
+.field-survey input[type="file"] { min-width: 0; max-width: 100%; }
+.field-survey__clock { display: grid; gap: 12px; margin: 12px 0; grid-template-columns: repeat(auto-fit, minmax(min(235px, 100%), 1fr)); }
+.field-survey__clock label { display: grid; gap: 4px; min-width: 0; }
+.field-survey__clock :is(input,select) { min-width: 0; width: 100%; }
+.field-survey ul, .field-survey__scroll { min-width: 0; overflow: auto; max-height: min(48vh, 520px); }
+.field-survey ul { max-height: 180px; }
+.field-survey table { width: 100%; min-width: 610px; border-collapse: collapse; font-size: 13px; }
+.field-survey :is(th, td) { max-width: 280px; padding: 10px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--ns-divider); }
+.field-survey thead th { position: sticky; top: 0; background: var(--ns-raised); }
+.field-survey small { display: block; color: var(--ns-muted); font-size: 12px; font-weight: 400; }
+.field-survey progress { display: block; width: 90px; height: 7px; margin-top: 5px; accent-color: var(--ns-ok); }
+@container (max-width: 420px) {
+  .field-cameras__actions > :is(button, label), .field-cameras__actions select { flex: 1 1 100%; }
+  .field-camera__stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

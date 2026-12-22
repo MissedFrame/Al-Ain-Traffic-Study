@@ -65,6 +65,7 @@ type Position = { id: string; label: string; gate: GateDraft; setPoint(endpoint:
 
 const wholeRange: Range = { start_us: null, end_us: null }
 const observedFactsMode = 'observed_v1'
+const revisedMatchingPolicy = 'uvh26_revised_matching_v1'
 const studyClasses = ['LV', 'MV', 'HV', 'MC'] as const
 type StudyClass = typeof studyClasses[number]
 const automaticClasses = [...studyClasses, 'UNKNOWN'] as const
@@ -206,12 +207,13 @@ function decodeAutomaticClassification(value: unknown, observedDigest: string, s
   }
   if (classes.reduce((total, row) => total + row.count, 0) !== summary.motor_vehicle_tracks) return unverified
   let processing: ClassificationProcessing | undefined
-  if (value.policy_id === 'uvh26_query_aware_v1') {
+  if (value.policy_id === 'uvh26_query_aware_v1' || value.policy_id === revisedMatchingPolicy) {
     if (!isObject(value.processing)) return unverified
     const {first_frames, recovery_frames, first_ms, recovery_ms} = value.processing
     if (typeof first_frames !== 'number' || typeof recovery_frames !== 'number'
         || typeof first_ms !== 'number' || typeof recovery_ms !== 'number'
         || ![first_frames, recovery_frames, first_ms, recovery_ms].every((part) => Number.isSafeInteger(part) && part >= 0)
+        || !Number.isSafeInteger(first_ms + recovery_ms)
         || first_frames + recovery_frames > summary.observed_frames) return unverified
     processing = {frames: first_frames + recovery_frames, recoveryFrames: recovery_frames,
       milliseconds: first_ms + recovery_ms}
@@ -754,7 +756,10 @@ function AutomaticClassificationPilot({value}: {value: AutomaticClassification})
       <p className="recording-results__legend"><span className="recording-results__swatch ns-hatch" aria-hidden="true"/>Hatched = model estimate, not validated. UNKNOWN counts tracks without an automatic class.</p>
       <dl className="recording-results__meta">
         <div><dt>Model</dt><dd><code>{value.model_id}</code></dd></div>
-        {value.policy_id && <div><dt>Policy</dt><dd><code>{value.policy_id}</code></dd></div>}
+        {value.policy_id && <div><dt>Policy</dt><dd>
+          {value.policy_id === revisedMatchingPolicy && 'UVH-26 revised matching · '}
+          <code>{value.policy_id}</code>
+        </dd></div>}
         {value.processing && <div><dt>Processing</dt><dd>
           {formatNumber(value.processing.frames)} frames scored · {formatNumber(value.processing.recoveryFrames)} recovery frames
           {' · '}{(value.processing.milliseconds / 1000).toFixed(1)} s classification processing

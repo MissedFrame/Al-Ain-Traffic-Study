@@ -5,6 +5,26 @@ the live UVH decision, the human worksheet and the experimental classifier
 opinion separate. A replay can supply crop locations. Only a frozen, reviewed
 training dataset can supply the human training labels.
 
+## Use a profile comparison for human review
+
+Each complete candidate replay can supply a `blind_review.csv` worksheet
+for the owner. It contains frame numbers and crop coordinates for up to
+three confirmed views per crossing track. It includes resolved and unresolved
+tracks and leaves the human label fields empty. Multiple crossings of the same
+track share one set of views. Keep the worksheet with the original video and
+the matching replay. No labels are inferred from existing model predictions.
+
+A comparison with no configured local model reports `blocked` with reason
+`calibrated_run_required` when unresolved tracks have eligible views. The
+worksheet remains usable. If there are no eligible unresolved views,
+`no_unresolved_views` means no scoring was needed or possible. An incomplete
+replay or changed source may prevent worksheet generation altogether.
+
+Do not use the 90-second and 180-second demos as independent samples.
+Their timelines overlap. Keep overlapping footage together during human
+review, training, calibration and testing. The comparison cannot establish
+the independence of trimmed copies based on file hashes alone.
+
 ## Select original views
 
 Run from the repository root. Use paths for a completed replay, its exact
@@ -60,7 +80,10 @@ following example expects paths, a fresh run ID, a validation capture ID
 and an exploratory error budget supplied for the particular study.
 
 ```powershell
+& $python @envArgs scripts/check_cpu_training.py --root $datasetRoot --candidate mobilenet_v3_small --json
+if ($LASTEXITCODE) { throw 'Resolve dataset and annotation checks before training.' }
 & $python @envArgs scripts/train_cpu_classifier.py --root $datasetRoot --candidate mobilenet_v3_small --run-id $runId --reviewed-crops $worksheet --calibration-session $calibrationSession --max-accepted-error $maxAcceptedError --json
+if ($LASTEXITCODE) { throw 'Training did not complete. Do not configure this run.' }
 ```
 
 Repeat `--calibration-session` to reserve additional entire validation
@@ -72,6 +95,37 @@ An empirical confidence threshold maximizes accepted coverage within the
 specified error budget on those groups. Exact class ties abstain. If no
 threshold meets the budget, every opinion abstains. The fit metrics are
 in-sample calibration diagnostics. They confer no guarantee on new footage.
+
+## Enable optional scoring of a comparison
+
+Only the local operator should configure a trusted, completed run trained
+on independent, reviewed footage. In the environment that launches the
+dashboard, set `ALAIN_COMPARISON_TRAINING_RUN` to the absolute run directory.
+For example, in PowerShell before starting the dashboard process, use
+
+```powershell
+$env:ALAIN_COMPARISON_TRAINING_RUN = (Resolve-Path -LiteralPath "$datasetRoot/runs/$runId").Path
+```
+
+An already running VS Code instance or dashboard does not inherit a later
+shell change. For a VS Code task, set the variable in the task's local
+environment and restart the dashboard task. Keep private paths out of Git.
+To disable scoring, remove the setting and restart the dashboard task.
+
+The comparison invokes the existing isolated CPU scorer only for crossing
+tracks whose final estimate is UNKNOWN or UNSAMPLED and that have selected
+views. It verifies the training run, the current dataset lock, permission
+checks, model hashes, held-out calibration and exact source exclusion.
+If available, `local_opinions.csv` holds separate suggestions. The
+`accepted_opinions` count indicates how often the local model passed its
+own exploratory threshold. It does not measure correct classifications,
+human approvals or changes to crossing totals. The comparison never starts
+training, changes production estimates or imports reviewer edits.
+
+If the status is `training_environment_unavailable`, follow the CPU setup
+instructions. For `local_review_unavailable`, verify the dataset and run
+locally with the commands below. These failures preserve a successfully
+created worksheet and leave the opinion file unavailable.
 
 ## Request secondary opinions
 

@@ -10,10 +10,10 @@ from time import perf_counter
 from . import CLASS_ORDER, recording_visual_classification as pilot, visual_pilot_crops as crops
 from .uvh26_detector import ANNOTATION_REVISION, ASSETS, CHECKPOINT, MODEL_ID, MODEL_REVISION, UPSTREAM_REVISION
 from .uvh26_matching import classify_track, match_frame, matching_policy
+from .visual_pilot_crops import UVH26_QUERY_RECORDING_POLICY, UVH26_RECORDING_POLICIES, UVH26_REVISED_RECORDING_POLICY
 
 
 UVH26_RECEIPT_NAME = pilot.UVH26_RECEIPT_NAME
-UVH26_QUERY_RECORDING_POLICY = 'uvh26_query_aware'
 UVH26_POLICY_ID = 'uvh26_saved_track_v1'
 UVH26_MODEL = {'model_id': MODEL_ID, 'checkpoint': CHECKPOINT, 'model_revision': MODEL_REVISION,
                'checkpoint_sha256': ASSETS[CHECKPOINT][1], 'upstream_revision': UPSTREAM_REVISION,
@@ -162,11 +162,13 @@ def run_observed_uvh26(run_directory, trajectory, facts, repo_root, *, device='c
     evidence = {'projection_id': trajectory.stem, 'trajectory_sha256': source['trajectory_sha256'],
                 'raw_log_sha256': source['raw_log_sha256']}
     recording_policy = run.get('recording_pilot_policy')
-    if (recording_policy not in ('uvh26', UVH26_QUERY_RECORDING_POLICY) or facts.get('classification_evidence') != evidence
+    if (recording_policy not in UVH26_RECORDING_POLICIES or facts.get('classification_evidence') != evidence
             or run.get('worker_trace_sha256', evidence['raw_log_sha256']) != evidence['raw_log_sha256']):
         raise ValueError('UVH-26 observation evidence or policy differs from the sealed recording')
-    query_aware = recording_policy == UVH26_QUERY_RECORDING_POLICY
-    filename = pilot.UVH26_QUERY_RECEIPT_NAME if query_aware else UVH26_RECEIPT_NAME
+    revised = recording_policy == UVH26_REVISED_RECORDING_POLICY
+    version, filename = {'uvh26': (3, UVH26_RECEIPT_NAME),
+                         UVH26_QUERY_RECORDING_POLICY: (4, pilot.UVH26_QUERY_RECEIPT_NAME),
+                         UVH26_REVISED_RECORDING_POLICY: (5, pilot.UVH26_REVISED_RECEIPT_NAME)}[recording_policy]
     output = pilot._available_output(trajectory.parent.parent, filename)
     index_digest = pilot._index_binding(trajectory, source, fingerprint)
     motor = {key: row for key, row in sorted(tracks.items()) if row['observed_label'] in pilot.MOTOR_LABELS}
@@ -177,16 +179,17 @@ def run_observed_uvh26(run_directory, trajectory, facts, repo_root, *, device='c
     started = perf_counter()
     detector = _detector(Path(repo_root), device, detector_factory)
     media = run_directory / 'retained-input.mp4'
-    if query_aware:
+    if version >= 4:
         from .uvh26_shadow import query_aware_policy, score_shadow
 
         model_load_ms = round((perf_counter() - started) * 1000)
         result = score_shadow(media=media, trajectory=trajectory, source=source, run=run,
-                              fingerprint=fingerprint, tracks=motor, detector=detector, cancelled=cancelled)
-        policy = query_aware_policy(production=True)
-        if result.policy != {**policy, 'policy_id': 'uvh26_query_aware_shadow_v1'} or result.eligible_frames != len(wanted):
+                              fingerprint=fingerprint, tracks=motor, detector=detector, cancelled=cancelled,
+                              revised=revised)
+        policy = query_aware_policy(production=True, revised=revised)
+        if result.policy != query_aware_policy(revised=revised) or result.eligible_frames != len(wanted):
             raise ValueError('Query-aware classification differs from the sealed observations or policy')
-        payload = pilot._payload(run, fingerprint, scope, observed_sha, result.rows, 4)
+        payload = pilot._payload(run, fingerprint, scope, observed_sha, result.rows, version)
         payload['processing'] = {'first_frames': result.first_frames, 'recovery_frames': result.recovery_frames,
                                  'recovery_tracks': result.recovery_tracks, 'model_load_ms': model_load_ms,
                                  'first_ms': round(result.first_seconds * 1000),

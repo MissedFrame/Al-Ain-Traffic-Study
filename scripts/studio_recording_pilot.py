@@ -9,7 +9,10 @@ import sys
 from uuid import UUID
 
 
-UVH26_POLICIES = ('uvh26', 'uvh26_query_aware')
+# This launcher also runs before the isolated legacy pilot has its module path.
+# List policies in order of runtime capability so older launchers fail closed.
+DEFAULT_UVH26_POLICY = 'uvh26_revised_matching'
+UVH26_POLICIES = ('uvh26', 'uvh26_query_aware', DEFAULT_UVH26_POLICY)
 
 
 def recording_policy(run, configured):
@@ -21,7 +24,7 @@ def recording_policy(run, configured):
     if policy != status.get('recording_pilot_policy') or policy not in (None, 'adaptive', *UVH26_POLICIES):
         raise ValueError('Unsupported sealed recording pilot policy')
     if policy in UVH26_POLICIES and (configured not in UVH26_POLICIES or
-                                     policy == UVH26_POLICIES[1] and configured != policy):
+                                     UVH26_POLICIES.index(configured) < UVH26_POLICIES.index(policy)):
         raise ValueError('UVH-26 recording classification is unavailable in this runtime')
     if policy == 'adaptive' and configured not in ('adaptive', *UVH26_POLICIES):
         raise ValueError('Adaptive recording policy is unavailable in this runtime')
@@ -34,7 +37,7 @@ def main():
     if source_checkout:
         project = runtime.parent
         private = project / 'data/studio'
-        config = {'model': str(private / 'tinyclip'), 'policy': 'uvh26_query_aware'}
+        config = {'model': str(private / 'tinyclip'), 'policy': DEFAULT_UVH26_POLICY}
         run_id, projection_id, request_id = sys.argv[2:]
     else:
         private = runtime.parent
@@ -90,7 +93,7 @@ def main():
         counts = Counter(row['study_class'] for row in receipt['payload']['rows'])
         print(f'Published {sum(counts.values())} UVH-26 motor-track results on {device}: {dict(sorted(counts.items()))}')
         if 'processing' in receipt['payload']:
-            print(f"Query-aware processing: {receipt['payload']['processing']}")
+            print(f"{receipt['payload']['policy']['policy_id']} processing: {receipt['payload']['processing']}")
         return 0
 
     from study_classification.recording_visual_classification import main as classify

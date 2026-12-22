@@ -6,12 +6,13 @@ import os
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
+from threading import Event
 import unittest
 from unittest.mock import patch
 
 import numpy as np
 
-from vision.live_uvh import DelayDetector, LiveUVH, _Votes
+from vision.live_uvh import DelayDetector, LEGACY_POLICY_ID, LiveUVH, POLICY_ID, _Votes, policy_sha256
 from vision.live_uvh_child import serve
 from vision.live_uvh_review import MAX_EXAMPLES, ReviewVotes, compare_queries, open_review
 from vision.test_live_uvh import BOX, SEDAN, SID, TRUCK, frame, metadata
@@ -28,6 +29,43 @@ def ambiguous(detection=VAN):
 
 
 class QueryComparisonTests(unittest.TestCase):
+    def test_standard_production_and_review_agree_with_independent_matchers(self):
+        """A v3 official vote is identical with or without the optional report."""
+        for adaptive in (False, True):
+            stream = StringIO()
+            review = ReviewVotes(SID, stream, hz=10, adaptive=adaptive)
+            revised = _Votes(SID)
+            legacy = _Votes(SID)
+            for n in (0, 2, 4, 5, 7, 9):
+                sample = frame(n)
+                rows = [(1, VAN)] if n in (0, 9) else ambiguous()
+                old, new, _ = compare_queries(rows)
+                legacy.score(sample, old)
+                self.assertEqual(review.score(sample, rows), revised.score(sample, new))
+            self.assertEqual(review.expire(), revised.expire())
+            row = json.loads(stream.getvalue())
+            self.assertEqual(row['policy_sha256'], policy_sha256(10))
+            self.assertEqual(row['policy_id'], POLICY_ID)
+            self.assertEqual((row['study_class'], row['supporting_views']), ('MV', 5))
+            self.assertEqual(row['legacy']['study_class'], legacy.tracks[1].decision[0])
+            self.assertEqual(row['legacy']['study_class'], 'UNKNOWN')
+            self.assertEqual(row['legacy']['supporting_views'], 2)
+            self.assertEqual(row['candidate_class'], 'MV')
+            self.assertIsNone(row['recovery_class'])
+            self.assertEqual('adaptive' in row, adaptive)
+
+    def test_standard_protocol_keeps_competing_queries_and_ambiguity(self):
+        class Detector:
+            def predict_query_evidence(self, images):
+                return [rows]
+
+        for rows, expected in [(ambiguous(), [VAN]), ([(2, VAN), (4, MUV)], [VAN, MUV]),
+                               (ambiguous(('Van', .59, BOX)), [('Van', .59, BOX), MUV])]:
+            output = BytesIO()
+            serve(BytesIO(b'[1,1,1]\n\x00\x00\x00'), output, Detector())
+            self.assertEqual(json.loads(output.getvalue().splitlines()[-1]),
+                             json.loads(json.dumps([1, expected])))
+
     def test_true_query_only(self):
         base, alternate, details = compare_queries([(4, VAN), (1, MUV)])
         self.assertEqual(base, [VAN, MUV])
@@ -68,10 +106,9 @@ class QueryComparisonTests(unittest.TestCase):
         class Model:
             calls = 0
 
-            def predict_query_aware(self, images):
-                self.assert_warmup = images[0].shape
-
             def predict_query_evidence(self, images):
+                if images[0].shape == (360, 640, 3):
+                    return [[]]
                 self.calls += 1
                 self.pixel = images[0][0, 0].tolist()
                 return [[*ambiguous(), (7, ('SUV', .34, BOX))]]
@@ -86,7 +123,7 @@ class QueryComparisonTests(unittest.TestCase):
 class TrackReviewTests(unittest.TestCase):
     def setUp(self):
         self.stream = StringIO()
-        self.review = ReviewVotes(SID, self.stream, hz=10)
+        self.review = ReviewVotes(SID, self.stream, hz=10, legacy=True)
         self.production = _Votes(SID)
         self.shadow = _Votes(SID)
 
@@ -198,6 +235,55 @@ class TrackReviewTests(unittest.TestCase):
 
 
 class SidecarTests(unittest.TestCase):
+    def test_only_explicit_simulation_can_use_legacy_matching(self):
+        class Model:
+            def predict_query_evidence(self, images):
+                return [ambiguous()]
+
+            def predict_query_aware(self, images):
+                return [[VAN, MUV]]
+
+        # Exercise the in-memory inference protocol and the real threaded
+        # handoff, without a GPU, a video source or a sidecar file.
+        for simulate, marker in ((False, '1'), (True, ''), (True, '1')):
+            legacy = bool(simulate and marker)
+            expected = LEGACY_POLICY_ID if legacy else POLICY_ID
+            done, packets = Event(), []
+
+            def emit(packet):
+                packets.append(packet)
+                if packet['metrics']['scored']:
+                    done.set()
+
+            def child(root, *, review, legacy):
+                self.assertFalse(review)
+                detector = DelayDetector(0)
+                sink = BytesIO()
+                serve(BytesIO(b'[1,1,1]\n\x00\x00\x00'), sink, Model(), legacy=legacy)
+                detector.predict = lambda _: json.loads(sink.getvalue().splitlines()[-1])[1]
+                return detector
+
+            with patch.dict(os.environ, TRAFFIC_UVH_LEGACY_MATCHING=marker, TRAFFIC_UVH_REVIEW_PATH='',
+                            TRAFFIC_COMPARE_UVH='1'), patch('vision.live_uvh._Cuda', side_effect=child):
+                worker = LiveUVH(Path.cwd(), SID, emit, simulate_live=simulate)
+                self.assertFalse(worker._compare)
+                worker.start()
+                try:
+                    self.assertTrue(worker.ready.wait(2))
+                    for n in (0, 2, 5):
+                        done.clear()
+                        worker.submit_frame(np.zeros((2, 2, 3), dtype=np.uint8), metadata(n))
+                        self.assertTrue(done.wait(2))
+                finally:
+                    worker.close()
+            self.assertEqual(packets[-1]['state'], 'stopped')
+            self.assertEqual(packets[-1]['metrics']['scored'], 3)
+            self.assertTrue(all(p['policy_id'] == expected for p in packets))
+            self.assertTrue(all(p['policy_sha256'] == policy_sha256(10, expected) for p in packets))
+            last = [r for p in packets for r in p['updates']][-1]
+            self.assertEqual(last['study_class'], 'UNKNOWN' if legacy else 'MV')
+            self.assertEqual(last['supporting_views'], 0 if legacy else 3)
+
     def test_confined_exclusive_creation(self):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -224,7 +310,7 @@ class SidecarTests(unittest.TestCase):
                     patch('vision.live_uvh._Cuda', return_value=detector) as child, \
                     patch.object(detector, 'predict', return_value=ambiguous()) as inference:
                 worker = LiveUVH(root, SID, messages.append)
-                child.assert_called_once_with(root, review=True)
+                child.assert_called_once_with(root, review=True, legacy=False)
                 worker.start()
                 try:
                     self.assertTrue(worker.ready.wait(2))

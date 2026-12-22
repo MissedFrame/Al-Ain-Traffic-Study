@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from contextlib import ExitStack
 import csv
 from datetime import datetime, timedelta, timezone
 from hashlib import file_digest
 import json
 from pathlib import Path
 import sqlite3
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
+from shutil import copyfileobj
 from uuid import UUID
 
 from openpyxl import Workbook
@@ -21,6 +23,7 @@ from sqlalchemy import literal, select, union_all
 from sqlalchemy.exc import SQLAlchemyError
 
 from traffic_api.live_uvh_store import export_reason, read_events, read_votes, summarize_events
+from traffic_api.live_uvh_spool import FrozenEvents, FrozenVotes, check_space, export_spool
 from traffic_api.models import (
     AnalysisSession, Camera, CountingLine, ModelVersion, PassageCoverageBucket, PassageSession, Site,
     TurningConfiguration, TurningCoverageBucket, TurningSession,
@@ -92,7 +95,7 @@ def _display(snapshot, row):
     return dict(geometry_name=geometry.get('name'), direction_name=geometry.get('directions', {}).get(row.get('direction')))
 
 
-def freeze(journal, session_factory, camera_id, session_id, *, allow_incomplete=False):
+def freeze(journal, session_factory, camera_id, session_id, *, allow_incomplete=False, spool=None):
     """Freeze PG events/coverage in one read transaction, then one SQLite snapshot."""
     sid = UUID(session_id)
     with session_factory() as db:
@@ -118,9 +121,8 @@ def freeze(journal, session_factory, camera_id, session_id, *, allow_incomplete=
             turning_config_sha256=turns.config_sha256 if turns else None,
             coverage=_coverage(db, sid),
         )
-        events = read_events(db, camera_id, session_id)
-        events.sort(key=lambda row: (row[2], row[0], row[5]))
-    context, votes = read_votes(journal, camera_id, session_id, events)
+        events = read_events(db, camera_id, session_id, spool=spool)
+    context, votes = read_votes(journal, camera_id, session_id, events, spool=spool)
     if not context:
         raise ValueError('No matching journaled live estimates for this camera and session')
     if context.get('camera_id') != camera_id or context.get('session_id') != session_id:
@@ -139,10 +141,16 @@ def freeze(journal, session_factory, camera_id, session_id, *, allow_incomplete=
     if not complete and not allow_incomplete:
         reason = 'Frame watermark or coverage mismatch' if facts.get('frame_mismatch') else 'Class journal incomplete or unsealed'
         raise ValueError(reason + '. Use --allow-incomplete for a watermarked review.')
-    snapshot = summarize_events(camera_id, session_id, events, votes)
+    if spool is not None:
+        spool.seal()
+    raw = events if spool is None else spool.raw_events()
+    snapshot = summarize_events(camera_id, session_id, raw, votes)
     snapshot.update(facts, schema_version=2, field_accepted=False, provisional=True,
                     complete=complete, availability=availability, context=context,
-                    note=DISCLAIMER, votes=[votes[k] for k in sorted(votes)])
+                    note=DISCLAIMER, votes=[votes[k] for k in sorted(votes)] if spool is None else spool.votes)
+    if spool is not None:
+        snapshot['events'] = spool
+        return snapshot
     snapshot['events'] = []
     for row in events:
         kind, track, at, geometry, direction, event_id = row[:6]
@@ -163,6 +171,13 @@ def _records(snapshot):
             or (snapshot['complete'] and (context.get('integrity') != 'verified' or
                                           context.get('complete') is not True or snapshot.get('frame_mismatch')))):
         raise ValueError('Unreconciled journal receipt or scope')
+    # The sealed spool already checks both uniqueness constraints and
+    # rejects votes without events. Legacy mutable snapshots still need
+    # independent checks of those invariants.
+    spooled = (isinstance(snapshot['events'], FrozenEvents)
+               and snapshot['events'].votes is snapshot['votes'])
+    if spooled and not snapshot['events'].sealed:
+        raise ValueError('Unsealed event spool')
     heads = {}
     for vote in snapshot['votes']:
         track = vote.get('source_track_id')
@@ -170,18 +185,23 @@ def _records(snapshot):
                 or vote.get('session_id') != snapshot['session_id']
                 or vote.get('camera_id', snapshot['camera_id']) != snapshot['camera_id']):
             raise ValueError('Unreconciled journal vote or scope')
-        heads[track] = vote['study_class']
+        if not spooled:
+            heads[track] = vote['study_class']
     seen, expected_bins = set(), {}
     tracks = set()
+    counts = {kind: Counter() for kind in KINDS}
     for event in snapshot['events']:
         kind, label, event_id = event['kind'], event['study_class'], event['event_id']
         track = event['source_track_id']
         if (kind not in KINDS or label not in LABELS or (kind, event_id) in seen or
                 event['geometry_id'] not in snapshot['geometry_ids'][kind] or type(track) is not int or
-                track < 1 or label != heads.get(track, 'UNAVAILABLE')):
+                track < 1 or (not spooled and label != heads.get(track, 'UNAVAILABLE'))):
             raise ValueError('Unreconciled event identity, class or geometry')
-        tracks.add(track)
-        seen.add((kind, event_id))
+        if not spooled:
+            tracks.add(track)
+            seen.add((kind, event_id))
+        counts[kind][label] += 1
+        counts[kind]['total'] += 1
         stamp = datetime.fromisoformat(event['observed_at'])
         if stamp.utcoffset() is None:
             raise ValueError('Unreconciled event timestamp')
@@ -202,8 +222,7 @@ def _records(snapshot):
     for kind in KINDS:
         totals = snapshot[kind]
         for key in ('total', *LABELS):
-            expected = sum(1 for e in snapshot['events'] if e['kind'] == kind and
-                           (key == 'total' or e['study_class'] == key))
+            expected = counts[kind][key]
             grouped = sum(row[key] for row in snapshot['intervals'] if row['kind'] == kind)
             if expected != totals[key] or grouped != totals[key]:
                 raise ValueError('Unreconciled event and interval totals')
@@ -264,17 +283,19 @@ def _event_files(folder, snapshot, digest):
                'elapsed_us', 'journaled_at')
     if evidence:
         columns += EXTRA_COLUMNS
-    votes = {row['source_track_id']: row for row in snapshot['votes']}
+    votes = snapshot['votes']
+    if not isinstance(votes, FrozenVotes):
+        votes = {row['source_track_id']: row for row in votes}
     count = 0
     replay = snapshot.get('replay') or {}
     nearby = {key for a,b,_ in replay.get('nearby_pairs') or [] for key in (a,b)}
     opposite = set(replay.get('opposite_direction_ids') or [])
-    with (folder / 'event_details.csv').open('w', encoding='utf-8-sig', newline='') as detail, \
+    with ExitStack() as files, (folder / 'event_details.csv').open('w', encoding='utf-8-sig', newline='') as detail, \
             (folder / 'review_queue.csv').open('w', encoding='utf-8-sig', newline='') as queue:
         details, review = csv.writer(detail), csv.writer(queue)
         for writer in (details, review):
             writer.writerow([*columns, *metadata])
-        prioritized = []
+        prioritized = {}
         for event in snapshot['events']:
             vote = votes.get(event['source_track_id'])
             if event['study_class'] != (vote['study_class'] if vote else 'UNAVAILABLE'):
@@ -295,9 +316,19 @@ def _event_files(folder, snapshot, digest):
             values = [*(_cell(row.get(k)) for k in columns), *metadata.values()]
             details.writerow(values)
             if flags:
-                prioritized.append((row.get('review_priority', 0), values))
+                # Maintain the stable sort within each priority without
+                # retaining every full CSV row in memory.
+                priority = row.get('review_priority', 0)
+                if priority not in prioritized:
+                    stream = files.enter_context(TemporaryFile(mode='w+', encoding='utf-8',
+                                                               newline='', dir=folder.parent))
+                    prioritized[priority] = stream, csv.writer(stream)
+                prioritized[priority][1].writerow(values)
                 count += 1
-        review.writerows(values for _, values in sorted(prioritized, key=lambda item: item[0]))
+        for priority in sorted(prioritized):
+            stream, _ = prioritized[priority]
+            stream.seek(0)
+            copyfileobj(stream, queue)
     return count
 
 
@@ -484,6 +515,28 @@ def _pdf(path, snapshot, digest, rows):
     pdf.save()
 
 
+def _write_snapshot(snapshot, handle):
+    """Match sorted compact JSON byte-for-byte, streaming large arrays."""
+    def encode(item):
+        return json.dumps(item, sort_keys=True, allow_nan=False, separators=(',', ':'))
+    handle.write('{')
+    for index, key in enumerate(sorted(snapshot)):
+        if index:
+            handle.write(',')
+        handle.write(encode(key) + ':')
+        value = snapshot[key]
+        if isinstance(value, (FrozenEvents, FrozenVotes)):
+            handle.write('[')
+            for number, row in enumerate(value):
+                if number:
+                    handle.write(',')
+                handle.write(encode(row))
+            handle.write(']')
+        else:
+            json.dump(value, handle, sort_keys=True, allow_nan=False, separators=(',', ':'))
+    handle.write('}')
+
+
 def export(snapshot, output):
     """Write to a fresh directory. Publish only after all artifacts reconcile."""
     output = Path(output)
@@ -491,11 +544,13 @@ def export(snapshot, output):
         raise FileExistsError('Choose a new output directory')
     rows = _records(snapshot)
     output.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(snapshot['events'], FrozenEvents):
+        check_space(output.parent, 3 * snapshot['events'].path.stat().st_size)
     with TemporaryDirectory(dir=output.parent, prefix='.live-uvh-') as staging:
         directory = Path(staging) / 'package'
         directory.mkdir()
         with (directory / 'snapshot.json').open('w', encoding='utf-8') as handle:
-            json.dump(snapshot, handle, sort_keys=True, allow_nan=False, separators=(',', ':'))
+            _write_snapshot(snapshot, handle)
         def checksum(item):
             with item.open('rb') as handle:
                 return file_digest(handle, 'sha256').hexdigest()
@@ -532,17 +587,19 @@ def main(argv=None):
     from traffic_api.database import SessionLocal
     from traffic_api.settings import PROJECT_ROOT
     try:
-        snapshot = freeze(args.journal or PROJECT_ROOT / 'data/live-uvh.sqlite3', SessionLocal,
-                          str(args.camera_id), str(args.session_id), allow_incomplete=args.allow_incomplete)
-        evidence = PROJECT_ROOT / 'output/vision/live-review' / str(args.session_id) / 'uvh-review.ndjson'
-        if evidence.is_file() and snapshot['complete'] and not args.without_opinions:
-            from .live_review_priority import attach_review
-            try:
-                attach_review(snapshot, evidence)
-            except (ValueError, OSError, KeyError, TypeError) as exc:
-                raise ValueError('Cannot reconcile optional review evidence. '
-                                 'Use --without-opinions for the original sealed estimates.') from exc
-        manifest = export(snapshot, args.output)
+        with TemporaryDirectory(prefix='live-uvh-') as tmp, export_spool(tmp) as spool:
+            snapshot = freeze(args.journal or PROJECT_ROOT / 'data/live-uvh.sqlite3', SessionLocal,
+                              str(args.camera_id), str(args.session_id), allow_incomplete=args.allow_incomplete,
+                              spool=spool)
+            evidence = PROJECT_ROOT / 'output/vision/live-review' / str(args.session_id) / 'uvh-review.ndjson'
+            if evidence.is_file() and snapshot['complete'] and not args.without_opinions:
+                from .live_review_priority import attach_review
+                try:
+                    attach_review(snapshot, evidence)
+                except (ValueError, OSError, KeyError, TypeError) as exc:
+                    raise ValueError('Cannot reconcile optional review evidence. '
+                                     'Use --without-opinions for the original sealed estimates.') from exc
+            manifest = export(snapshot, args.output)
     except (SQLAlchemyError, sqlite3.Error) as exc:
         raise SystemExit('Cannot read the host event database or live class journal.') from exc
     except (OSError, ValueError, OverflowError) as exc:

@@ -15,8 +15,8 @@ import numpy as np
 
 from study_classification.live_uvh_lock import gpu_reservation
 from study_classification.uvh26_matching import classify_track, match_frame
-from vision.live_uvh import DelayDetector, LiveUVH, MAX_VIEWS, _Cuda, _Frame, _Votes, policy_sha256
-from vision.live_uvh_child import serve
+from vision.live_uvh import DelayDetector, LEGACY_POLICY_ID, LiveUVH, MAX_VIEWS, _Cuda, _Frame, _Votes, policy_sha256
+from vision.live_uvh_child import MAX_FIELD_BATCH, serve
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -77,6 +77,10 @@ class VotesTests(unittest.TestCase):
         legacy = policy_sha256(10, 'uvh26_live_query_aware_v1')
         self.assertEqual(legacy, '923df663e54dc6de723071c59192fa95def7c20efc9a518b110cc58cd3d2d7e0')
         self.assertNotEqual(policy_sha256(10), legacy)
+        for hz, expected in [(5, 'ddaf027b5a373cba18996bf34c63272ec49a62ef10b51192f355ec3e8e2701f3'),
+                             (10, '571835b14d763640a9119f4f9d3f927b95199ebce498af8bc6cbcf0ecc328d0e')]:
+            self.assertEqual(policy_sha256(hz, LEGACY_POLICY_ID), expected)
+            self.assertNotEqual(policy_sha256(hz), expected)
 
     def test_review_vetoes_and_foreign_boxes(self):
         for raw, prediction, reason in [('car', TRUCK, 'car_to_heavy_vehicle'),
@@ -254,11 +258,36 @@ class HandoffTests(unittest.TestCase):
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_fast_predictor_receives_original_bgr_for_mixed_requests(self):
+        calls, batches = [], []
+
+        class Model:
+            def live_bgr_predictor(self, capacity):
+                calls.append(capacity)
+
+                def predict(images):
+                    batches.append([im[0, 0].tolist() for im in images])
+                    return [[(3, SEDAN)] for _ in images]
+
+                return predict
+
+        reader = io.BytesIO(b'[34,1,1]\n\x01\x02\x03'
+                            b'["field_batch",[[35,1,1],[36,1,2]]]\n'
+                            b'\x04\x05\x06\x07\x08\x09\x00\x00\x00')
+        writer = io.BytesIO()
+        serve(reader, writer, Model())
+        self.assertEqual(calls, [MAX_FIELD_BATCH])
+        self.assertEqual(batches, [[[0, 0, 0]], [[1, 2, 3]], [[4, 5, 6], [7, 8, 9]]])
+        ready, single, field = writer.getvalue().splitlines()
+        self.assertEqual(ready, b'ready')
+        self.assertEqual(json.loads(single)[0], 34)
+        self.assertEqual([row[0] for row in json.loads(field)[1]], [35, 36])
+
     def test_child_rgb_and_sequence(self):
         class FakeModel:
-            def predict_query_aware(self, images):
+            def predict_query_evidence(self, images):
                 self.value = images[0][0, 0].tolist()
-                return [[SEDAN, ('van', .1, BOX)]]
+                return [[(1, SEDAN), (1, ('van', .4, BOX)), (9, ('van', .1, BOX))]]
 
         detector = FakeModel()
         writer = io.BytesIO()

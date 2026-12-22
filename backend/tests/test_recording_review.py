@@ -1,6 +1,10 @@
 """Admitted native timestamps, scoped representative observations and read-only cache use."""
 
+from concurrent.futures import ThreadPoolExecutor
+import gzip
+import hashlib
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -12,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from traffic_api.prototype_run_controller import PrototypeRunError
 from traffic_api.recording_report_api import RecordingReportJobs
+from traffic_api import recording_review
 from traffic_api.recording_review import RecordingReview, create_recording_review_router
 from test_recording_measurements import Fixture, RUN, SESSION, TRACK
 
@@ -107,6 +112,119 @@ class RecordingReviewTests(unittest.TestCase):
         unknown = self.client.get(self.url + '/tracking-target/00000000-0000-4000-8000-000000000099')
         self.assertEqual(unknown.status_code, 404)
         self.facts.assert_called_once()
+
+    def test_segmented_index_handles_chunk_boundaries_and_parallel_reads(self):
+        self._prepare()
+        compact, = self.cache.glob('*.ndjson')
+        before = {p.name: p.read_bytes() for p in self.cache.iterdir()}
+        for frames, size in ((10, 2048), (128, 300)):
+            with self.subTest(frames=frames, size=size), patch.multiple(
+                    recording_review, _CHUNK_FRAMES=frames, _CHUNK_BYTES=size):
+                self.review._index = None
+                self.review.prepare(RUN, cancelled=lambda: False)
+                chunks = self.review._index.chunks
+                self.assertGreater(len(chunks), 2)
+                self.assertTrue(all(0 < chunk.length <= size for chunk in chunks))
+                self.assertEqual(sum(chunk.length for chunk in chunks), compact.stat().st_size)
+
+                def seek(number):
+                    if number == -1:
+                        return json.loads(self.review.target(RUN, TRACK).body)['frame']['frame_id']
+                    return [f['frame_id'] for f in json.loads(self.review.window(RUN, number).body)['frames']]
+
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    found = list(pool.map(seek, [1, -1, 0, 2, 3] * 3))
+                self.assertEqual(found, [list(range(41, 81)), 44, list(range(1, 41)), list(range(81, 89)), []] * 3)
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.cache.iterdir()})
+
+    def test_seeks_hash_only_needed_chunks_and_detect_same_size_edit(self):
+        self._prepare()
+        with patch.object(recording_review, '_CHUNK_FRAMES', 10):
+            self.review.prepare(RUN, cancelled=lambda: False)
+        index = self.review._index
+        touched = []
+        read = recording_review._Chunk.read
+
+        def trace(chunk, stream):
+            touched.append(chunk.first_index)
+            return read(chunk, stream)
+
+        with patch.object(recording_review._Chunk, 'read', trace):
+            self.review.window(RUN, 1)
+            self.assertEqual(touched, [40, 50, 60, 70])
+            touched.clear()
+            self.review.target(RUN, TRACK)
+            self.assertEqual(touched, [40])
+        # Simulate a filesystem that does not signal this change in its stat data.
+        signature, compact = index.guard[-2:]
+        with compact.open('r+b') as stream:
+            stream.seek(index.chunks[4].offset)
+            stream.write(b' ')
+        with patch.object(recording_review, '_file_identity', return_value=signature), \
+                patch.object(recording_review, '_handle_signature', return_value=index.handle):
+            for operation in (lambda: index.window(1), lambda: index.target(TRACK)):
+                with self.assertRaises(PrototypeRunError) as error:
+                    operation()
+                self.assertEqual(error.exception.code, 'recording_tracking_evidence_conflict')
+
+    def test_cancelled_or_oversized_directory_never_publishes_partial_index(self):
+        self._prepare()
+        with patch.object(recording_review, '_CHUNK_FRAMES', 10):
+            checks = Mock(side_effect=[False, False, True])
+            with self.assertRaises(PrototypeRunError) as error:
+                self.review.prepare(RUN, cancelled=checks)
+            self.assertEqual(error.exception.code, 'recording_tracking_index_preparing')
+            self.assertIsNone(self.review._index)
+            with patch.object(recording_review, '_MAX_CHUNKS', 8):
+                self.assertEqual(self._window(0).status_code, 413)
+                self.assertIsNone(self.review._index)
+            self.assertEqual(self._window(0).status_code, 200)
+            self.assertEqual(len(self.review._index.chunks), 9)
+
+    def test_response_limits_apply_across_multiple_chunks(self):
+        self._prepare()
+        with patch.object(recording_review, '_CHUNK_FRAMES', 10):
+            for name, limit in (('_MAX_FRAMES', 39), ('_MAX_WINDOW_OBJECTS', 38), ('_MAX_RESPONSE_BYTES', 256)):
+                with self.subTest(name=name), patch.object(recording_review, name, limit):
+                    answer = self._window(0)
+                    self.assertEqual(answer.status_code, 413)
+                    self.assertEqual(answer.json()['detail']['code'], 'recording_tracking_window_too_large')
+
+    @unittest.skipUnless(os.environ.get('ALAIN_TEST_LONG_REVIEW') == '1', 'Large temporary playback fixture')
+    def test_long_projection_crosses_both_former_limits(self):
+        # Exercise an actual >128 MiB file and >250k frames without constructing
+        # a recording or retaining its frame population in Python collections.
+        count = 250_001
+        compact = self.project / 'long.ndjson'
+        digest = hashlib.sha256()
+        with compact.open('wb') as stream:
+            for i in range(count):
+                data = f'[{i*40000+15},{i*40000},[],[]]'.encode().ljust(554) + b'\n'
+                stream.write(data)
+                digest.update(data)
+        self.assertGreater(compact.stat().st_size, 128 * 1024 * 1024)
+        status = dict(self.recording.status, accepted_frames=count)
+        source = dict(status, frames=count, tracks=0, source_width=1920, source_height=1080,
+                      last_pts=15 + 40000*(count-1), last_elapsed_us=40000*(count-1),
+                      trajectory_sha256=digest.hexdigest())
+        index = recording_review._read_index(compact, source, status, {}, self.timeline, (), None)
+        self.assertEqual(len(index.chunks), (count + 127) // 128)
+        self.assertEqual(json.loads(index.window(2500).body)['frames'],
+                         [{'frame_id': count, 'pts': source['last_pts'], 'objects': []}])
+        self.assertEqual(len(json.loads(index.window(2499).body)['frames']), 100)
+        self.assertFalse(json.loads(index.window(2501).body)['frames'])
+
+    def test_compressed_trace_remains_seekable_and_ambiguous_evidence_is_rejected(self):
+        trace = self.recording.directory / 'worker.ndjson'
+        original = trace.read_bytes()
+        archive = trace.with_suffix('.ndjson.gz')
+        archive.write_bytes(gzip.compress(original))
+        trace.unlink()
+        self._prepare()
+        self.assertEqual(self._window(1).json()['frames'][0]['frame_id'], 41)
+        self.assertEqual(self.client.get(self.url + '/tracking-target/' + TRACK).json()['frame']['frame_id'], 44)
+        trace.write_bytes(original)
+        self.assertEqual(self._window(1).json()['detail']['code'], 'recording_tracking_evidence_conflict')
 
     def test_unprepared_and_unknown_target_never_build_or_write_trajectory(self):
         with patch('traffic_api.recording_measurements._write_projection') as project:

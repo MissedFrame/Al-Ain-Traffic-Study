@@ -27,7 +27,9 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from study_tools.contracts import canonical
 from traffic_api.models import AnalysisSession, ModelVersion, OperatorReview, PassageEvent, TurningEvent, VehicleTrack
-from traffic_api.operator_reviews import ReviewScope, get_review_queue_heads
+from traffic_api.operator_reviews import ReviewScope, review_queue_page
+from traffic_api.recording_catalog import RunCatalog
+from traffic_api.recording_storage import read_worker, worker_path, write_worker
 from traffic_api.passage_engine import validate_context as validate_counting_context
 from traffic_api.persistence import TrackWriter
 from traffic_api.turning_engine import validate_context as validate_turning_context
@@ -492,7 +494,9 @@ class PrototypeRunController:
                  imported_command_factory=None, imported_retention_adapter=None, imported_executor=None,
                  imported_command_validator=None, only_recording=None, excluded_input_ids=(),
                  imported_cpu_profile=(6, 640, 1), imported_model=None, imported_analysis_profile=None,
-                 import_execution_profile=None, classification_policy: str | None = None):
+                 import_execution_profile=None, classification_policy: str | None = None,
+                 compress_recording_logs=False):
+        self._compress_recording_logs = compress_recording_logs
         self.private_root = Path(private_root).resolve()
         self.private_root.mkdir(parents=True, exist_ok=True)
         self._runs, self._operations = self.private_root / 'runs', self.private_root / 'operations'
@@ -505,7 +509,7 @@ class PrototypeRunController:
         self._import_model = None
         self._import_analysis_profile = None
         self._import_execution_profile = None
-        _require(classification_policy in (None, 'uvh26', 'uvh26_query_aware') and
+        _require(classification_policy in (None, 'uvh26', 'uvh26_query_aware', 'uvh26_revised_matching') and
                  (classification_policy is None or recording_imports is not None),
                  'invalid_recording_classification_policy')
         self._classification_policy = classification_policy
@@ -667,6 +671,10 @@ class PrototypeRunController:
             return False
 
     def _published_runs(self):
+        # Startup, restart and admission still inspect every authoritative
+        # status, including abandoned or unresolved preparations. A publication
+        # can follow this scan, so invalidate the read-only pagination index.
+        self._run_catalog = None
         for directory in self._runs.iterdir():
             if not directory.is_dir():
                 continue
@@ -1036,18 +1044,36 @@ class PrototypeRunController:
         if cursor is not None:
             _uuid(cursor)
         with self._lock:
-            rows = []
-            for directory, _ in self._published_runs():
-                manifest = _read(directory / 'manifest.json')
-                rows.append((manifest['created_at'], manifest['run_id']))
-            rows.sort(reverse=True)
-            if cursor:
-                positions = [i for i, row in enumerate(rows) if row[1] == cursor]
-                _require(bool(positions))
-                rows = rows[positions[0] + 1:]
-            page = rows[:limit]
-            return {'items': [self._public_status(self._status(run_id)) for _, run_id in page],
-                    'next_cursor': page[-1][1] if len(rows) > limit and page else None}
+            def rows():
+                for directory, status in self._published_runs():
+                    manifest = _read(directory / 'manifest.json')
+                    _require(manifest.get('run_id') == status.get('run_id') == directory.name and
+                             isinstance(manifest.get('created_at'), str), 'run_storage_unavailable', 503)
+                    yield manifest['created_at'], directory.name
+
+            roots = (self._runs, self._operations)
+            try:
+                if self._run_catalog is None or not self._run_catalog.current(roots):
+                    self._run_catalog = RunCatalog(roots, rows())
+                selection = self._run_catalog.page(cursor, limit)
+                _require(selection is not None)
+                page, next_cursor = selection
+                items = []
+                for created_at, run_id in page:
+                    directory = self._directory(run_id)
+                    value = self._status(run_id)
+                    manifest = _read(directory / 'manifest.json')
+                    _require(manifest.get('run_id') == value.get('run_id') == run_id and
+                             manifest.get('created_at') == created_at and
+                             not self._preparation_without_receipt(directory, value), 'run_storage_unavailable', 503)
+                    items.append(self._public_status(value))
+                return {'items': items, 'next_cursor': next_cursor}
+            except PrototypeRunError:
+                self._run_catalog = None
+                raise
+            except OSError:
+                self._run_catalog = None
+                raise PrototypeRunError(503, 'run_storage_unavailable') from None
 
     def stop(self, run_id):
         with self._lock:
@@ -1082,15 +1108,7 @@ class PrototypeRunController:
                 db.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY'))
             rows = db.scalars(statement.order_by(VehicleTrack.id).limit(limit + 1)).all()
             page = rows[:limit]
-            items = get_review_queue_heads(db, page)
-            if page:
-                ids = [track.id for track in page]
-                for name, model in (('persisted_passages', PassageEvent), ('persisted_turns', TurningEvent)):
-                    counts = dict(db.execute(select(model.track_id, func.count()).where(
-                        model.track_id.in_(ids), model.camera_id == camera_id, model.session_id == session_id)
-                        .group_by(model.track_id)).all())
-                    for item, track_id in zip(items, ids):
-                        item[name] = counts.get(track_id, 0)
+            items = review_queue_page(db, page, camera_id, session_id)
             next_cursor = str(rows[limit - 1].id) if len(rows) > limit else None
             db.rollback()
         if items:
@@ -1320,7 +1338,7 @@ class PrototypeRunController:
                 started_at = _stamp(session.started_at)
         _require(started_at == value['observed_start'], conflict, 409)
         _require(_file_hash(item.model_path) == item.model_sha256, conflict, 409)
-        log_path = self._studio_path(directory / 'worker.ndjson', missing=unavailable)
+        log_path = self._studio_path(worker_path(directory), missing=unavailable)
         ready_path = self._studio_path(directory / 'worker-ready.json', missing=unavailable)
         log_info, ready_info = self._tracking_file_info(log_path), self._tracking_file_info(ready_path)
         _require(stat.S_ISREG(log_info.st_mode) and stat.S_ISREG(ready_info.st_mode), conflict, 409)
@@ -1356,7 +1374,7 @@ class PrototypeRunController:
         frames, clock_state, ready_seen, serialized_size = [], None, False, 0
         digest = hashlib.sha256()
         first_stamp = last_stamp = None
-        with log_path.open('rb') as handle:
+        with read_worker(log_path) as handle:
             _require(_tracking_tag(os.fstat(handle.fileno())) == _tracking_tag(log_info), conflict, 409)
             total_bytes = 0
             while True:
@@ -1415,7 +1433,7 @@ class PrototypeRunController:
                 else:
                     raise PrototypeRunError(409, conflict)
             _require(_tracking_tag(os.fstat(handle.fileno())) == _tracking_tag(log_info) and
-                     _tracking_tag(self._tracking_file_info(log_path)) == _tracking_tag(log_info) and total_bytes == log_info.st_size,
+                     _tracking_tag(self._tracking_file_info(log_path)) == _tracking_tag(log_info) and (log_path.suffix == '.gz' or total_bytes == log_info.st_size),
                      conflict, 409)
         _require(ready_seen and len(frames) == count and clock_state is not None and
                  first_stamp == value['observed_start'] and last_stamp == value['observed_end'] and
@@ -1850,8 +1868,8 @@ class PrototypeRunController:
             self._update(run_id, state='running')
             if live.stop.is_set():
                 executor.request_stop(child)
-            with (directory / 'worker.ndjson').open('w', encoding='utf-8',
-                                                    newline='\n' if adaptive_trace is not None else None) as raw:
+            with write_worker(directory, compress=imported and self._compress_recording_logs,
+                              native_newlines=adaptive_trace is None) as raw:
                 while True:
                     line = child.stdout.readline(2 * 1024 * 1024 + 1)
                     if not line:

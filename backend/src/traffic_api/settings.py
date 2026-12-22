@@ -94,5 +94,6 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+RUNTIME_DATA = PROJECT_ROOT / "data"
 
 

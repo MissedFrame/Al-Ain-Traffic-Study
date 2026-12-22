@@ -181,6 +181,13 @@ export type RegistryPersistenceStatus = {
   last_success_at?: string | null
   outbox_pending_bytes?: number
   outbox_disk_bytes?: number
+  outbox_payload_limit?: number | null
+  outbox_seconds_remaining?: number | null
+  outbox_warning?: boolean
+  disk_free_bytes?: number | null
+  disk_warning?: boolean
+  journal_pending?: number | null
+  ingress_pending?: number | null
   oldest_pending_age_seconds?: number | null
 }
 

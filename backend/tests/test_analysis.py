@@ -3,12 +3,14 @@ from __future__ import annotations
 import base64
 import json
 import queue
+import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from traffic_api.analysis import AnalysisSupervisor
 
@@ -519,6 +521,19 @@ class AnalysisSupervisorTests(unittest.TestCase):
         finally:
             supervisor.close()
 
+    def test_ordinary_preview_does_not_import_speed_dependencies(self) -> None:
+        supervisor = self.make_supervisor()
+        sid = "preview"
+        # This reproduces a cold reader without relying on machine or import speed.
+        with patch.dict(sys.modules, {"traffic_api.live_speed": None}):
+            for extra in ({}, {"source_time": None}):
+                frame = supervisor._validate_frame(self.frame_message(sid, **extra), sid)
+                self.assertIsNotNone(frame)
+                self.assertNotIn("source_time", frame)
+                self.assertNotIn("speed", frame)
+        for malformed in ({"source_time": {}}, {"speed": {}}):
+            self.assertIsNone(supervisor._validate_frame(self.frame_message(sid, **malformed), sid))
+
     def test_conditional_latest_skips_only_the_exact_fresh_session_frame(self) -> None:
         supervisor = self.make_supervisor(clock=self.clock)
         try:
@@ -780,6 +795,27 @@ class AnalysisSupervisorTests(unittest.TestCase):
             self.assertTrue(self.wait_for(lambda: supervisor.snapshot()["state"] == "waiting"))
         finally:
             supervisor.close()
+
+    def test_silent_worker_does_not_open_an_empty_stderr_log(self) -> None:
+        supervisor = self.make_supervisor()
+        supervisor.log_dir.mkdir()
+        process = FakeProcess()
+        process.stderr.finish()
+        with patch("traffic_api.analysis.RotatingFileHandler._open", side_effect=AssertionError("Unexpected log open")):
+            supervisor._write_stderr_log(process)
+        self.assertFalse((supervisor.log_dir / "analysis.log").exists())
+
+    def test_worker_stderr_is_logged_and_released_at_eof(self) -> None:
+        supervisor = self.make_supervisor()
+        supervisor.log_dir.mkdir()
+        process = FakeProcess()
+        process.stderr.put(b"First diagnostic\n")
+        process.stderr.put(b"Second diagnostic\n")
+        process.stderr.finish()
+        supervisor._write_stderr_log(process)
+        path = supervisor.log_dir / "analysis.log"
+        self.assertEqual(path.read_text(encoding="utf-8").splitlines(), ["First diagnostic", "Second diagnostic"])
+        path.unlink()  # Windows rejects this if the reader still holds the log.
 
     def test_missing_assets_set_error_and_explicit_start_rechecks(self) -> None:
         self.weights_path.unlink()

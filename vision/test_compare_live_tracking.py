@@ -47,6 +47,17 @@ class ComparisonTests(unittest.TestCase):
         self.assertFalse(result['added'])
         self.assertEqual(result, compare(self.path, divider=[.5, .38, .5, 1]))
 
+    def test_frozen_trace_compares_only_the_new_heavy_policy(self):
+        result = compare(self.path, divider=[.5,.38,.5,1], compare_heavy=True)
+        self.assertEqual(result['baseline_policy'], 'bus_truck_v2')
+        self.assertEqual(result['candidate_policy'], 'experimental_heavy_v3')
+        self.assertEqual(result['baseline']['crossings'], 1)
+        self.assertEqual(result['candidate']['crossings'], 1)
+        self.summary['limited'] = True
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'complete hashed'):
+            compare(self.path, compare_heavy=True)
+
     def test_missing_raw_labels_session_drift_and_changed_digest(self):
         obs = self.path / 'observations.ndjson'
         obs.write_bytes(obs.read_bytes().replace(b'0.9,', b'0.8,'))

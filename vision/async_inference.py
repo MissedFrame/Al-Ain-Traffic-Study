@@ -37,11 +37,12 @@ class _Pending:
 
 
 class OpenVinoRequests:
-    def __init__(self, detector, count=3):
-        if type(count) is not int or count!=3:
+    def __init__(self, detector, count=3, *, field_mode=False):
+        if type(count) is not int or (count!=3 and not (field_mode and count==2)):
             raise ValueError('Only the validated three-request mode is supported')
         self.detector=detector
         self.predictor=detector._model.predictor
+        self.field_mode=field_mode
         if not self.predictor.done_warmup:
             raise RuntimeError('Initialize the predictor with the first real frame before async inference')
         self.compiled=self.predictor.model.compiled
@@ -53,20 +54,27 @@ class OpenVinoRequests:
     @property
     def full(self):return not self.free
 
-    def submit(self, captured, conversion_ms=0.):
+    def submit(self, captured, conversion_ms=0., *, replace_oldest=False):
         if self.closed:raise RuntimeError('Inference pipeline is closed')
-        if not self.free:raise RuntimeError('Inference pipeline capacity exceeded')
+        if replace_oldest:
+            if not self.full:raise RuntimeError('Only replace a slot in a full inference pipeline')
+        elif self.full:raise RuntimeError('Inference pipeline capacity exceeded')
         import torch
         started=time.perf_counter()
         tensor=self.predictor.preprocess([captured.bgr]).contiguous()
         if tensor.device.type!='cpu' or tensor.dtype!=torch.float32:
             raise RuntimeError('Async inference requires a float32 CPU tensor')
         array=tensor.numpy()
+        preprocess_ms=(time.perf_counter()-started)*1000
+        # Stage one new frame while the active requests still own their inputs.
+        # Wait and detach the oldest result only when its replacement is ready.
+        previous=self.collect() if replace_oldest else None
         request=self.free.popleft()
         # Keep ownership even if start_async raises after partially starting.
-        item=_Pending(captured,request,tensor,array,started,(time.perf_counter()-started)*1000,conversion_ms)
+        item=_Pending(captured,request,tensor,array,started,preprocess_ms,conversion_ms)
         self.pending.append(item)
         request.start_async({self.compiled.input():array},share_inputs=True)
+        return previous
 
     def collect(self):
         if self.closed:raise RuntimeError('Inference pipeline is closed')
@@ -76,8 +84,13 @@ class OpenVinoRequests:
         item=self.pending[0]
         if not item.request.wait_for(5000):
             raise TimeoutError('Oldest CPU inference did not complete within five seconds')
-        outputs=[torch.from_numpy(np.array(item.request.get_output_tensor(i).data,copy=True))
-                 for i in range(len(self.compiled.outputs))]
+        count=len(self.compiled.outputs)
+        detach=getattr(self.predictor, "detach_field_output", None) if self.field_mode and count == 1 else None
+        if detach is not None:
+            outputs=[torch.from_numpy(detach(item.request.get_output_tensor(0).data))]
+        else:
+            outputs=[torch.from_numpy(np.array(item.request.get_output_tensor(i).data,copy=True))
+                     for i in range(count)]
         forward_ms=float(item.request.latency)
         self.pending.popleft()
         self.free.append(item.request)

@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from study_tools.contracts import canonical
-from traffic_api.models import OperatorReview, VehicleTrack
+from traffic_api.models import OperatorReview, PassageEvent, TurningEvent, VehicleTrack
 
 CLASSES = frozenset({'LV', 'MV', 'HV', 'MC'})
 ENTRY_ORIGINS = frozenset({'operator_entry', 'automated_walkthrough', 'synthetic_fixture'})
@@ -157,6 +157,22 @@ def get_review_queue_heads(session: Session, tracks: list[VehicleTrack]) -> list
         identity = _target_identity(track)
         result.append(_review_head_view(track, identity, _digest(identity), heads.get(track.id)))
     return result
+
+
+def review_queue_page(db, page, camera_id, session_id):
+    """Return scoped heads and event counts for one pre-authorized track page."""
+    if any(t.camera_id != camera_id or t.session_id != session_id for t in page):
+        raise _invalid()
+    items = get_review_queue_heads(db, page)
+    if page:
+        ids = [track.id for track in page]
+        for name, model in (('persisted_passages', PassageEvent), ('persisted_turns', TurningEvent)):
+            counts = dict(db.execute(select(model.track_id, func.count()).where(
+                model.track_id.in_(ids), model.camera_id == camera_id, model.session_id == session_id)
+                .group_by(model.track_id)).all())
+            for item, track_id in zip(items, ids):
+                item[name] = counts.get(track_id, 0)
+    return items
 
 
 def get_review_history(session: Session, track_id: UUID, scope: ReviewScope, *,

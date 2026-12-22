@@ -428,6 +428,13 @@ export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilit
         )}
       </div>
 
+      {persistence?.disk_warning && <p className="notice notice--error" role="alert">
+        Low storage. Only {formatBytes(persistence.disk_free_bytes)} remains on the queue drive. Save a backup and free space before starting another recording.
+      </p>}
+      {persistence?.outbox_warning && <p className="notice notice--error" role="alert">
+        The durable queue is near capacity. Check the database connection before starting more work.
+        {persistence.outbox_seconds_remaining != null && <> At the current growth rate the queue may fill in {formatAge(persistence.outbox_seconds_remaining)}.</>}
+      </p>}
       {surveyOnly && (persistence?.error || (persistence?.dropped_count ?? 0) > 0) && <p className="notice notice--error" role="alert">{persistence?.error ? `Track saving: ${persistence.error}. ` : ''}{(persistence?.dropped_count ?? 0) > 0 ? `${persistence?.dropped_count} track events were not saved.` : ''}</p>}
       {!surveyOnly && <><div className="registry-section">
         <div className="registry-section-heading">
@@ -445,6 +452,12 @@ export function RegistryPanel({ apiAvailable, pipelineStopped, onStartEligibilit
         {(persistence?.outbox_pending_bytes !== undefined || persistence?.outbox_disk_bytes !== undefined || persistence?.oldest_pending_age_seconds !== undefined) && (
           <p className="registry-pending">
             Durable queue: <strong>{formatBytes(persistence?.outbox_pending_bytes)}</strong> waiting · <strong>{formatBytes(persistence?.outbox_disk_bytes)}</strong> on disk · oldest pending <strong>{formatAge(persistence?.oldest_pending_age_seconds)}</strong>
+          </p>
+        )}
+        {persistence?.outbox_payload_limit != null && (
+          <p className="registry-pending">
+            Queue limit <strong>{formatBytes(persistence.outbox_payload_limit)}</strong> {'\u00b7'} drive free <strong>{formatBytes(persistence.disk_free_bytes)}</strong>
+            {persistence.outbox_seconds_remaining != null && <> {'\u00b7'} projected time to fill <strong>{formatAge(persistence.outbox_seconds_remaining)}</strong></>}
           </p>
         )}
         <ul className="registry-label-counts" aria-label="Saved records by observed model label">

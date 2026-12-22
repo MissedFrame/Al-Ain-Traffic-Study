@@ -185,6 +185,18 @@ class OwnedRequestTests(unittest.TestCase):
         waits = [event[1] for event in self.detector.compiled.events if event[0] == 'wait']
         self.assertEqual(waits, [0, 1, 2])
 
+    def test_prepare_error_during_replacement_retains_all_live_requests_for_shutdown(self):
+        with self.assertRaisesRegex(RuntimeError, 'full inference pipeline'):
+            self.pipeline.submit(frame(1), replace_oldest=True)
+        for number in (1, 2, 3):
+            self.pipeline.submit(frame(number))
+        with patch.object(self.detector.predictor, 'preprocess', side_effect=ValueError('bad frame')):
+            with self.assertRaisesRegex(ValueError, 'bad frame'):
+                self.pipeline.submit(frame(4), replace_oldest=True)
+        self.assertEqual([i.captured.frame_id for i in self.pipeline.pending], [1, 2, 3])
+        self.pipeline.close()
+        self.assertTrue(all(r.cancelled for r in self.detector.compiled.requests))
+
     def test_capacity_and_input_owners_are_distinct_and_outputs_survive_slot_reuse(self):
         for number in (1, 2, 3):
             self.pipeline.submit(frame(number), conversion_ms=0.5)

@@ -28,7 +28,7 @@ from traffic_api.live_frame_protocol import (
 )
 from traffic_api.models import (AnalysisSession, Camera, CountingLine, ModelVersion,
     OperatorReview, PassageEvent, TurningConfiguration, TurningEvent, VehicleTrack)
-from traffic_api.operator_reviews import ReviewScope, get_review_history
+from traffic_api.operator_reviews import ReviewScope, review_queue_page
 from traffic_api.passage_engine import (config_sha256 as counting_hash,
     validate_config as validate_counting, validate_context as counting_context)
 from traffic_api.persistence import TrackWriter
@@ -1344,25 +1344,19 @@ class LiveRunController:
         _require(type(limit) is int and 1 <= limit <= 100)
         data = self._closed_data(segment_run_id)
         manifest = data['manifest']
-        scope = ReviewScope(frozenset({UUID(manifest['camera_id'])}), frozenset({UUID(manifest['session_id'])}))
-        statement = select(VehicleTrack).where(VehicleTrack.camera_id.in_(scope.camera_ids),
-            VehicleTrack.session_id.in_(scope.session_ids))
+        camera_id, session_id = UUID(manifest['camera_id']), UUID(manifest['session_id'])
+        statement = select(VehicleTrack).where(VehicleTrack.camera_id == camera_id,
+                                                VehicleTrack.session_id == session_id)
         if cursor is not None:
             statement = statement.where(VehicleTrack.id > UUID(_uuid(cursor)))
         with self._sessions() as db:
+            if db.get_bind().dialect.name == 'postgresql':
+                db.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY'))
             rows = db.scalars(statement.order_by(VehicleTrack.id).limit(limit + 1)).all()
-            items = []
-            for track in rows[:limit]:
-                history = get_review_history(db, track.id, scope, limit=1)
+            items = review_queue_page(db, rows[:limit], camera_id, session_id)
+            for track, item in zip(rows, items):
                 evidence, reason = self._track_evidence(data, track)
-                history['target'].update(evidence=evidence, evidence_unavailable_reason=reason)
-                counts = {}
-                for name, model in (('persisted_passages', PassageEvent), ('persisted_turns', TurningEvent)):
-                    counts[name] = db.scalar(select(func.count()).select_from(model).where(
-                        model.track_id == track.id, model.camera_id.in_(scope.camera_ids),
-                        model.session_id.in_(scope.session_ids))) or 0
-                items.append({'target': history['target'], 'current_review': history['current_review'],
-                    'head_revision': history['head_revision'], **counts})
+                item['target'].update(evidence=evidence, evidence_unavailable_reason=reason)
             next_cursor = str(rows[limit - 1].id) if len(rows) > limit else None
             db.rollback()
         return {'run_id': segment_run_id, 'session_id': manifest['session_id'], 'items': items,

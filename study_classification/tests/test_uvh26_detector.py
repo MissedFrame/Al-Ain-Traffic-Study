@@ -4,7 +4,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from zipfile import ZipFile
 
 from study_classification import uvh26_detector as detector
@@ -12,6 +12,25 @@ from study_classification.uvh26_matching import match_frame, matching_policy
 
 
 class UVH26SourceTests(unittest.TestCase):
+    def test_checkpoint_reads_only_verified_bytes_and_supports_random_access(self):
+        from hashlib import sha256
+        data = b"test-weights"
+        digest = sha256(data).hexdigest()
+        with TemporaryDirectory() as root, patch.object(detector, "CHECKPOINT_BYTES", len(data)):
+            path = Path(root) / "model"
+            path.write_bytes(data)
+            with detector._verified_checkpoint(path, digest) as stream:
+                path.write_bytes(b"x" * len(data))
+                stream.seek(5)
+                self.assertEqual(stream.read(), b"weights")
+                stream.seek(0)
+                self.assertEqual(stream.read(), data)
+            with self.assertRaises(RuntimeError):
+                detector._verified_checkpoint(path, digest)
+            path.write_bytes(data + b"x")
+            with self.assertRaises(RuntimeError):
+                detector._verified_checkpoint(path, digest)
+
     def test_rejects_changed_source_archive_before_constructing_detector(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -73,6 +92,60 @@ class UVH26QueryTests(unittest.TestCase):
     def test_ignores_below_threshold_hypotheses_when_grouping(self):
         detections = [('Sedan', 0.9, self.box), ('SUV', 0.8, self.box), ('MUV', 0.34, self.box)]
         self.assertEqual(self.merge([1, 1, 1], detections), [detections[0], detections[2]])
+
+    @unittest.skipUnless(all(find_spec(package) for package in ('numpy', 'torch', 'torchvision')),
+                         'requires the isolated UVH-26 runtime')
+    def test_live_bgr_inputs_match_reference_rgb_including_short_batches_and_replay(self):
+        import numpy as np
+        import torch
+        from PIL import Image
+        from torchvision.transforms import Compose, Resize, ToTensor
+
+        # Exercise the actual staging, layout and normalization on CPU. Stand in
+        # for the CUDA graph by copying the fresh batch into its fixed outputs.
+        size = (16, 16)
+        model = detector.UVH26Detector.__new__(detector.UVH26Detector)
+        model._torch = torch
+        model._device = torch.device('cpu')
+        model._from_rgb = Image.fromarray
+        model._resize = Resize(size)
+        model._transform = Compose([model._resize, ToTensor()])
+        model.provenance = {'input_size': size}
+        model._model = lambda batch: batch
+        model._query_postprocess = lambda batch: (batch,)
+        model._detections = lambda batch, keep_queries: batch.clone()
+        host = torch.empty((4, *size, 3), dtype=torch.uint8)
+        with (patch.object(torch, 'empty', return_value=host), patch.object(detector._LiveBGR, '_capture'),
+              patch.object(torch.cuda, 'Event') as event):
+            predict = model.live_bgr_predictor(4)
+        event.assert_called_once_with(blocking=True)
+        images = [np.arange(h*w*3, dtype=np.uint8).reshape(h, w, 3)
+                  for h, w in (size, (31, 48), (1, 1), (9, 17))]
+
+        def expected(frames):
+            return torch.stack([model._transform(Image.fromarray(im[:, :, ::-1])) for im in frames])
+
+        # Failed/unsupported capture must use the original RGB transform.
+        self.assertTrue(torch.equal(predict(images), expected(images)))
+        predict.outputs = [torch.empty((1, 3, *size))]
+        predict.graph = Mock()
+        # Make a fresh host result visible only on completion of the event.
+        predict.completion.synchronize.side_effect = lambda: predict.outputs[0].copy_(predict._forward(1)[0])
+        sequence = Mock()
+        sequence.attach_mock(predict.graph, 'graph')
+        sequence.attach_mock(predict.completion, 'completion')
+        with patch.object(torch.cuda, 'current_stream') as stream:
+            for frames in (images, images[:1], images[1:], images[-1:], images[:2]):
+                actual = predict(frames)
+                self.assertTrue(actual.is_contiguous())
+                self.assertTrue(torch.equal(actual, expected(frames)))
+            self.assertEqual(sequence.mock_calls, [
+                call.graph.replay(), call.completion.record(stream.return_value), call.completion.synchronize(),
+            ] * 2)
+            stream.return_value.synchronize.assert_not_called()
+        for invalid in ([], images * 2, [images[0].astype('float32')], [images[0][:, :, :2]]):
+            with self.assertRaises(ValueError):
+                predict(invalid)
 
     @unittest.skipUnless(all(find_spec(package) for package in ('numpy', 'torch', 'torchvision')),
                          'requires the isolated UVH-26 runtime')

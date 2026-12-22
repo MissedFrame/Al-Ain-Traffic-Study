@@ -6,6 +6,7 @@ from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 
@@ -437,7 +438,12 @@ class BundleTests(unittest.TestCase):
     def test_symlink_asset_and_symlink_manifest_are_rejected(self):
         target = self.path.parent / self.manifest['assets']['classifier']['path']
         link = self.path.parent / 'classifier-link.bin'
-        link.symlink_to(target)
+        try:
+            link.symlink_to(target)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                self.skipTest("Windows account cannot create file symlinks")
+            raise
         value = copy.deepcopy(self.manifest)
         value['assets']['classifier']['path'] = link.name
         self.write_manifest(value)
@@ -448,6 +454,29 @@ class BundleTests(unittest.TestCase):
         manifest_link.symlink_to(self.path)
         with self.assertRaisesRegex(ValueError, 'symlink|reparse'):
             load_bundle(manifest_link)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows junctions only')
+    def test_windows_junctions_cannot_redirect_bundle_or_classifier(self):
+        # Real directory reparse points can be exercised without file-symlink privileges.
+        import _winapi
+        root = self.path.parent
+        link = root.parent / 'redirect'
+        _winapi.CreateJunction(str(root), str(link))
+        self.addCleanup(link.rmdir)
+        with self.assertRaisesRegex(ValueError, 'symlink|reparse'):
+            load_bundle(link / self.path.name)
+        assets = root / 'assets'
+        assets.mkdir()
+        target = self.manifest['assets']['classifier']['path']
+        (assets / 'copy.bin').write_bytes((root / target).read_bytes())
+        redirect = root / 'assets-link'
+        _winapi.CreateJunction(str(assets), str(redirect))
+        self.addCleanup(redirect.rmdir)
+        value = copy.deepcopy(self.manifest)
+        value['assets']['classifier']['path'] = 'assets-link/copy.bin'
+        self.write_manifest(value)
+        with self.assertRaisesRegex(ValueError, 'symlink|reparse'):
+            load_bundle(self.path)
 
     def test_runtime_has_no_gpu_auto_selection_or_unbounded_threads(self):
         changes = ({'device': 'GPU'}, {'device': 'AUTO'}, {'precision': 'float16'},

@@ -16,6 +16,8 @@
 **/build/
 **/*.egg-info/
 .toolchain/
+/desktop/**/obj/
+/desktop/**/bin/
 data/postgres/
 data/recordings/
 data/exports/

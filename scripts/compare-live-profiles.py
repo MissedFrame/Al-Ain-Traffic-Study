@@ -64,9 +64,25 @@ def match_events(reference, candidate):
             yield None, b
 
 
+def stats(summary):
+    return dict(session=summary['session'], policy_id=summary.get('policy_id'),
+                policy_sha256=summary['policy_sha256'], tracking=summary['tracking'],
+                runtime=summary['runtime']['runtime_properties'],
+                profile=summary.get('live_profile','standard'), fps=summary['fps'],
+                processed=summary['processed'], replaced=summary['replaced'],
+                p95_host_ms=summary['p95_decode_to_host_ms'], max_gap_ms=summary['max_gap_ms'],
+                coverage_gaps=len(summary['coverage_gaps']), sampled=summary['metrics']['sampled'],
+                scored=summary['metrics']['scored'], dropped=summary['metrics']['dropped'],
+                p95_decision_ms=summary['class_latency_p95_ms'],
+                directions=summary['passages'], classes=summary['final_event_classes'])
+
 def compare(production, candidate, dest):
     left, a = load_run(production)
     right, b = load_run(candidate)
+    return summarize_pair(left, a, right, b, dest)
+
+
+def summarize_pair(left, a, right, b, dest):
     if (left.get('live_profile','standard') != 'standard' or 'evidence_sha256' in left
             or 'evidence_sha256' not in right or any(left[k] != right[k] for k in
                 ('line','policy_sha256','source_sha256','clip_seconds','source_frames','preview_hz'))
@@ -89,17 +105,6 @@ def compare(production, candidate, dest):
             changes['lost'] += 1
         else:
             changes['unresolved_change'] += 1
-
-    def stats(summary):
-        return dict(session=summary['session'], tracking=summary['tracking'],
-                    runtime=summary['runtime']['runtime_properties'],
-                    profile=summary.get('live_profile','standard'), fps=summary['fps'],
-                    processed=summary['processed'], replaced=summary['replaced'],
-                    p95_host_ms=summary['p95_decode_to_host_ms'], max_gap_ms=summary['max_gap_ms'],
-                    coverage_gaps=len(summary['coverage_gaps']), sampled=summary['metrics']['sampled'],
-                    scored=summary['metrics']['scored'], dropped=summary['metrics']['dropped'],
-                    p95_decision_ms=summary['class_latency_p95_ms'],
-                    directions=summary['passages'], classes=summary['final_event_classes'])
 
     result = dict(test_only=True, human_reference=False, clip_seconds=left['clip_seconds'],
                   source_sha256=left['source_sha256'], production=stats(left), candidate=stats(right),

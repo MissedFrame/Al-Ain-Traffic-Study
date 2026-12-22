@@ -1,0 +1,14 @@
+{
+  "folders": [
+    {
+      "path": "."
+    }
+  ],
+  "settings": {
+    "python.defaultInterpreterPath": "${workspaceFolder}/backend/.venv/Scripts/python.exe",
+    "terminal.integrated.env.windows": {
+      "Path": "${workspaceFolder}\\.toolchain\\node;${workspaceFolder}\\.toolchain\\ffmpeg\\bin;${workspaceFolder}\\.toolchain\\uv;${env:Path}",
+      "UV_PYTHON_INSTALL_DIR": "${workspaceFolder}\\.toolchain\\python"
+    }
+  }
+}

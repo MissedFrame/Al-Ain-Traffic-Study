@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from hashlib import file_digest
+from hashlib import file_digest, sha256
+from io import BytesIO
 from importlib.util import module_from_spec, spec_from_loader
 import math
 from pathlib import Path
@@ -103,6 +104,23 @@ def _upstream_config(archive: Path):
     return sys.modules[f"{_NAMESPACE}.core"].YAMLConfig
 
 
+CHECKPOINT_BYTES = 322_689_901  # Pinned MV RT-DETRv2-S checkpoint.
+
+
+def _verified_checkpoint(path: Path, expected: str) -> BytesIO:
+    """Read the pinned weights sequentially once, then serve Torch's seeks from RAM."""
+    # Bound the temporary allocation for an accidentally replaced or truncated file.
+    size = CHECKPOINT_BYTES
+    error = f"UVH-26 asset missing or changed: {CHECKPOINT}. Run scripts/setup-uvh26.py."
+    if not path.is_file() or path.stat().st_size != size:
+        raise RuntimeError(error)
+    with path.open("rb") as stream:
+        payload = stream.read(size + 1)
+    if len(payload) != size or sha256(payload).hexdigest() != expected:
+        raise RuntimeError(error)
+    return BytesIO(payload)
+
+
 class UVH26Detector:
     def __init__(self, assets: Path, device: str):
         import torch
@@ -129,7 +147,7 @@ class UVH26Detector:
         # The public config nests the variant settings. Upstream YAMLConfig reads
         # flat model sections, and the detection checkpoint already has the backbone.
         backbone = {**variant["PResNet"], "pretrained": False}
-        with (assets / CHECKPOINT).open("rb") as stream:
+        with _verified_checkpoint(assets / CHECKPOINT, ASSETS[CHECKPOINT][1]) as stream:
             checkpoint = torch.load(stream, map_location="cpu", weights_only=True)
         state = checkpoint["ema"]["module"] if "ema" in checkpoint else checkpoint["model"]
         # The public YAML declares 16 classes, but the published MV classification
@@ -150,7 +168,8 @@ class UVH26Detector:
         cfg.model.load_state_dict(state, strict=True)
         self._model = cfg.model.deploy().to(self._device).eval()
         self._postprocessor = cfg.postprocessor.deploy().to(self._device)
-        self._transform = Compose([Resize(tuple(config["eval_spatial_size"])), ToTensor()])
+        self._resize = Resize(tuple(config["eval_spatial_size"]))
+        self._transform = Compose([self._resize, ToTensor()])
         self.provenance = {
             "model": f"{MODEL_ID}/{CHECKPOINT}",
             "model_revision": MODEL_REVISION,
@@ -176,8 +195,12 @@ class UVH26Detector:
         return self._predict(images, query_aware=True)
 
     def predict_query_evidence(self, images: list[np.ndarray]) -> list[list[tuple[int, Detection]]]:
-        """Retain true decoder query identities for the opt-in review comparison."""
+        """Retain true decoder query identities for revised matching and comparison."""
         return self._predict(images, query_aware=True, keep_queries=True)
+
+    def live_bgr_predictor(self, max_batch):
+        """Create a single-owner predictor for the field child's bounded BGR pipe."""
+        return _LiveBGR(self, max_batch)
 
     def _query_postprocess(self, outputs):
         from torchvision.ops import box_convert
@@ -207,13 +230,17 @@ class UVH26Detector:
         with torch.inference_mode():
             outputs = self._model(batch)
             if query_aware:
-                labels, boxes, scores, query_ids = self._query_postprocess(outputs)
-                queries = query_ids.tolist()
+                return self._detections(*self._query_postprocess(outputs), keep_queries=keep_queries)
+            sizes = torch.ones((len(images), 2), dtype=torch.int64, device=self._device)
+            return self._detections(*self._postprocessor(outputs, sizes))
+
+    def _detections(self, labels, boxes, scores, query_ids=None, *, keep_queries=False):
+        query_aware = query_ids is not None
+        if query_aware:
+            queries = query_ids.tolist()
+            if not keep_queries:
                 policy = matching_policy()
-            else:
-                sizes = torch.ones((len(images), 2), dtype=torch.int64, device=self._device)
-                labels, boxes, scores = self._postprocessor(outputs, sizes)
-            labels, boxes, scores = labels.tolist(), boxes.clamp(0, 1).tolist(), scores.tolist()
+        labels, boxes, scores = labels.tolist(), boxes.clamp(0, 1).tolist(), scores.tolist()
         result = []
         for frame, (frame_labels, frame_boxes, frame_scores) in enumerate(zip(labels, boxes, scores, strict=True)):
             detections: list[Detection] = []
@@ -234,10 +261,101 @@ class UVH26Detector:
         return result
 
 
+class _LiveBGR:
+    """Keep FP32 inference and every query. Reuse one graph for the hot batch-one path."""
+
+    def __init__(self, detector, max_batch):
+        self.detector = detector
+        torch = detector._torch
+        self.graph = None
+        # PIL resize is channel independent. Transfer BGR bytes, then reorder on
+        # device. CUDA division by 255 can differ from CPU ToTensor by one ULP.
+        self.host = torch.empty((max_batch, *detector.provenance["input_size"], 3),
+                                dtype=torch.uint8, pin_memory=True)
+        self.pixels = self.host.numpy()
+        self.levels = torch.arange(256, dtype=torch.float32).div_(255).to(detector._device)
+        self.completion = torch.cuda.Event(blocking=True)
+        with torch.inference_mode():
+            self._capture()
+
+    def _replay(self, graph):
+        # Sleep while the GPU works. A spinning stream wait can occupy a CPU
+        # core needed by OpenVINO. Fence all four host copies before returning.
+        graph.replay()
+        self.completion.record(self.detector._torch.cuda.current_stream())
+        self.completion.synchronize()
+
+    def _forward(self, count):
+        data = self.host[:count].to(self.detector._device, non_blocking=True)
+        # Match the contiguous NCHW layout produced by the offline torch.stack.
+        indices = data.permute(0, 3, 1, 2).flip(1).contiguous().long()
+        batch = self.levels[indices]
+        return self.detector._query_postprocess(self.detector._model(batch))
+
+    def _capture(self):
+        import numpy as np
+
+        torch = self.detector._torch
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        self.pixels[0].fill(0)
+        with torch.cuda.stream(stream):
+            for _ in range(3):
+                warm = self._forward(1)
+        stream.synchronize()
+        # Keep host buffers alive for the graph's full lifetime. Copy all four
+        # outputs back in the same replay without casting IDs to floating point.
+        self.outputs = [torch.empty_like(t, device="cpu", pin_memory=True) for t in warm]
+        try:
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph, stream=stream):
+                for host, device in zip(self.outputs, self._forward(1), strict=True):
+                    host.copy_(device, non_blocking=True)
+        except RuntimeError:
+            # Some CUDA drivers cannot capture this model. Keep eager inference.
+            return
+        # Replay a different, nonuniform image to catch stale input addresses
+        # and channel or scaling differences before trusting any camera data.
+        probe = np.arange(self.pixels[0].size, dtype=np.uint8).reshape(self.pixels[0].shape)
+        expected = self.detector.predict_query_evidence([probe])
+        self.pixels[0] = probe[:, :, ::-1]
+        self._replay(graph)
+        if self.detector._detections(*self.outputs, keep_queries=True) == expected:
+            self.graph = graph
+
+    def __call__(self, images):
+        if not 1 <= len(images) <= len(self.pixels):
+            raise ValueError("Invalid live UVH-26 batch size")
+        for image in images:
+            if image.dtype.name != "uint8" or image.ndim != 3 or image.shape[2] != 3 or not image.size:
+                raise ValueError("UVH-26 expects nonempty BGR uint8 HWC frames")
+        if self.graph is None:
+            import numpy as np
+
+            # Keep the original CPU transform too if startup validation failed.
+            return self.detector.predict_query_evidence(
+                [np.ascontiguousarray(image[:, :, ::-1]) for image in images]
+            )
+        for index, image in enumerate(images):
+            if image.shape != self.pixels[index].shape:
+                image = self.detector._resize(self.detector._from_rgb(image))
+            self.pixels[index] = image
+        torch = self.detector._torch
+        with torch.inference_mode():
+            if len(images) == 1:
+                self._replay(self.graph)
+                outputs = self.outputs
+            else:
+                # Preserve the exact requested batch shape, including short tails.
+                outputs = self._forward(len(images))
+            return self.detector._detections(*outputs, keep_queries=True)
+
+
 def create_detector(repo_root: Path, device: str) -> UVH26Detector:
     assets = repo_root / ASSET_DIRECTORY
     for name, (_, expected) in ASSETS.items():
-        if not matches_sha256(assets / name, expected):
+        # Constructor verifies and loads exactly the same in-memory bytes.
+        if name != CHECKPOINT and not matches_sha256(assets / name, expected):
             raise RuntimeError(f"UVH-26 asset missing or changed: {name}. Run scripts/setup-uvh26.py.")
     if not matches_sha256(assets / SOURCE_ARCHIVE, SOURCE_ARCHIVE_HASH):
         raise RuntimeError("UVH-26 RT-DETRv2 source archive is missing or changed. Run scripts/setup-uvh26.py.")

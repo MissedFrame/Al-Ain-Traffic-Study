@@ -674,7 +674,12 @@ class PrototypeControllerBoundaryTests(unittest.TestCase):
             self.assertNotIn('worker_trace_sha256', final)
 
     def test_uvh26_policy_is_sealed_and_returned_to_the_recording_report(self):
-        with controller_boundary_fixture(imported_profile=(6, 1280, 1), classification_policy='uvh26') as fixture:
+        for policy in ('uvh26', 'uvh26_query_aware', 'uvh26_revised_matching'):
+            with self.subTest(policy=policy):
+                self._assert_sealed_uvh26_policy(policy)
+
+    def _assert_sealed_uvh26_policy(self, policy):
+        with controller_boundary_fixture(imported_profile=(6, 1280, 1), classification_policy=policy) as fixture:
             controller = fixture.controller
             view = controller.import_view(fixture.imported)
             run_id = controller.start(dict(operation_id=str(uuid4()), input_id=view['input_id'],
@@ -683,8 +688,8 @@ class PrototypeControllerBoundaryTests(unittest.TestCase):
             directory = fixture.root / 'runs' / run_id
             manifest = json.loads((directory / 'manifest.json').read_bytes())
             self.assertEqual(final['state'], 'completed')
-            self.assertEqual(manifest['recording_pilot_policy'], 'uvh26')
-            self.assertEqual(controller.resolve_recording_report(run_id)['recording_pilot_policy'], 'uvh26')
+            self.assertEqual(manifest['recording_pilot_policy'], policy)
+            self.assertEqual(controller.resolve_recording_report(run_id)['recording_pilot_policy'], policy)
             final['recording_pilot_policy'] = 'adaptive'
             (directory / 'status.json').write_text(json.dumps(final), encoding='utf-8')
             with self.assertRaisesRegex(PrototypeRunError, 'run_manifest_conflict'):

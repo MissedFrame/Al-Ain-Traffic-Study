@@ -1,0 +1,56 @@
+.da {
+  --surface: #111d2a;
+  --edge: #304355;
+  --mint: #61e3cf;
+  background: #09111c;
+  color: #edf6fd;
+  font: 14px/1.45 "Segoe UI", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  min-height: 100dvh;
+  padding: 24px max(18px, (100% - 1260px) / 2);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  color-scheme: dark;
+  overflow-wrap: anywhere;
+}
+.da :is(h1,h2,p) { margin: 0; color: inherit }
+.da h1 { font-size: clamp(24px, 2.3vw, 34px); line-height: 1.3 }
+.da h2 { font-size: 18px }
+.da-who { margin-left: auto; }
+.da-details summary { width: fit-content; color: var(--mint); cursor: pointer; font-weight: 600 }
+.da-details p { margin-top: 6px }
+.da p { color: #bbccdd }
+.da .da-attention { background: #412c1b; color: #ffd091; padding: 12px; border-radius: 6px }
+.da .da-panel { border: 1px solid var(--edge); border-radius: 10px; background: var(--surface); padding: 18px; display: grid; gap: 10px; min-width: 0; grid-template-columns: minmax(0,1fr) }
+.da .da-identity { background: #102a33; border-color: #225353 }
+.da code { color: #b6d0de; font: 13px/1.5 Consolas, monospace; user-select: all }
+.da-line, .da-buttons { display: flex; align-items: center; gap: 10px; flex-wrap: wrap }
+.da-line { justify-content: space-between }
+.da :is(button,select,input) {
+  border-radius: 6px; padding: 7px 12px; border: 1px solid #4e657c;
+  color: inherit; background: #152638; font: inherit; min-height: 36px;
+}
+.da button { cursor: pointer; font-weight: 600 }
+.da button:disabled { opacity: .55; cursor: default }
+.da button:hover:not(:disabled) { border-color: var(--mint) }
+.da button.da-primary { background: var(--mint); color: #051722; border-color: transparent }
+.da :focus-visible { outline: 2px solid #90efff; outline-offset: 3px }
+.da .da-tag { font-weight: 600; background: #113d3c; color: #84f1db; padding: 4px 9px; border-radius: 5px }
+.da .da-tag[data-status="started"] { background: #24354c; color: #b8d6ed }
+.da .da-tag:is([data-status="failed"],[data-status="denied"]) { background: #482e22; color: #ffca96 }
+.da fieldset { margin: 0; padding: 0; border: 0; display: grid; grid-template-columns: 1fr 2fr 1fr; gap: 12px; min-width: 0 }
+.da label { display: grid; gap: 5px; min-width: 0 }
+.da :is(select,input) { width: 100%; min-width: 0; background: #0c1724 }
+.da .da-scroll { overflow: auto; max-height: 62vh }
+.da table { border-collapse: collapse; width: 100%; min-width: 710px; font-size: 13px; color: inherit }
+.da :is(th,td) { border-bottom: 1px solid var(--edge); padding: 12px 10px; text-align: left; vertical-align: middle }
+.da th { background: #17283a; color: #bbccdd; position: sticky; top: 0; z-index: 1 }
+.da small { display: block; margin-top: 4px; color: #a6bccd; font-size: 12px }
+.da td { max-width: 280px }
+@media(max-width: 740px) {
+  .da { padding: 12px }
+  .da-who { width: 100%; order: 1 }
+  .da .da-panel { padding: 12px }
+  .da fieldset { grid-template-columns: minmax(0,1fr) }
+}

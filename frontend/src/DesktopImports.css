@@ -1,0 +1,23 @@
+.di-strip,.di-top,.di-row { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
+.di-strip { flex:1 0 100%; border-top:1px solid var(--edge); padding-top:var(--gap) }
+.di-row { padding:10px 12px; border:1px solid var(--edge); border-radius:8px; background:var(--panel) }
+.di-strip span,.di-row span { color:var(--muted); font-size:13px }
+.di-current { display:grid; gap:3px; flex:1; min-width:180px; overflow-wrap:anywhere }
+.dr button.di-action { background:var(--accent); border:1px solid var(--accent); color:#061821; font-weight:600 }
+.dr button.di-action:hover { background:#93f5e4; color:#061821 }
+.di-dialog { width:min(760px,94vw); max-height:90dvh; overflow:auto; border-radius:12px; background:#101c29; border:1px solid #38536b; color:#f1f6ff; padding:20px; margin:auto }
+.di-dialog::backdrop { background:rgba(2,9,17,.8) }
+.di-dialog[open] { display:grid; gap:14px }
+.dr-head:has(.di-inline) { background:transparent; border-bottom:none }
+.di-start { flex:1 0 100% }
+.di-inline { margin:clamp(10px,6vh,70px) auto 0; width:min(760px,100%); padding:clamp(12px,2vw,26px); display:grid; gap:14px; background:var(--panel); border:1px solid var(--edge); border-radius:10px }
+.di-inline:has(.di-visual) { margin-top:0 }
+.di-inline h2:first-child { font-size:20px }
+.di-inline input,.di-dialog input { max-width:100% }
+.di-inline input::file-selector-button { background:var(--accent); color:#061821; border:none; padding:9px 14px; font-weight:600; border-radius:6px; margin-right:12px; cursor:pointer }
+.di-dialog input::file-selector-button { background:#253a50; color:#eef6ff; border:1px solid #526981; padding:9px; border-radius:6px; margin-right:12px; cursor:pointer }
+.di-top>:last-child:not(:first-child) { margin-left:auto }
+.di-visual { position:relative; width:fit-content; max-width:100%; margin:auto }
+.di-visual video { display:block; max-width:100%; max-height:40dvh }
+.di-visual svg { position:absolute; inset:0; height:100%; width:100%; pointer-events:none }
+.di-visual svg.draw { cursor:crosshair; pointer-events:auto }

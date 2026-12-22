@@ -7,6 +7,7 @@ does not make the scene geometry or detector identities field-validated.
 from __future__ import annotations
 
 from collections import Counter
+from traffic_api.recording_storage import read_worker, worker_path
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 import hashlib
@@ -406,7 +407,7 @@ def _write_projection(trace, trace_signature, output, status, ready, tracks, can
     evidence, ended_ids = {}, set()
     frames, decoded_frames = 0, 0
     prior_pts, prior_us, dimensions, tracker = None, None, None, None
-    with trace.open('rb') as raw, output.open('wb') as compact:
+    with read_worker(trace) as raw, output.open('wb') as compact:
         handle_signature = _handle_signature(raw, trace_signature)
         header = raw.readline(_MAX_LINE + 1)
         _require(len(header) <= _MAX_LINE and header.endswith(b'\n'),
@@ -462,8 +463,36 @@ def _write_projection(trace, trace_signature, output, status, ready, tracks, can
             'evidence_status': 'legacy_log_reconciled_without_original_log_digest'}
 
 
+def _linked_binding(cache, media, status, receipts):
+    """A previously published projection wins over a later NTFS hard-link timestamp."""
+    index = cache.parent / 'observed-facts-v1'
+    if media.lstat().st_nlink < 2 or not index.exists():
+        return None
+    _owned_directory(index)
+    binding = _receipt(index / 'receipt.json')[0]['binding']
+    key = binding['projection_id']
+    _require(binding['mode'] == 'observed_v1' and isinstance(key, str)
+             and re.fullmatch(r'[0-9a-f]{64}', key) and all(binding[k] == v for k, v in receipts.items()),
+             'Inconsistent observed recording binding')
+    digest = status['input_sha256']
+    _require(re.fullmatch(r'[0-9a-f]{64}', digest), 'Invalid shared recording digest')
+    master = media.parents[2] / 'media' / 'sha256' / (digest + '.mp4')
+    _owned_directory(master.parent)
+    _require(_file_identity(master) == _file_identity(media), 'Shared recording master changed')
+    return binding
+
+
+def _same_linked_fingerprint(previous, current):
+    # A new NTFS name updates ChangeTime reported through an open handle.
+    # Never discard the path identity, last-write time, worker identity or track proof.
+    handle = previous.get('video_handle_identity')
+    return (type(handle) is list and len(handle) == 5 and type(handle[-1]) is int
+            and handle[:4] == current['video_handle_identity'][:4]
+            and previous == {**current, 'video_handle_identity': handle})
+
+
 def _projection(directory, cache, status, ready, tracks, receipts, cancelled, *, allow_build=True):
-    trace, media = directory / 'worker.ndjson', directory / 'retained-input.mp4'
+    trace, media = worker_path(directory), directory / 'retained-input.mp4'
     trace_signature, media_signature = _file_identity(trace), _file_identity(media)
     trace_handle, media_handle = _open_signature(trace, trace_signature), _open_signature(media, media_signature)
     _require(media_signature[2] == status['retention']['bytes'], 'Retained recording has changed size')
@@ -474,6 +503,23 @@ def _projection(directory, cache, status, ready, tracks, receipts, cancelled, *,
                    'track_proof_sha256': _digest([[key, *(tracks[key][name] for name in _TRACK_PROOF)]
                                                    for key in sorted(tracks)])}
     key = _digest(fingerprint)
+    binding = _linked_binding(cache, media, status, receipts)
+    if binding and binding['projection_id'] != key:
+        sealed = binding['projection_id']
+        previous, _ = _receipt(cache / f'{sealed}.json')
+        original, source = previous['fingerprint'], previous['source']
+        compact = cache / f'{sealed}.ndjson'
+        _require(_digest(original) == sealed and _same_linked_fingerprint(original, fingerprint)
+                 and source['trajectory_sha256'] == binding['trajectory_sha256']
+                 and source['input_sha256'] == status['input_sha256']
+                 and source['run_id'] == status['run_id']
+                 and all(source[k] == v for k, v in receipts.items()),
+                 'The sealed recording projection has changed')
+        _require(_hash_file(media, media_signature, cancelled) == status['input_sha256']
+                 and _open_signature(media, media_signature) == media_handle
+                 and _hash_file(compact, _file_identity(compact), cancelled) == source['trajectory_sha256'],
+                 'Shared recording or trajectory failed its saved SHA-256')
+        return compact, source
     compact_path, manifest_path = cache / f'{key}.ndjson', cache / f'{key}.json'
     if manifest_path.exists():
         previous, _ = _receipt(manifest_path)

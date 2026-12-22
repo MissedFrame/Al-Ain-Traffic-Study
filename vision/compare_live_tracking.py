@@ -55,7 +55,7 @@ class _Replay:
                     directions=Counter(direction for _, direction in self.crossings.elements()))
 
 
-def compare(directory, *, divider=None):
+def compare(directory, *, divider=None, compare_heavy=False):
     directory = Path(directory)
     summary = json.loads((directory / 'summary.json').read_text(encoding='utf8'))
     if not summary.get('test_only') or not summary['runtime'].get('simulated_live'):
@@ -63,8 +63,12 @@ def compare(directory, *, divider=None):
     profile = summary['runtime'].get('live_tracking_profile', {}).get('tracker', {})
     require_raw = 'bus_truck_continuity' in profile
     line_config = validate_config(summary['line'])
-    baseline = _Replay(line_config)
+    baseline = _Replay(line_config, continuity=compare_heavy, divider=divider if compare_heavy else None)
     candidate = _Replay(line_config, continuity=True, divider=divider)
+    if compare_heavy:
+        if not require_raw or not summary.get('observations_sha256') or summary.get('limited'):
+            raise ValueError('Heavy continuity requires a complete hashed continuity replay')
+        candidate.tracker.configure_live(True, divider, experimental_heavy=True)
     digest = sha256()
     frames = 0
     with (directory / 'observations.ndjson').open('rb') as source:
@@ -92,6 +96,9 @@ def compare(directory, *, divider=None):
     if summary.get('observations_sha256', digest.hexdigest()) != digest.hexdigest():
         raise ValueError('Unexpected observation digest')
     return dict(session=summary['session'], observations_sha256=digest.hexdigest(), frames=frames,
+                **({'baseline_policy':baseline.tracker.config['bus_truck_continuity']['policy_id'],
+                    'candidate_policy':candidate.tracker.config['bus_truck_continuity']['policy_id']}
+                   if compare_heavy else {}),
                 recorded_directions=summary['passages'], divider=divider, baseline=baseline.metrics(),
                 candidate=candidate.metrics(),
                 removed=sorted((baseline.crossings - candidate.crossings).elements()),
@@ -102,6 +109,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directories', type=Path, nargs='+')
     parser.add_argument('--divider', nargs=4, type=float, metavar=('X1', 'Y1', 'X2', 'Y2'))
+    parser.add_argument('--compare-heavy', action='store_true',
+                        help='Compare released and experimental bus/truck continuity on identical detections')
     args = parser.parse_args()
     for directory in args.directories:
-        print(json.dumps(compare(directory, divider=args.divider), indent=2), flush=True)
+        print(json.dumps(compare(directory, divider=args.divider, compare_heavy=args.compare_heavy), indent=2),
+              flush=True)

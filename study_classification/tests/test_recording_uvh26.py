@@ -147,6 +147,49 @@ class RecordingUVH26Tests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self._run()
 
+    def test_v5_uses_only_decisive_same_query_matches_and_keeps_family_guards(self):
+        from study_classification.uvh26_shadow import query_aware_policy
+
+        self.run['recording_pilot_policy'] = uvh26.UVH26_REVISED_RECORDING_POLICY
+        a, b, c, d, e = self.boxes[:5]
+        hypotheses = [
+            (1, ('Sedan', .65, a)), (1, ('Van', .45, a)),  # Exactly at both thresholds.
+            (2, ('Van', .65, b)), (2, ('Sedan', .451, b)),  # Insufficient margin.
+            (3, ('Two-wheeler', .93, c)), (4, ('Sedan', .45, c)),  # Different queries.
+            (5, ('Bus', .90, d)), (5, ('Van', .46, d)),  # Car-to-heavy guard.
+            (6, ('Van', .649, e)), (6, ('Sedan', .35, e)),  # Insufficient confidence.
+        ]
+        self.detector.predict_query_evidence.side_effect = lambda images: [hypotheses for _ in images]
+        receipt = self._run()
+        payload = receipt['payload']
+        path = self.directory / uvh26.pilot.UVH26_REVISED_RECEIPT_NAME
+        self.assertEqual(json.loads(path.read_bytes()), receipt)
+        self.assertEqual(payload['schema_version'], 5)
+        self.assertEqual(payload['policy'], query_aware_policy(production=True, revised=True))
+        self.assertEqual(payload['policy']['policy_id'], 'uvh26_revised_matching_v1')
+        self.assertEqual(payload['policy']['recovery_policy_id'], 'uvh26_query_aware_v1')
+        self.assertEqual(payload['policy']['same_query'], {'min_confidence': .65, 'min_margin': .20})
+        self.assertEqual(payload['processing']['first_frames'], 9)
+        self.assertEqual(payload['processing']['recovery_frames'], 0)
+        self.assertEqual([row['study_class'] for row in payload['rows']], ['LV'] + ['UNKNOWN'] * 7)
+        self.assertEqual(payload['rows'][3]['reason'], 'car_to_heavy_vehicle')
+        self.detector.predict.assert_not_called()
+        self.detector.predict_query_aware.assert_not_called()
+        for policy in uvh26.UVH26_RECORDING_POLICIES:
+            self.run['recording_pilot_policy'] = policy
+            with self.subTest(policy=policy), self.assertRaises(FileExistsError):
+                self._run()
+        self.assertEqual(json.loads(path.read_bytes()), receipt)
+
+    def test_bad_query_evidence_does_not_publish_or_fall_back_to_v4(self):
+        self.run['recording_pilot_policy'] = uvh26.UVH26_REVISED_RECORDING_POLICY
+        bad = [(1, ('Sedan', .9, self.boxes[0])), (1, ('Van', .4, self.boxes[1]))]
+        self.detector.predict_query_evidence.side_effect = lambda images: [bad for _ in images]
+        with self.assertRaisesRegex(uvh26.pilot.PilotModelError, 'scoring did not complete'):
+            self._run()
+        self.detector.predict_query_aware.assert_not_called()
+        self.assertEqual(list(self.directory.glob('automatic-classification-*.json')), [])
+
     def test_wrong_saved_track_uuid_is_rejected_before_model_load(self):
         self.tracks[1]['track_id'] = str(UUID(int=33))
         with self.assertRaisesRegex(ValueError, 'Reconstructed observed facts differ'):

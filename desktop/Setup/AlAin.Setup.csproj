@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DebugType>none</DebugType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Product>Al Ain Traffic Study</Product>
+    <Description>Windows workstation setup and maintenance</Description>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="DriveD" Value="$(DriveD)" Condition="'$(DriveD)' == 'true'" />
+    <AssemblyMetadata Include="RuntimeDigest" Value="$(RuntimeDigest)" />
+    <AssemblyMetadata Include="ProgramDigest" Value="$(ProgramDigest)" />
+  </ItemGroup>
+</Project>

@@ -10,10 +10,59 @@ from pathlib import Path
 import numpy as np
 
 
+def rgb_input(bgr):
+    """One letterboxed uint8 BGR image to a contiguous float32 RGB batch."""
+    rgb = bgr.transpose(2, 0, 1)[::-1][None]
+    # Division follows the pinned predictors exactly. Multiplication by a
+    # rounded float32 reciprocal differs for some pixel intensities.
+    return np.divide(rgb, np.float32(255), dtype=np.float32, order="C")
+
+
+def full_hd_input(image):
+    """Exact centered 640-square input for the two pinned 1080p field detectors.
+
+    The source scales uniformly to 640 x 360. Padding is constant, so write
+    the final FP32 value directly and convert only the actual image pixels.
+    Each in-flight inference owns a distinct output array.
+    """
+    if image.shape != (1080, 1920, 3) or image.dtype != np.uint8:
+        raise ValueError("Expected a Full HD BGR8 image")
+    # At exactly 3:1 on both axes OpenCV's half-pixel mapping lands at
+    # (dst + 0.5) * 3 - 0.5 = 3 * dst + 1. Each bilinear result therefore
+    # has one unit coefficient. Read those centers without an intermediate
+    # resized image. Keep true FP32 division rather than a rounded reciprocal.
+    centers = image[1::3, 1::3]
+    output = np.empty((1, 3, 640, 640), dtype=np.float32)
+    output[:, :, :140] = output[:, :, 500:] = np.float32(114) / np.float32(255)
+    for channel in range(3):
+        np.divide(centers[:, :, 2 - channel], np.float32(255),
+                  out=output[0, channel, 140:500], dtype=np.float32)
+    return output
+
+
+def _detach_field_output(head, confidence):
+    """Detach the pinned detector's candidates before reusing its request.
+
+    The pinned YOLOv8 COCO postprocessor first selects anchors whose maximum
+    class confidence strictly exceeds this threshold. Preserve every score,
+    coordinate and original anchor order for NMS. Its six-column fast path
+    denotes already-decoded output, so never produce that shape by filtering.
+    """
+    if head.shape != (1, 84, 8400) or head.dtype != np.float32 or confidence is None:
+        return head.copy()
+    indices = np.flatnonzero(head[0, 4:].max(axis=0) > np.float32(confidence))
+    # At high density a full contiguous copy is cheaper than gathering most
+    # columns and then repacking them. Both paths feed exactly the same NMS.
+    if len(indices) == 6 or len(indices) > head.shape[-1] // 2:
+        return head.copy()
+    # Advanced indexing owns a separate buffer even if no anchors qualify.
+    return np.ascontiguousarray(head[:, :, indices])
+
+
 def configure_openvino_cpu(detector, weights: Path, threads: int, input_size: int = 640, core_type: str = 'any',
                            inference_requests: int = 1, input_height: int | None = None):
-    if type(inference_requests) is not int or inference_requests not in {1,3}:
-        raise ValueError('Expected one or three CPU inference requests')
+    if type(inference_requests) is not int or inference_requests not in {1,2,3}:
+        raise ValueError('Expected one to three CPU inference requests')
     if input_size not in {640,1280}:
         raise ValueError('Expected a validated static 640 or 1280 input size')
     if input_height is not None and (type(input_height) is not int or
@@ -93,6 +142,14 @@ def configure_openvino_cpu(detector, weights: Path, threads: int, input_size: in
             self(torch.zeros(imgsz or shape, dtype=torch.float32))
 
     class OpenVinoCpuPredictor(DetectionPredictor):
+        def detach_field_output(self, head):
+            # Only plain detection can discard anchor indices. Feature lookup,
+            # segmentation and end-to-end networks require the original layout.
+            if (self.args.task != "detect" or getattr(self, "_feats", None) is not None
+                    or getattr(self.model, "end2end", False)):
+                return head.copy()
+            return _detach_field_output(head, self.args.conf)
+
         def setup_source(self, source):
             # OTVision passes a scalar imgsz on every predict() call. Restore
             # (height, width) before Ultralytics sets up letterbox and warmup.
@@ -103,7 +160,19 @@ def configure_openvino_cpu(detector, weights: Path, threads: int, input_size: in
 
         def preprocess(self,*args,**kwargs):
             started=time.perf_counter()
-            result=super().preprocess(*args,**kwargs)
+            images = args[0] if len(args) == 1 and not kwargs else None
+            if (isinstance(images, list) and len(images) == 1
+                    and isinstance(images[0], np.ndarray) and images[0].dtype == np.uint8
+                    and images[0].ndim == 3 and images[0].shape[2] == 3):
+                # Retain the predictor's exact letterbox. Convert one BGR frame
+                # directly to contiguous RGB NCHW, avoiding stack and uint8 copies.
+                if (images[0].shape == (1080, 1920, 3) and shape[-2:] == (640, 640)
+                        and list(self.imgsz) == [640, 640]):
+                    result = torch.from_numpy(full_hd_input(images[0]))
+                else:
+                    result = torch.from_numpy(rgb_input(self.pre_transform(images)[0]))
+            else:
+                result=super().preprocess(*args,**kwargs)
             self.last_preprocess_ms=(time.perf_counter()-started)*1000
             return result
 

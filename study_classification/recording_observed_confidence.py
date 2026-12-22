@@ -1,5 +1,6 @@
 """Read exact observed detector confidence from a sealed recording worker trace."""
 
+import gzip
 import hashlib
 import json
 import math
@@ -73,6 +74,10 @@ def iter_observed_detector_frames(run_directory, run, source, fingerprint, *, ca
     """
     run_directory = Path(run_directory)
     trace = run_directory / 'worker.ndjson'
+    archive = run_directory / 'worker.ndjson.gz'
+    if os.path.lexists(archive):
+        crops._require(not os.path.lexists(trace), 'Ambiguous worker evidence')
+        trace = archive
     crops._require(run.get('recording_pilot_policy') == 'adaptive'
                    and run.get('worker_trace_sha256') == source['raw_log_sha256'],
                    'Observed confidence is not bound to the adaptive terminal run')
@@ -93,7 +98,7 @@ def iter_observed_detector_frames(run_directory, run, source, fingerprint, *, ca
     previous = None
     frames = 0
     limit = crops._MAX_TRAJECTORY_LINE
-    with trace.open('rb') as stream:
+    with (gzip.open(trace, 'rb') if trace == archive else trace.open('rb')) as stream:
         handle = crops._signature(os.fstat(stream.fileno()))
         crops._require(handle == fingerprint['worker_handle_identity'] and handle[:4] == signature[:4],
                        'Saved worker handle differs from the recording projection')

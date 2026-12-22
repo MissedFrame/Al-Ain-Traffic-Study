@@ -2,3 +2,7 @@
 
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 320px; min-height: 100vh; }
+
+/* Programmatic focus after changing pages must not outline the whole canvas. */
+.desktop-workspace:focus { outline: none; }
+.desktop-workspace > [data-desktop-active="false"] { display: none; }

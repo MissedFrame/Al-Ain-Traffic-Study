@@ -65,6 +65,30 @@ def provision(stack, directory, name, owner, revision):
     return engine
 
 
+def isolate_local_state(stack, folder):
+    """Keep application lifespans away from installed logs and pending work."""
+    import logging
+    from unittest.mock import patch
+    from traffic_api import settings as config
+
+    runtime = folder / 'test-runtime'
+    runtime.mkdir()
+    stack.enter_context(patch.object(config, 'RUNTIME_DATA', runtime))
+    stack.enter_context(patch.object(config.settings, 'track_outbox_path', runtime / 'tracks.sqlite3'))
+    # main constructs the default ASGI app at import. The runner must set
+    # the private queue and journal locations before test discovery.
+    if 'traffic_api.main' in sys.modules:
+        raise RuntimeError('Test runtime must be isolated before application import')
+
+    def close_test_logs():
+        logger = logging.getLogger('traffic_api')
+        for handler in logger.handlers[:]:
+            if isinstance(handler, logging.FileHandler) and Path(handler.baseFilename).is_relative_to(runtime):
+                logger.removeHandler(handler)
+                handler.close()
+    stack.callback(close_test_logs)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -88,6 +112,7 @@ def main():
         ordinary = provision(stack, data, 'traffic_test', 'traffic_app', 'head')
         url = ordinary.url.render_as_string(hide_password=False)
         os.environ.update(TEST_DATABASE_URL=url, DATABASE_URL=url)
+        isolate_local_state(stack, folder)
         with migrated_targets({'prototype_demo': review, 'speed_timing': speed}):
             loader = unittest.TestLoader()
             tests = (loader.loadTestsFromNames(MIGRATED_SUITES) if args.migrated_only

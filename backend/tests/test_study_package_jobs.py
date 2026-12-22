@@ -58,6 +58,32 @@ class PackageJobTests(unittest.TestCase):
         with self.assertRaises(StudyConflict):other.submit(self.study['study_id'],str(uuid4()),1)
         self.assertEqual(other.submit(self.study['study_id'],job_id,1)['manifest'],completed['manifest'])
 
+    def test_final_status_is_published_inside_the_admission_guard(self):
+        published, finish = Event(), Event()
+        save = self.jobs._save
+
+        def publish(record):
+            save(record)
+            if record["state"] == "completed":
+                published.set()
+                finish.wait(5)
+
+        job_id = str(uuid4())
+        self.release.set()
+        with patch.object(self.jobs, "_save", side_effect=publish):
+            self.jobs.submit(self.study["study_id"], job_id, 1)
+            try:
+                self.assertTrue(published.wait(5))
+                unlocked = self.jobs.guard.acquire(blocking=False)
+                if unlocked:
+                    self.jobs.guard.release()
+                self.assertFalse(unlocked)
+            finally:
+                finish.set()
+            self.assertEqual(self.wait(self.jobs, job_id)["state"], "completed")
+            with self.jobs.synchronous():
+                pass
+
     def test_failure_and_explicit_shutdown_cancellation_are_durable(self):
         def fail(*_args,**_kwargs):raise ValueError('injected validation failure')
         self.jobs.generate=fail;job_id=str(uuid4());self.jobs.submit(self.study['study_id'],job_id,1)
