@@ -3,7 +3,8 @@
 This is a source release of the existing local Windows application. It does not
 bundle the development PC, credentials, database or downloaded software. Source
 publication is not evidence of field acceptance or a one-command installer for
-a new computer. The camera remains opt-in after API startup.
+a new computer. The camera remains opt-in after API startup. For a Linux host,
+see [Develop on a Linux host](LINUX_DEVELOPMENT.md).
 
 For the current Review Studio behavior and architecture, see
 [System overview](SYSTEM_OVERVIEW.md). The source includes its frontend and

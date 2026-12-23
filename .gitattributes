@@ -4,3 +4,4 @@ study_classification/visual_pilot.py text eol=lf
 vision-training/uv.lock text eol=lf
 *.pdf binary
 *.xlsx binary
+*.sh text eol=lf

@@ -1,8 +1,9 @@
-"""Set up the isolated UVH-26 classification runtime on a Windows source checkout."""
+"""Set up the isolated UVH-26 classification runtime on a source checkout."""
 
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -27,8 +28,16 @@ from study_classification.uvh26_detector import (  # noqa: E402
     matches_sha256,
 )
 
-PYTHON = ROOT / ".toolchain/python/cpython-3.12-windows-x86_64-none/python.exe"
-UV = ROOT / ".toolchain/uv/uv.exe"
+WINDOWS_PYTHON = ROOT / ".toolchain/python/cpython-3.12-windows-x86_64-none/python.exe"
+WINDOWS_UV = ROOT / ".toolchain/uv/uv.exe"
+PYTHON_VERSION = "3.12"
+RUNTIME_CHECK = (
+    "import sys; from pathlib import Path; import numpy as np; "
+    "from study_classification.uvh26_detector import create_detector; "
+    "detector = create_detector(Path.cwd(), sys.argv[1]); "
+    "results = detector.predict([np.zeros((320, 640, 3), dtype=np.uint8)]); "
+    "assert len(results) == 1; print(detector.provenance)"
+)
 DEPENDENCIES = (
     "av==13.0.0",
     "faster-coco-eval==1.7.2",
@@ -77,11 +86,31 @@ def prepare_source(assets: Path) -> None:
                 install_file(source, destination)
 
 
-def prepare_runtime(assets: Path, device: str) -> Path:
+def host_toolchain(*, windows: bool) -> tuple[str, str] | None:
+    """Return uv and the interpreter it builds the runtime with, when both are available."""
+    if windows:
+        if WINDOWS_PYTHON.is_file() and WINDOWS_UV.is_file():
+            return str(WINDOWS_UV), str(WINDOWS_PYTHON)
+        return None
+    uv = shutil.which("uv")
+    return (uv, PYTHON_VERSION) if uv else None
+
+
+def environment_python(venv: Path, *, windows: bool) -> Path:
+    return venv / ("Scripts/python.exe" if windows else "bin/python")
+
+
+def verification_command(venv: Path, device: str, *, python: str, windows: bool) -> list:
+    if windows:
+        return [python, "-I", "-S", ROOT / "scripts/run-python.py", "--venv", venv, "--", "-c", RUNTIME_CHECK, device]
+    return [environment_python(venv, windows=False), "-c", RUNTIME_CHECK, device]
+
+
+def prepare_runtime(assets: Path, device: str, *, uv: str, python: str, windows: bool) -> Path:
     venv = assets / ".venv"
     if not (venv / "pyvenv.cfg").is_file():
-        subprocess.run([UV, "venv", "--python", PYTHON, venv], check=True)
-    pip = [UV, "pip", "install", "--python", venv / "Scripts/python.exe"]
+        subprocess.run([uv, "venv", "--python", python, venv], check=True)
+    pip = [uv, "pip", "install", "--python", environment_python(venv, windows=windows)]
     torch_build = "cu128" if device == "cuda" else "cpu"
     subprocess.run(
         [*pip, f"--index=https://download.pytorch.org/whl/{torch_build}",
@@ -96,8 +125,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda", help="Torch runtime to install (default: cuda)")
     args = parser.parse_args()
-    if not PYTHON.is_file() or not UV.is_file():
-        parser.error("Set up this source checkout's Python and uv toolchain first.")
+    windows = os.name == "nt"
+    toolchain = host_toolchain(windows=windows)
+    if toolchain is None:
+        parser.error("Set up this source checkout's Python and uv toolchain first."
+                     if windows else "Install uv and put it on PATH first.")
+    uv, python = toolchain
 
     assets = ROOT / ASSET_DIRECTORY
     for name, (remote, expected_hash) in ASSETS.items():
@@ -107,19 +140,8 @@ def main() -> None:
             expected_hash,
         )
     prepare_source(assets)
-    venv = prepare_runtime(assets, args.device)
-    check = (
-        "import sys; from pathlib import Path; import numpy as np; "
-        "from study_classification.uvh26_detector import create_detector; "
-        "detector = create_detector(Path.cwd(), sys.argv[1]); "
-        "results = detector.predict([np.zeros((320, 640, 3), dtype=np.uint8)]); "
-        "assert len(results) == 1; print(detector.provenance)"
-    )
-    subprocess.run(
-        [PYTHON, "-I", "-S", ROOT / "scripts/run-python.py", "--venv", venv, "--", "-c", check, args.device],
-        cwd=ROOT,
-        check=True,
-    )
+    venv = prepare_runtime(assets, args.device, uv=uv, python=python, windows=windows)
+    subprocess.run(verification_command(venv, args.device, python=python, windows=windows), cwd=ROOT, check=True)
     print(f"UVH-26 {args.device.upper()} runtime is ready at {venv}.")
 
 
