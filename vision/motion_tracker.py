@@ -45,6 +45,9 @@ _DENSE_TENTATIVE_SECONDS = .20
 _DENSE_CENTER_LIMIT = .95
 _DENSE_GAP_PENALTY = .14
 _DENSE_RECOVERY_FLOOR = .25
+# For small groups the cached, single-track operations cost less than
+# assembling batches. The crossover changes scheduling only.
+_BATCH_TRACKS = 8
 
 
 def validated_divider(points):
@@ -88,19 +91,23 @@ def _as_utc(value: datetime) -> datetime:
     return value.astimezone(timezone.utc)
 
 
+def _center_size(box):
+    x1, y1, x2, y2 = box
+    return (x1 + x2) / 2, (y1 + y2) / 2, x2 - x1, y2 - y1
+
+
 def _box_measurement(box: Iterable[Any]) -> tuple[np.ndarray, list[float]]:
-    values = list(box)
-    if len(values) != 4:
+    numeric = list(map(float, box))
+    if len(numeric) != 4:
         raise ValueError("box must contain normalized xyxy coordinates")
-    numeric = [float(value) for value in values]
-    if not all(math.isfinite(value) for value in numeric):
+    if not all(map(math.isfinite, numeric)):
         raise ValueError("box coordinates must be finite")
     x1, y1, x2, y2 = numeric
     if not (0 <= x1 <= x2 <= 1 and 0 <= y1 <= y2 <= 1):
         raise ValueError("box coordinates must be ordered and within [0, 1]")
     if x2 == x1 or y2 == y1:
         raise ValueError("box must have positive width and height")
-    return np.array([(x1 + x2) / 2, (y1 + y2) / 2, x2 - x1, y2 - y1], dtype=np.float64), numeric
+    return np.array(_center_size(numeric), dtype=np.float64), numeric
 
 
 def _intersection_over_union(a: np.ndarray, b: np.ndarray) -> float:
@@ -115,12 +122,13 @@ def _intersection_over_union(a: np.ndarray, b: np.ndarray) -> float:
 
 def _pairwise_iou(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """IoU for broadcastable ``(..., 4)`` center/size box arrays."""
-    a_min = a[..., :2] - a[..., 2:] / 2
-    a_max = a[..., :2] + a[..., 2:] / 2
-    b_min = b[..., :2] - b[..., 2:] / 2
-    b_max = b[..., :2] + b[..., 2:] / 2
-    intersection_size = np.maximum(0.0, np.minimum(a_max, b_max) - np.maximum(a_min, b_min))
-    intersection = intersection_size[..., 0] * intersection_size[..., 1]
+    # Broadcast one axis at a time to avoid temporary (tracks, boxes, 2) arrays.
+    def overlap(axis):
+        x, y = a[..., axis], b[..., axis]
+        dx, dy = a[..., axis + 2] / 2, b[..., axis + 2] / 2
+        return np.maximum(0.0, np.minimum(x + dx, y + dy) - np.maximum(x - dx, y - dy))
+
+    intersection = overlap(0) * overlap(1)
     area_a = np.maximum(0.0, a[..., 2]) * np.maximum(0.0, a[..., 3])
     area_b = np.maximum(0.0, b[..., 2]) * np.maximum(0.0, b[..., 3])
     union = area_a + area_b - intersection
@@ -150,14 +158,19 @@ def _prediction_matrices(dt: float):
     return transition, process
 
 
-@lru_cache(maxsize=1024)
-def _correction_matrices(key: bytes):
-    covariance = np.frombuffer(key, dtype=np.float64).reshape(8, 8)
+def _kalman_gain(covariance):
+    """One Joseph update or a stack of independent updates."""
     innovation_covariance = _OBSERVATION @ covariance @ _OBSERVATION.T + _NOISE
     gain = covariance @ _OBSERVATION.T @ np.linalg.inv(innovation_covariance)
     # Joseph form keeps the covariance symmetric/positive under roundoff.
     residual = _IDENTITY - gain @ _OBSERVATION
-    updated = residual @ covariance @ residual.T + gain @ _NOISE @ gain.T
+    updated = residual @ covariance @ residual.swapaxes(-1, -2) + gain @ _NOISE @ gain.swapaxes(-1, -2)
+    return gain, updated
+
+
+@lru_cache(maxsize=1024)
+def _correction_matrices(key: bytes):
+    gain, updated = _kalman_gain(np.frombuffer(key, dtype=np.float64).reshape(8, 8))
     gain.setflags(write=False)
     updated.setflags(write=False)
     return gain, updated
@@ -367,20 +380,22 @@ class MotionTracker:
         self._last_timestamp = now
 
         expired: list[int] = []
-        for track_id, track in list(self._tracks.items()):
-            self._predict(track, now)
+        current = list(self._tracks.values())
+        self._predict_tracks(current, now)
+        for track in current:
             age = max(0.0, (now - track.last_seen_time).total_seconds())
             lifetime = self.max_lost_seconds if track.confirmed else self.tentative_lost_seconds
             if age > lifetime:
-                expired.append(track_id)
-                del self._tracks[track_id]
+                expired.append(track.track_id)
+                del self._tracks[track.track_id]
 
         unmatched = set(range(len(parsed))) - set(low_confidence)
         observed: dict[int, tuple[dict[str, Any], list[float], float, int]] = {}
 
-        def observe(track, detection_index):
+        def observe(track, detection_index, *, corrected=False):
             detection, measurement, box, _, confidence = parsed[detection_index]
-            self._correct(track, measurement, now)
+            if not corrected:
+                self._correct(track, measurement, now)
             if confidence >= self.min_confidence:
                 track.last_primary_seen_time = now
             track.confidence = confidence
@@ -410,8 +425,13 @@ class MotionTracker:
                       if track.confirmed is confirmed_phase and track.track_id not in observed]
             detection_indices = sorted(unmatched)
             matches = self._assign(tracks, detection_indices, parsed, now)
+            # Hungarian assignment is one-to-one. Correct this phase together,
+            # then apply lifecycle and class transitions in the original order.
+            batched = len(matches) >= _BATCH_TRACKS
+            if batched:
+                self._correct_tracks([t for t, _ in matches], [parsed[i][1] for _, i in matches], now)
             for track, detection_index in matches:
-                observe(track, detection_index)
+                observe(track, detection_index, corrected=batched)
                 unmatched.remove(detection_index)
             if confirmed_phase and self.live_continuity and unmatched:
                 for track, detection_index in self._continue_heavy(unmatched, parsed, observed, now):
@@ -521,16 +541,44 @@ class MotionTracker:
             "timestamp": now.isoformat().replace("+00:00", "Z"),
         }
 
-    def _predict(self, track: _Track, now: datetime) -> None:
-        dt = max(0.0, (now - track.state_time).total_seconds())
+    def _transition(self, previous: datetime, now: datetime):
+        dt = max(0.0, (now - previous).total_seconds())
         # Bound a single numerical prediction step; track lifetime still uses
         # the true timestamp delta and expires before stale identities can persist.
         dt = min(dt, max(0.0, self.max_lost_seconds) + self.tentative_lost_seconds)
-        transition, process = _prediction_matrices(dt)
+        return _prediction_matrices(dt)
+
+    def _predict_tracks(self, tracks: list[_Track], now: datetime) -> None:
+        if len(tracks) < _BATCH_TRACKS or any(t.state_time != tracks[0].state_time for t in tracks):
+            for track in tracks:
+                self._predict(track, now)
+            return
+        # A common clock permits one batch of independent matrix-vector
+        # products. Keep the column dimension to preserve operation order.
+        transition, process = self._transition(tracks[0].state_time, now)
+        states = (transition @ np.asarray([t.state for t in tracks])[..., None])[..., 0]
+        covariances = transition @ np.asarray([t.covariance for t in tracks]) @ transition.T + process
+        states[:, 2:4] = np.maximum(states[:, 2:4], 1e-4)
+        for track, state, covariance in zip(tracks, states, covariances, strict=True):
+            track.state, track.covariance, track.state_time = state, covariance, now
+
+    def _predict(self, track: _Track, now: datetime) -> None:
+        transition, process = self._transition(track.state_time, now)
         track.state = transition @ track.state
         track.state[2:4] = np.maximum(track.state[2:4], 1e-4)
         track.covariance = transition @ track.covariance @ transition.T + process
         track.state_time = now
+
+    @staticmethod
+    def _correct_tracks(tracks: list[_Track], measurements: list[np.ndarray], now: datetime) -> None:
+        states = np.asarray([t.state for t in tracks])
+        innovation = np.asarray(measurements)[..., None] - _OBSERVATION @ states[..., None]
+        gain, covariances = _kalman_gain(np.asarray([t.covariance for t in tracks]))
+        states += (gain @ innovation)[..., 0]
+        states[:, 2:4] = np.maximum(states[:, 2:4], 1e-4)
+        for track, state, covariance in zip(tracks, states, covariances, strict=True):
+            track.state, track.covariance = state, covariance
+            track.last_seen_time = track.state_time = now
 
     @staticmethod
     def _correct(track: _Track, measurement: np.ndarray, now: datetime) -> None:
@@ -724,7 +772,7 @@ class MotionTracker:
         # operations. This avoids Python work for every candidate pair while
         # preserving the existing gates and cost matrix for Hungarian matching.
         predicted = np.asarray([track.state[:4] for track in tracks], dtype=np.float64)
-        if self.dense_traffic:
+        if self.dense_traffic or len(tracks) >= _BATCH_TRACKS:
             covariances = np.asarray([t.covariance[:2, :2] for t in tracks], dtype=np.float64)
             inverses = np.linalg.pinv(covariances + _NOISE[:2, :2])
         else:
@@ -732,7 +780,7 @@ class MotionTracker:
         ages = np.asarray([
             max(0.0, (now - track.last_seen_time).total_seconds()) for track in tracks
         ], dtype=np.float64)
-        last_boxes = np.asarray([_box_measurement(track.box)[0] for track in tracks], dtype=np.float64)
+        last_boxes = np.asarray([_center_size(track.box) for track in tracks], dtype=np.float64)
         measurements = np.asarray([parsed[index][1] for index in detection_indices], dtype=np.float64)
         track_labels = np.asarray([track.label for track in tracks], dtype=object)
         detection_labels = np.asarray([parsed[index][3] for index in detection_indices], dtype=object)

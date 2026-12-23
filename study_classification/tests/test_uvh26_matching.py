@@ -47,6 +47,17 @@ class FrameAssociationTests(unittest.TestCase):
         self.assertEqual({track_id: match.study_class for track_id, match in matches.items()}, {7: "LV", 22: "HV"})
         self.assertEqual(matches, match_frame(tracks, reversed(detections)))
 
+    def test_touching_boxes_do_not_compete_or_change_detection_indices(self):
+        tracks = {3: self.box}
+        detections = [
+            ("Two-wheeler", 0.99, (0.4, 0.2, 0.6, 0.4)),
+            ("Bus", 0.9, (0.2, 0.4, 0.4, 0.6)),
+            ("Sedan", 0.8, self.box),
+        ]
+        indices = {}
+        self.assertEqual(match_frame(tracks, detections, matched_indices=indices)[3].study_class, "LV")
+        self.assertEqual(indices, {3: 2})
+
     def test_two_wheeler_can_extend_upward_to_contain_rider(self):
         track = (0.40, 0.55, 0.50, 0.65)
         bike_with_rider = (0.39, 0.35, 0.51, 0.65)

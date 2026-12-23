@@ -27,17 +27,20 @@ def full_hd_input(image):
     """
     if image.shape != (1080, 1920, 3) or image.dtype != np.uint8:
         raise ValueError("Expected a Full HD BGR8 image")
+    output = np.empty((1, 3, 640, 640), dtype=np.float32)
+    output[:, :, :140] = output[:, :, 500:] = np.float32(114) / np.float32(255)
+    _write_full_hd_centers(image, output)
+    return output
+
+
+def _write_full_hd_centers(image, output):
     # At exactly 3:1 on both axes OpenCV's half-pixel mapping lands at
     # (dst + 0.5) * 3 - 0.5 = 3 * dst + 1. Each bilinear result therefore
     # has one unit coefficient. Read those centers without an intermediate
     # resized image. Keep true FP32 division rather than a rounded reciprocal.
-    centers = image[1::3, 1::3]
-    output = np.empty((1, 3, 640, 640), dtype=np.float32)
-    output[:, :, :140] = output[:, :, 500:] = np.float32(114) / np.float32(255)
-    for channel in range(3):
-        np.divide(centers[:, :, 2 - channel], np.float32(255),
-                  out=output[0, channel, 140:500], dtype=np.float32)
-    return output
+    pixels = output[0, :, 140:500]
+    pixels[:] = image[1::3, 1::3, ::-1].transpose(2, 0, 1)
+    np.divide(pixels, np.float32(255), out=pixels)
 
 
 def _detach_field_output(head, confidence):
@@ -60,9 +63,11 @@ def _detach_field_output(head, confidence):
 
 
 def configure_openvino_cpu(detector, weights: Path, threads: int, input_size: int = 640, core_type: str = 'any',
-                           inference_requests: int = 1, input_height: int | None = None):
+                           inference_requests: int = 1, input_height: int | None = None, streams: int | None = None):
     if type(inference_requests) is not int or inference_requests not in {1,2,3}:
         raise ValueError('Expected one to three CPU inference requests')
+    if streams is not None and (type(streams) is not int or not 1 <= streams <= min(threads, inference_requests)):
+        raise ValueError('CPU streams must fit the thread and inference request limits')
     if input_size not in {640,1280}:
         raise ValueError('Expected a validated static 640 or 1280 input size')
     if input_height is not None and (type(input_height) is not int or
@@ -91,6 +96,7 @@ def configure_openvino_cpu(detector, weights: Path, threads: int, input_size: in
             self.compiled = self.core.compile_model(str(weights), 'CPU', {
                 'PERFORMANCE_HINT':'LATENCY' if inference_requests==1 else 'THROUGHPUT', 'INFERENCE_PRECISION_HINT':'f32',
                 'INFERENCE_NUM_THREADS':threads,
+                **({'NUM_STREAMS': str(streams)} if streams is not None else {}),
                 'SCHEDULING_CORE_TYPE':'PCORE_ONLY' if core_type == 'performance' else 'ANY_CORE',
             })
             devices = list(self.compiled.get_property('EXECUTION_DEVICES'))
@@ -142,6 +148,17 @@ def configure_openvino_cpu(detector, weights: Path, threads: int, input_size: in
             self(torch.zeros(imgsz or shape, dtype=torch.float32))
 
     class OpenVinoCpuPredictor(DetectionPredictor):
+        def prepare_field_input(self, image, spare):
+            if (image.shape != (1080, 1920, 3) or image.dtype != np.uint8 or
+                    shape[-2:] != (640, 640) or list(self.imgsz) != [640, 640]):
+                return None
+            if spare is None:
+                return torch.from_numpy(full_hd_input(image))
+            # The field queue returns a slot only after postprocessing.
+            # Its constant top and bottom padding are already initialized.
+            _write_full_hd_centers(image, spare.numpy())
+            return spare
+
         def detach_field_output(self, head):
             # Only plain detection can discard anchor indices. Feature lookup,
             # segmentation and end-to-end networks require the original layout.

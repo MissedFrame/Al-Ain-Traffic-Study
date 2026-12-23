@@ -197,6 +197,32 @@ class OwnedRequestTests(unittest.TestCase):
         self.pipeline.close()
         self.assertTrue(all(r.cancelled for r in self.detector.compiled.requests))
 
+    def test_field_recycles_input_only_after_the_result_is_consumed(self):
+        def prepare(image, spare):
+            if spare is None:
+                return torch.from_numpy(image.astype(np.float32))
+            spare.fill_(int(image.flat[0]))
+            return spare
+
+        self.detector.predictor.prepare_field_input = prepare
+        pipeline = OpenVinoRequests(self.detector, field_mode=True)
+        self.addCleanup(pipeline.close)
+        for number in range(1, 4):
+            pipeline.submit(frame(number))
+        oldest = pipeline.submit(frame(4), replace_oldest=True)
+        original = oldest[0].tensor
+        second = pipeline.submit(frame(5), replace_oldest=True)
+        self.assertIsNone(pipeline.spare_input)
+        self.assertEqual(float(original.flatten()[0]), 1.0)
+        self.assertEqual(pipeline.postprocess(oldest).detected.pixel, 1.0)
+        self.assertIs(pipeline.spare_input, original)
+        third = pipeline.submit(frame(6), replace_oldest=True)
+        self.assertIs(pipeline.pending[-1].tensor, original)
+        self.assertEqual([pipeline.postprocess(item).detected.pixel for item in (second, third)], [2, 3])
+        self.assertEqual([pipeline.postprocess(pipeline.collect()).detected.pixel for _ in range(3)], [4, 5, 6])
+        pipeline.close()
+        self.assertIsNone(pipeline.spare_input)
+
     def test_capacity_and_input_owners_are_distinct_and_outputs_survive_slot_reuse(self):
         for number in (1, 2, 3):
             self.pipeline.submit(frame(number), conversion_ms=0.5)

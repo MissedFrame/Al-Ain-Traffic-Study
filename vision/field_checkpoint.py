@@ -17,7 +17,7 @@ from vision.field_coverage import EXTRA_HZ, OBSERVATIONS, QUALITY, VETOES, stron
 from vision.field_state import CameraState, LABELS
 from vision.field_overhead import validate_category
 from vision.live_uvh import MAX_VIEWS, _Track as VoteTrack
-from vision.motion_tracker import CLASSES, MAX_TRACKS, _Track as MotionTrack
+from vision.motion_tracker import CLASSES, MAX_TRACKS, _Track as MotionTrack, _box_measurement
 
 
 _DATES = ("first_seen_time", "last_seen_time", "last_primary_seen_time", "state_time")
@@ -70,6 +70,8 @@ def _restore_motion(values, last_id):
         raise ValueError("Invalid checkpoint motion track")
     for key in _DATES:
         setattr(track, key, _time(values[key]))
+    # Restored boxes enter the same validated hot path as fresh detections.
+    _, track.box = _box_measurement(track.box)
     track.state = np.asarray(track.state, dtype=np.float64)
     track.covariance = np.asarray(track.covariance, dtype=np.float64)
     if (

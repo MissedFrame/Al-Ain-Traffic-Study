@@ -517,6 +517,21 @@ class FieldInferenceTests(unittest.TestCase):
             with self.subTest(profile=bad), self.assertRaises(ValueError):
                 self.engine(**bad)
 
+    def test_field_cpu_streams_only_tuned_for_three_requests_on_large_hosts(self):
+        worker_mock = Mock()
+        worker_mock._load_otvision.return_value = object(), None, dict(
+            execution_provider="OpenVINOCPU", runtime_properties={"precision": "FP32"},
+        )
+        for cpus, requests, expected in (
+            (None, 3, (6, None)), (12, 3, (6, None)), (16, 3, (8, 2)),
+            (32, 1, (6, None)), (16, 2, (6, None)),
+        ):
+            with self.subTest(cpus=cpus, requests=requests), patch("os.cpu_count", return_value=cpus):
+                _load_detector(worker_mock, "verified.onnx", requests, "openvino")
+                args = worker_mock._load_otvision.call_args.kwargs
+                self.assertEqual((args["cpu_threads"], args["cpu_streams"]), expected)
+                self.assertEqual(args["inference_requests"], requests)
+
     def test_cuda_detector_disables_fallback_and_rejects_changed_runtime(self):
         runtime = dict(execution_provider="CUDAExecutionProvider", device="cuda:0", use_tf32=0,
                        fallback_reason=None)

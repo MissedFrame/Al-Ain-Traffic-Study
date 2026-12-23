@@ -2,6 +2,14 @@
 
 New field and HSR deployments use three OpenVINO CPU detector requests, two image preparation threads and one UVH-26 image per GPU inference. Workload-based placement, worker warm-up and checkpoint recovery are enabled. This is delayed analysis of closed recordings. Use the [field prerequisites](FIELD_CAMERAS.md) and the [HSR camera plan](HSR_SURVEY.md). The CUDA detector also needs the project's `vision-gpu` environment and a compatible NVIDIA device.
 
+The three-request field detector requests eight CPU threads in two OpenVINO streams on hosts reporting at least 16 logical CPUs. Other hosts and the one- and two-request options retain six threads and automatic stream selection. The worker reuses a Full HD input only after its detector request and postprocessing finish. Groups of eight or more tracks can share NumPy calls for independent motion calculations. These changes preserve the input resolution, FP32 inference, frame order, tracker gates and UVH sampling policy.
+
+### Estimating a processing deadline
+
+For 144 hours at 25 fps, processing a complete archive in under 24 hours requires **more than 150 fps** across all workers. With the standard margins (146.4 hours) the threshold is **more than 152.5 fps**. Measure the total frames divided by total elapsed seconds on representative sealed clips. Include time for transfer, retries, database writes, export and review separately. For a pool, measure simultaneous throughput and check the slowest camera's completion time.
+
+When recordings are available during the survey, the scheduler can start with the first closed segments. For each window, add its camera-hours divided by the measured video-hours processed per wall hour to the later of the window start and previous completion. Completion also has to wait for the last segment to close. This estimates the backlog after collection, which is separate from the time to process a complete archive.
+
 ## Test with isolated media
 
 Use **Tasks → Run Task** in VS Code and run one GPU test at a time. The tasks use the local road demos, disposable field homes and loopback publishing. They never open the installed camera configuration.

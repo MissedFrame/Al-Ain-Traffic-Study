@@ -529,8 +529,12 @@ def _load_detector(worker, weights, requests, detector_backend):
         ):
             raise RuntimeError("Expected the CUDA FP32 field detector with TF32 disabled")
         return detector
+    # Three in-flight requests keep two streams fed. With eight threads
+    # OpenVINO can otherwise select four streams and leave one idle.
+    wide = requests == 3 and (os.cpu_count() or 0) >= 16
     detector, _, runtime = worker._load_otvision(
-        weights, cpu_threads=6, device="cpu", engine="openvino", input_size=640, inference_requests=requests
+        weights, cpu_threads=8 if wide else 6, cpu_streams=2 if wide else None,
+        device="cpu", engine="openvino", input_size=640, inference_requests=requests,
     )
     if runtime["execution_provider"] != "OpenVINOCPU" or runtime["runtime_properties"]["precision"] != "FP32":
         raise RuntimeError("Expected the OpenVINO CPU FP32 live detector")

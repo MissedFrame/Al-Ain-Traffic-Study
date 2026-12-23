@@ -86,6 +86,10 @@ class FieldResumeTests(unittest.TestCase):
         invalid["motion"][0]["covariance"] = [[0.0]]
         with self.assertRaisesRegex(ValueError, "Kalman"):
             self.run_segment(peer, 1, restore_checkpoint=invalid)
+        invalid = deepcopy(snapshot)
+        invalid["motion"][0]["box"] = [0.5, 0.1, 0.5, 0.9]
+        with self.assertRaisesRegex(ValueError, "positive width"):
+            self.run_segment(peer, 1, restore_checkpoint=invalid)
         with self.assertRaisesRegex(ValueError, "disabled"):
             self.run_segment(peer, 1, checkpoint_enabled=False, restore_checkpoint=snapshot)
         self.assertFalse(peer.engine.cameras)
