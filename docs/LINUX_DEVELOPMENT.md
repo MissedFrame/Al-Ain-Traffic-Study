@@ -12,6 +12,7 @@ The application was built on Windows. This page records what has been run on Lin
 | UVH-26 runtime setup (`scripts/setup-uvh26.py`) | Runs with `uv` from `PATH`; CUDA inference verified |
 | Offline file analysis (`vision/worker.py --input-file`) | Runs on the OpenVINO CPU environment |
 | Simulated camera with UVH-26 class estimates (`replay()` in `scripts/replay-live-analysis.py`) | Runs on a local file with CUDA; see below |
+| Classifier benchmark ([CLASSIFIER_BENCHMARK.md](CLASSIFIER_BENCHMARK.md)) | Runs: dataset build on the OpenVINO CPU environment, detectors and crop classifiers with CUDA |
 | Backend, vision and tool unit tests | The suites touched so far pass; a full run has not been done |
 
 ## Prerequisites
