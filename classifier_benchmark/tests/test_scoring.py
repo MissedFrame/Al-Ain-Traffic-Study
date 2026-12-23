@@ -11,7 +11,7 @@ from typing import NamedTuple
 import unittest
 
 from classifier_benchmark import contract, scoring
-from classifier_benchmark.class_maps import CAPTURE_LEVEL, identity_class_map, validate_class_map
+from classifier_benchmark.class_maps import CAPTURE_LEVEL, CLASS_MAP_DIRECTORY, identity_class_map, load_class_map, validate_class_map
 from classifier_benchmark.voting import ABSTAINED, CLASSES, NOT_A_VEHICLE
 from dataset_tools.capture_classes import load_capture_taxonomy
 
@@ -330,6 +330,68 @@ class TextReportTests(FixtureTestCase):
         self.assertNotIn('Side by side', text)
 
 
+class ProductEvidenceTests(unittest.TestCase):
+    """The production policy receives each track's stage-one label and each view's stored boxes and overlap."""
+
+    BIKE_BOX = [768, 432, 960, 648]
+    BIKE_AND_RIDER_BOX = [729.6, 108, 998.4, 648]
+
+    def setUp(self):
+        self.taxonomy = load_capture_taxonomy()
+        self.class_map = load_class_map(CLASS_MAP_DIRECTORY / 'uvh26.json', self.taxonomy)
+        self.manifest = manifest()
+        self.manifest['tracks'] = self.manifest['tracks'][:3]
+        for track, observed_label in zip(self.manifest['tracks'], ('car', 'truck', 'motorcycle'), strict=True):
+            track['observed_label'] = observed_label
+            for view in track['views']:
+                view['box'] = self.BIKE_BOX
+        rider = {'label': 'Two-wheeler', 'score': 0.6, 'scores': {'Two-wheeler': 0.6, 'Bicycle': 0.5}, 'overlap': 0.2857,
+                 'rider_containment': True, 'box': self.BIKE_AND_RIDER_BOX}
+        truck = {'label': 'Truck', 'score': 0.9, 'scores': {'Truck': 0.9}, 'overlap': 1.0, 'rider_containment': False, 'box': self.BIKE_BOX}
+        self.predictions = {
+            'schema_version': 1, 'dataset_id': 'fixture-clip', 'run_id': 'detector', 'model': {'name': 'fixture'},
+            'label_space': ['Truck', 'Two-wheeler', 'Bicycle'],
+            'tracks': {track_id: [{'view_id': f'v{index}', **entry} for index in range(3)]
+                       for track_id, entry in (('t01', truck), ('t02', truck), ('t03', rider))}}
+        contract.validate_predictions(self.predictions, contract.validate_manifest(self.manifest))
+
+    def decisions(self, policy):
+        run = scoring.RunSpecification(self.predictions, self.class_map, policy)
+        return {track_id: (decision.outcome, decision.reason, sorted(decision.candidates))
+                for track_id, decision in scoring.decide_tracks(self.manifest, run, self.taxonomy).items()}
+
+    def test_the_stage_one_label_reaches_the_review_flag(self):
+        decisions = self.decisions('production')
+        self.assertEqual(decisions['t01'], (ABSTAINED, 'car_to_heavy_vehicle', []))
+        self.assertEqual(decisions['t02'][:2], (CLASSES, 'consistent_track_votes'))
+        self.assertEqual(self.decisions('leader_with_production_thresholds')['t01'][:2], (CLASSES, 'consistent_track_votes'))
+
+    def test_the_stored_boxes_let_rider_containment_separate_a_two_wheeler(self):
+        self.assertEqual(self.decisions('production')['t03'], (CLASSES, 'consistent_track_votes', ['MOTORCYCLE']))
+        for entry in self.predictions['tracks']['t03']:
+            del entry['box']
+        self.assertEqual(self.decisions('production')['t03'], (ABSTAINED, 'no_matched_views', []))
+
+    def test_views_reach_the_policy_in_picture_coordinates_with_their_stored_association(self):
+        view = scoring.view_predictions(self.manifest, self.manifest['tracks'][2], self.predictions['tracks']['t03'])[1]
+        self.assertEqual((view.view_id, view.elapsed_us, view.overlap, view.rider_containment), ('v1', 333_333, 0.2857, True))
+        for measured, expected in zip((*view.track_box, *view.detection_box), (0.40, 0.40, 0.50, 0.60, 0.38, 0.10, 0.52, 0.60), strict=True):
+            self.assertAlmostEqual(measured, expected)
+
+    def test_a_manifest_without_the_stage_one_label_cannot_use_a_production_policy(self):
+        del self.manifest['tracks'][0]['observed_label']
+        with self.assertRaisesRegex(ValueError, 't01: A production policy needs the stage-one label'):
+            self.decisions('production')
+
+    def test_the_report_names_the_product_policy(self):
+        runs = [scoring.RunSpecification(self.predictions, self.class_map, policy) for policy in ('production', 'plurality')]
+        report = scoring.build_report(manifest=self.manifest, runs=runs, level=FOUR_CLASS, taxonomy=self.taxonomy)
+        self.assertEqual([entry['product_policy_id'] for entry in report['runs']], ['uvh26_revised_matching_v1', None])
+        text = scoring.render_text(report)
+        self.assertIn('Run detector, policy production (product policy uvh26_revised_matching_v1), class map uvh26', text)
+        self.assertIn('    alain-lvmvhv-mc-v1-draft: HV 1, MC 1', text)
+
+
 class ReportFileTests(FixtureTestCase):
     def test_many_long_run_names_still_make_a_usable_file_name(self):
         runs = [scoring.RunSpecification({**self.classifier.predictions, 'run_id': f'{"long-run-name-" * 4}{number}'},
@@ -385,10 +447,11 @@ class CommandTests(unittest.TestCase):
 
     def test_compares_two_policies_on_one_run(self):
         status, printed = self.run_command('--run', 'crop-classifier', '--labels', str(self.labels_path), '--policy', 'plurality',
-                                           '--policy', 'production', '--scheme', CAPTURE_LEVEL)
+                                           '--policy', 'leader_with_production_thresholds', '--scheme', CAPTURE_LEVEL)
         self.assertEqual(status, 0)
         self.assertIn('Paired comparison on the same 3 scored tracks', printed)
-        self.assertIn('Only crop-classifier.plurality right   1', printed)
+        self.assertRegex(printed, r'Only crop-classifier\.plurality right +1\n')
+        self.assertRegex(printed, r'Only crop-classifier\.leader_with_production_thresholds right +0\n')
 
     def test_works_without_labels(self):
         status, printed = self.run_command('--policy', 'plurality', '--scheme', CAPTURE_LEVEL)
@@ -398,7 +461,7 @@ class CommandTests(unittest.TestCase):
 
     def test_rejects_a_policy_count_that_matches_neither_one_nor_the_runs(self):
         with self.assertRaisesRegex(ValueError, 'once for every run'):
-            self.run_command('--policy', 'plurality', '--policy', 'production', '--scheme', CAPTURE_LEVEL)
+            self.run_command('--policy', 'plurality', '--policy', 'score_weighted', '--scheme', CAPTURE_LEVEL)
 
 
 if __name__ == '__main__':

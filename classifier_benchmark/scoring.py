@@ -23,7 +23,7 @@ from dataset_tools.validation import file_sha256
 
 from . import contract
 from .class_maps import CAPTURE_LEVEL, ClassMap, class_map_from_argument, level_codes, resolve_candidates
-from .voting import ABSTAINED, CLASSES, NOT_A_VEHICLE, POLICIES, Decision, ViewPrediction
+from .voting import ABSTAINED, CLASSES, NOT_A_VEHICLE, POLICIES, PRODUCT_POLICY_IDS, Box, Decision, ViewPrediction
 
 SCHEMA_VERSION = 1
 SCORES_DIRECTORY = 'scores'
@@ -74,20 +74,40 @@ def mcnemar_exact(first_only: int, second_only: int) -> float:
     return min(1.0, 2 * tail)
 
 
+def _picture_box(box: Any, source: dict[str, Any]) -> Box | None:
+    """Scale a [left, top, right, bottom] pixel box to the 0..1 picture coordinates the product matches in."""
+    if not isinstance(box, list) or len(box) != 4:
+        return None
+    left, top, right, bottom = box
+    return (min(1.0, max(0.0, left / source['width'])), min(1.0, max(0.0, top / source['height'])),
+            min(1.0, max(0.0, right / source['width'])), min(1.0, max(0.0, bottom / source['height'])))
+
+
+def view_predictions(manifest: dict[str, Any], track: dict[str, Any], entries: Sequence[dict[str, Any]]) -> list[ViewPrediction]:
+    """Join one track's stored predictions to their views; a run without boxes or overlap leaves those fields empty."""
+    source = manifest['source']
+    views = {view['view_id']: view for view in track['views']}
+    return [
+        ViewPrediction(
+            view_id=entry['view_id'], elapsed_us=round(views[entry['view_id']]['frame_index'] * 1_000_000 / source['frame_rate']),
+            label=entry['label'], score=entry['score'], scores=entry.get('scores'),
+            track_box=_picture_box(views[entry['view_id']]['box'], source), detection_box=_picture_box(entry.get('box'), source),
+            overlap=entry.get('overlap'), rider_containment=entry.get('rider_containment'))
+        for entry in entries]
+
+
 def decide_tracks(manifest: dict[str, Any], run: RunSpecification, taxonomy: dict[str, Any]) -> dict[str, Decision]:
     """Return one decision for every track in the manifest; a track without predictions reaches the policy empty."""
     if run.policy not in POLICIES:
         raise ValueError(f'Unknown policy {run.policy!r}; choose from {", ".join(POLICIES)}')
     run.class_map.require_label_space(run.predictions['label_space'])
-    frame_rate = manifest['source']['frame_rate']
     decisions = {}
-    for track_id, views in contract.track_views(manifest).items():
-        predictions = [
-            ViewPrediction(entry['view_id'], round(views[entry['view_id']]['frame_index'] * 1_000_000 / frame_rate),
-                           entry['label'], entry['score'], entry.get('scores'))
-            for entry in run.predictions['tracks'].get(track_id, [])]
+    for track in manifest['tracks']:
+        track_id = track['track_id']
+        views = view_predictions(manifest, track, run.predictions['tracks'].get(track_id, []))
         try:
-            decisions[track_id] = POLICIES[run.policy](views=predictions, class_map=run.class_map, taxonomy=taxonomy)
+            decisions[track_id] = POLICIES[run.policy](views=views, class_map=run.class_map, taxonomy=taxonomy,
+                                                       observed_label=track.get('observed_label'))
         except ValueError as error:
             raise ValueError(f'{track_id}: {error}') from error
     return decisions
@@ -270,6 +290,7 @@ def build_report(*, manifest: dict[str, Any], runs: Sequence[RunSpecification], 
     for run in runs:
         decisions = decide_tracks(manifest, run, taxonomy)
         entry = {'name': run.name, 'run_id': run.predictions['run_id'], 'policy': run.policy,
+                 'product_policy_id': PRODUCT_POLICY_IDS.get(run.policy),
                  'class_map': run.class_map.detector, 'model': run.predictions['model'],
                  'decisions': decision_summary(decisions, run, taxonomy), 'score': None}
         if partition is not None:
@@ -330,6 +351,9 @@ def _decision_lines(decisions: dict[str, Any]) -> list[str]:
         [['Level', 'Answered with a class', 'Called not a vehicle', 'Undecided', 'Undecided only for an open question'],
          *[[level, _rate_text(entry['answered_with_a_class']), entry['not_a_vehicle']['count'], _rate_text(entry['undecided']),
             entry['undecided_only_for_an_open_question']] for level, entry in decisions['levels'].items()]])]
+    lines.append('  Tracks per answer at each level:')
+    lines += [f'    {level}: ' + (', '.join(f'{code} {count}' for code, count in entry['codes'].items()) or 'none')
+              for level, entry in decisions['levels'].items()]
     lines.append('  Why each track was decided or not:')
     lines += ['  ' + line for line in _table([[count, reason] for reason, count in decisions['reasons'].items()])]
     if decisions['candidate_sets']:
@@ -412,7 +436,8 @@ def render_text(report: dict[str, Any]) -> str:
     else:
         lines += [f'Human labels: {report["labels"]["file"]}', '', *_accounting_lines(report), '']
     for entry in report['runs']:
-        lines += [f'Run {entry["run_id"]}, policy {entry["policy"]}, class map {entry["class_map"]}']
+        product_policy = f' (product policy {entry["product_policy_id"]})' if entry['product_policy_id'] else ''
+        lines += [f'Run {entry["run_id"]}, policy {entry["policy"]}{product_policy}, class map {entry["class_map"]}']
         if entry['score'] is not None:
             lines += _score_lines(entry['score']) + ['']
         lines += ['  ' + line for line in _decision_lines(entry['decisions'])] + ['']
