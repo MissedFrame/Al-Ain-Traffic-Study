@@ -1,0 +1,483 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Blind vehicle labelling</title>
+<style>
+:root{color-scheme:light dark;--page:#f3f3ed;--ink:#172b2a;--muted:#4b605f;--card:#fff;--line:#b9c4be;--accent:#095c50;--on-accent:#fff;--tint:#e2f3ed;--stage:#172626;--stage-ink:#c2d7d2;--warning:#8b4200;--group:#fbf1dc;--group-line:#c57f16;--focus:#d38a24}
+@media(prefers-color-scheme:dark){:root{--page:#111918;--ink:#e4eeeb;--muted:#9bb0ab;--card:#1a2625;--line:#3a4f4d;--accent:#46c2a9;--on-accent:#06211c;--tint:#173b35;--stage:#080d0d;--stage-ink:#a9c2bc;--warning:#f2b25c;--group:#2a2413;--group-line:#d99a2b;--focus:#f2b25c}}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--page);color:var(--ink);font:15px/1.35 system-ui,sans-serif;display:grid;grid-template-rows:auto minmax(190px,1fr) auto auto auto;min-height:600px}
+header,#trackBar,footer{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap;padding:6px 12px}
+header{justify-content:space-between}
+#identity,#exportState,footer,.note span{color:var(--muted);font-size:12.5px}
+.progress{display:flex;align-items:center;gap:10px;flex:1 1 260px;max-width:520px;font-variant-numeric:tabular-nums;font-weight:650}
+progress{accent-color:var(--accent);flex:1;height:8px}
+.tools{display:flex;align-items:center;gap:8px}
+#banner{flex:1 0 100%;color:var(--warning);font-weight:650}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:var(--card);border-radius:8px;padding:6px 12px;font-weight:600}
+button:hover{border-color:var(--accent)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--focus);outline-offset:1px}
+button:disabled{opacity:.5;cursor:default}
+.primary{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+#stage{background:var(--stage);color:var(--stage-ink);display:grid;grid-auto-rows:minmax(0,1fr);gap:8px;padding:8px 12px;min-height:0}
+figure{margin:0;display:grid;grid-template-rows:minmax(0,1fr) auto;min-width:0;min-height:0;animation:arrive .18s ease-out}
+@keyframes arrive{from{opacity:.15}}
+@media(prefers-reduced-motion:reduce){figure{animation:none}}
+.frame{position:relative;min-height:0}
+.frame img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.frame .missing{position:absolute;inset:0;display:grid;place-items:center;text-align:center;border:2px dashed var(--warning);color:var(--warning);padding:8px;overflow-wrap:anywhere}
+figcaption{font-size:12px;font-variant-numeric:tabular-nums;text-align:center;padding-top:4px}
+#stage.dense{gap:4px}
+#stage.dense figcaption{display:none}
+#finished{place-self:center;text-align:center;font-size:18px;display:grid;gap:12px;justify-items:center}
+#where{font-weight:650;font-variant-numeric:tabular-nums}
+#current{font-weight:400;border:1px solid var(--line);border-radius:999px;padding:1px 10px;margin-left:6px}
+#current.set{background:var(--accent);color:var(--on-accent);border-color:var(--accent);font-weight:650}
+#viewNotice{font-weight:400;margin-left:8px}
+#viewNotice.partial{color:var(--warning);font-weight:650}
+.note{display:flex;align-items:center;gap:6px;flex:1 1 280px}
+#note{flex:1;min-width:0;border:1px solid var(--line);background:var(--card);border-radius:8px;padding:4px 10px}
+#message{flex:1 1 280px;text-align:right;font-weight:600;min-height:1.35em}
+#legendArea{position:relative;padding:0 12px}
+#legend{display:flex;flex-wrap:wrap;gap:6px}
+.choice{flex:1 1 172px;max-width:420px;display:grid;grid-template-columns:auto 1fr auto;align-content:start;gap:2px 8px;text-align:left;padding:5px 8px;font-weight:400}
+.choice[aria-pressed=true]{border-color:var(--accent);background:var(--tint);box-shadow:inset 0 0 0 2px var(--accent)}
+kbd{font:700 15px ui-monospace,monospace;background:var(--ink);color:var(--page);border-radius:5px;min-width:26px;text-align:center;padding:1px 6px;align-self:start}
+.name{font-weight:700;font-size:14px}
+.count{font-variant-numeric:tabular-nums;color:var(--muted);font-weight:650}
+.count:empty{display:none}
+.description{grid-column:1/-1;color:var(--muted);font-size:12px;line-height:1.25}
+.special{border-style:dashed}
+.group{flex:3 1 540px;display:flex;flex-direction:column;gap:3px;border:2px solid var(--group-line);background:var(--group);border-radius:10px;padding:3px 5px 5px}
+.group-title{font-size:12.5px;font-weight:700;padding-left:4px}
+.group-title span{font-weight:400}
+.group-choices{display:flex;flex-wrap:wrap;gap:6px;flex:1}
+.group-choices .choice{flex-basis:160px}
+#reasons{position:absolute;inset:0 12px;background:var(--page);border:2px solid var(--focus);border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:8px;overflow:auto}
+#reasons[hidden]{display:none}
+.reasons-title{font-weight:700;font-size:16px}
+.reasons-title span{font-weight:400;font-size:13px;color:var(--muted);margin-left:8px}
+#reasonChoices{display:flex;flex-wrap:wrap;gap:6px}
+#reasonChoices .choice{grid-template-columns:auto 1fr;align-items:center;flex-basis:230px}
+footer{justify-content:space-between;padding-bottom:8px}
+footer kbd{font-size:12px;min-width:0;padding:0 5px}
+</style>
+<body>
+<header>
+<div><strong>Blind vehicle labelling</strong> <span id="identity"></span></div>
+<div class="progress"><progress id="bar" value="0" max="1"></progress><span id="progressText"></span></div>
+<div class="tools"><span id="exportState"></span><input hidden type="file" id="file" accept=".csv,text/csv">
+<button id="import" type="button">Import CSV</button><button id="export" type="button" class="primary"></button></div>
+<div id="banner" role="alert" hidden></div>
+</header>
+<section id="stage" aria-label="Views of this track"></section>
+<section id="trackBar">
+<div id="where"><span id="track"></span><span id="current"></span><span id="viewNotice"></span></div>
+<label class="note"><span>Note</span><input id="note" type="text" maxlength="300" autocomplete="off" placeholder="Optional. Enter starts typing, Enter again returns to the keys"></label>
+<div id="message" role="status" aria-live="polite"></div>
+</section>
+<section id="legendArea">
+<div id="legend"></div>
+<div id="reasons" hidden><div class="reasons-title">Cannot tell: why?<span>Press a letter. Escape goes back without labelling.</span></div><div id="reasonChoices"></div></div>
+</section>
+<footer><span id="hints"><kbd>←</kbd> <kbd>→</kbd> previous, next · <kbd>Space</kbd> first unlabelled · <kbd id="undoKey"></kbd> undo · <kbd id="allViewsKey"></kbd> all views · <kbd>Enter</kbd> note · <kbd>Delete</kbd> clear label · <kbd id="exportKey"></kbd> export</span><span id="credit"></span></footer>
+<script type="application/json" id="payload">__LABELLING_PAYLOAD__</script>
+<script>
+__LABELLING_LOGIC__
+</script>
+<script>
+'use strict'
+const MINIMUM_VIEW_MILLISECONDS = 250
+const MAXIMUM_IMPORT_BYTES = 16 * 1024 * 1024
+const PRELOADED_TRACKS = 3
+const SPREAD_VIEW_LIMIT = 6
+const elements = Object.fromEntries(Array.from(document.querySelectorAll('[id]'), (node) => [node.id, node]))
+const payload = JSON.parse(elements.payload.textContent)
+const order = payload.tracks.map((track) => track.track_id)
+const classNames = Object.fromEntries(payload.classes.map((item) => [item.code, item.name]))
+const reasonNames = Object.fromEntries(payload.ambiguity_reasons.map((reason) => [reason.code, reason.name]))
+const rules = {
+  classCodes: payload.classes.map((item) => item.code),
+  ambiguityReasons: payload.ambiguity_reasons.map((reason) => reason.code),
+  classifiedStatuses: payload.classified_statuses,
+  unclassifiedStatuses: payload.unclassified_statuses,
+  statuses: payload.statuses,
+}
+const progressKey = storageKey({ datasetId: payload.dataset_id, datasetFingerprint: payload.dataset_fingerprint, labeller: payload.labeller })
+const choiceButtons = []
+let state = initialState()
+let mode = 'label'
+let message = ''
+let shownPosition = null
+let shownAllViews = false
+let shownAt = 0
+let showAllViews = false
+let storageWorks = true
+
+function make({ tag, className, text }) {
+  const created = document.createElement(tag)
+  if (className) created.className = className
+  if (text !== undefined) created.textContent = text
+  return created
+}
+
+function capitalised({ text }) {
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
+function describeLabel({ label }) {
+  if (label === null) return 'Not labelled yet'
+  if (label.status === payload.statuses.not_applicable) return 'Not a vehicle'
+  if (label.status === payload.statuses.unresolved) return 'Cannot tell: ' + (reasonNames[label.ambiguity_reason] ?? label.ambiguity_reason)
+  return classNames[label.capture_class] ?? label.capture_class
+}
+
+function loadProgress() {
+  let serialised = null
+  let otherBuildLabels = 0
+  try {
+    serialised = localStorage.getItem(progressKey)
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const candidate = localStorage.key(index)
+      if (isOtherBuildKey({ candidate, datasetId: payload.dataset_id, datasetFingerprint: payload.dataset_fingerprint, labeller: payload.labeller }))
+        otherBuildLabels += savedLabelCount({ serialised: localStorage.getItem(candidate) })
+    }
+  } catch {
+    storageWorks = false
+  }
+  const restored = restoreState({ serialised, order, rules })
+  state = restored.state
+  if (restored.unreadable || restored.droppedCount > 0) {
+    try {
+      localStorage.setItem(progressKey + ':set-aside', serialised)
+    } catch {
+      storageWorks = false
+    }
+  }
+  if (restored.unreadable) {
+    message = 'Saved progress could not be read and was set aside. Import your last exported CSV.'
+  } else if (restored.droppedCount > 0) {
+    message = restored.droppedCount + ' saved labels did not fit this dataset and were set aside.'
+  } else if (serialised === null && otherBuildLabels > 0) {
+    message = otherBuildLabels + ' labels were saved for an earlier build of this dataset. Its tracks have changed, so they were not loaded.'
+  }
+}
+
+function saveProgress() {
+  try {
+    localStorage.setItem(progressKey, serialiseState({ state }))
+    storageWorks = true
+  } catch {
+    storageWorks = false
+  }
+}
+
+function addChoice({ container, key, name, description, tooltip, action, special }) {
+  const button = make({ tag: 'button', className: special ? 'choice special' : 'choice' })
+  button.type = 'button'
+  if (tooltip) button.title = tooltip
+  const count = make({ tag: 'span', className: 'count' })
+  button.append(make({ tag: 'kbd', text: key.toUpperCase() }), make({ tag: 'span', className: 'name', text: name }), count)
+  if (description) button.append(make({ tag: 'span', className: 'description', text: description }))
+  button.addEventListener('click', () => {
+    button.blur()
+    perform({ action })
+  })
+  container.append(button)
+  choiceButtons.push({ button, count, action })
+}
+
+function buildLegend() {
+  const legend = elements.legend
+  let openGroup = null
+  for (const item of payload.classes) {
+    if (item.group === null) openGroup = null
+    else if (openGroup === null || openGroup.name !== item.group) {
+      const box = make({ tag: 'div', className: 'group' })
+      const title = make({ tag: 'div', className: 'group-title', text: item.group })
+      const memberCount = payload.classes.filter((other) => other.group === item.group).length
+      title.append(make({ tag: 'span', text: ' · ' + memberCount + ' separate classes. Read all of them, then choose by what the views show.' }))
+      const choices = make({ tag: 'div', className: 'group-choices' })
+      box.append(title, choices)
+      legend.append(box)
+      openGroup = { name: item.group, choices }
+    }
+    addChoice({
+      container: openGroup === null ? legend : openGroup.choices,
+      key: item.key,
+      name: item.group === null ? item.name : capitalised({ text: item.variant }),
+      description: item.description,
+      tooltip: item.name + (item.examples.length > 0 ? '. Examples: ' + item.examples.join(', ') + '.' : ''),
+      action: { type: 'class', captureClass: item.code },
+      special: false,
+    })
+  }
+  addChoice({
+    container: legend, key: payload.bindings.not_applicable_key, name: 'Not a vehicle', special: true,
+    description: 'Tracker error. The crops do not show a motor vehicle.',
+    action: { type: 'notApplicable' },
+  })
+  addChoice({
+    container: legend, key: payload.bindings.unresolved_key, name: 'Cannot tell', special: true,
+    description: 'A vehicle whose class cannot be decided from these views. You choose a reason next.',
+    action: { type: 'askReason' },
+  })
+  for (const reason of payload.ambiguity_reasons) {
+    addChoice({
+      container: elements.reasonChoices, key: reason.key, name: reason.name, special: false,
+      action: { type: 'reason', ambiguityReason: reason.code },
+    })
+  }
+  const back = make({ tag: 'button', className: 'choice special' })
+  back.type = 'button'
+  back.append(make({ tag: 'kbd', text: 'Esc' }), make({ tag: 'span', className: 'name', text: 'Back to the classes' }))
+  back.addEventListener('click', () => perform({ action: { type: 'cancelReason' } }))
+  elements.reasonChoices.append(back)
+}
+
+function shownViews({ views }) {
+  if (showAllViews) return views
+  return spreadViewIndices({ viewCount: views.length, limit: SPREAD_VIEW_LIMIT }).map((index) => views[index])
+}
+
+function viewFigure({ view, views }) {
+  const figure = make({ tag: 'figure' })
+  const frame = make({ tag: 'div', className: 'frame' })
+  const image = make({ tag: 'img' })
+  const seconds = (view.frame_index / payload.frame_rate).toFixed(1)
+  const caption = (views.indexOf(view) + 1) + ' of ' + views.length + ' · ' + seconds + ' seconds · ' + view.width + '×' + view.height
+  image.alt = 'View ' + caption
+  image.title = 'View ' + view.view_id + ' · ' + caption + ' pixels in the source frame'
+  image.addEventListener('error', () => frame.replaceChildren(make({ tag: 'div', className: 'missing', text: 'Crop file not found: ' + view.crop })))
+  image.src = cropUrl({ crop: view.crop })
+  frame.append(image)
+  figure.append(frame, make({ tag: 'figcaption', text: caption }))
+  return figure
+}
+
+function finishedPanel({ summary }) {
+  const panel = make({ tag: 'div' })
+  panel.id = 'finished'
+  const remaining = summary.total - summary.labelled
+  panel.append(make({ tag: 'strong', text: 'End of the list' }))
+  panel.append(make({ tag: 'div', text: remaining === 0
+    ? 'All ' + summary.total + ' tracks are labelled. Export the sheet to finish.'
+    : remaining + ' tracks have no label yet. Press Space to go to the first one.' }))
+  return panel
+}
+
+function renderStage({ summary }) {
+  const stage = elements.stage
+  if (state.position >= order.length) {
+    stage.style.gridTemplateColumns = '1fr'
+    stage.replaceChildren(finishedPanel({ summary }))
+  }
+  if (shownPosition === state.position && shownAllViews === showAllViews) return
+  if (shownPosition !== state.position) shownAt = performance.now()
+  shownPosition = state.position
+  shownAllViews = showAllViews
+  if (state.position >= order.length) return
+  const views = payload.tracks[state.position].views
+  const shown = shownViews({ views })
+  const columns = stageColumns({ viewCount: shown.length, limit: SPREAD_VIEW_LIMIT })
+  stage.style.gridTemplateColumns = 'repeat(' + columns + ', minmax(0, 1fr))'
+  stage.className = columns > SPREAD_VIEW_LIMIT ? 'dense' : ''
+  stage.replaceChildren(...shown.map((view) => viewFigure({ view, views })))
+  for (const track of payload.tracks.slice(state.position + 1, state.position + 1 + PRELOADED_TRACKS))
+    for (const view of shownViews({ views: track.views })) new Image().src = cropUrl({ crop: view.crop })
+}
+
+function describeViews({ viewCount }) {
+  const key = payload.bindings.all_views_key.toUpperCase()
+  if (viewCount <= SPREAD_VIEW_LIMIT) return viewCount === 1 ? '1 view' : viewCount + ' views'
+  if (showAllViews) return 'all ' + viewCount + ' views · ' + key + ' shows ' + SPREAD_VIEW_LIMIT
+  return SPREAD_VIEW_LIMIT + ' of ' + viewCount + ' views · ' + key + ' shows all'
+}
+
+function render() {
+  const summary = summarise({ state, order, classCodes: rules.classCodes, statuses: payload.statuses })
+  const atEnd = state.position >= order.length
+  const trackId = atEnd ? null : order[state.position]
+  const label = atEnd ? null : labelOf({ state, trackId })
+  renderStage({ summary })
+  elements.bar.max = summary.total
+  elements.bar.value = summary.labelled
+  elements.progressText.textContent = summary.labelled + ' / ' + summary.total + ' labelled'
+  document.title = summary.labelled + '/' + summary.total + ' · labelling ' + payload.dataset_id
+  elements.track.textContent = atEnd ? 'End of the list' : 'Track ' + (state.position + 1) + ' of ' + summary.total + ' · ' + trackId
+  elements.current.hidden = atEnd
+  elements.current.textContent = describeLabel({ label })
+  elements.current.className = label === null ? '' : 'set'
+  const viewCount = atEnd ? 0 : payload.tracks[state.position].views.length
+  elements.viewNotice.hidden = atEnd
+  elements.viewNotice.textContent = describeViews({ viewCount })
+  elements.viewNotice.className = viewCount > SPREAD_VIEW_LIMIT && !showAllViews ? 'partial' : ''
+  const note = elements.note
+  note.disabled = atEnd
+  if (document.activeElement !== note) note.value = atEnd ? '' : noteOf({ state, trackId })
+  for (const { button, count, action } of choiceButtons) {
+    let pressed = false
+    if (action.type === 'class') {
+      count.textContent = summary.countsByClass[action.captureClass]
+      pressed = label !== null && label.capture_class === action.captureClass
+    } else if (action.type === 'notApplicable') {
+      count.textContent = summary.notApplicable
+      pressed = label !== null && label.status === payload.statuses.not_applicable
+    } else if (action.type === 'askReason') {
+      count.textContent = summary.unresolved
+      pressed = label !== null && label.status === payload.statuses.unresolved
+    } else {
+      pressed = label !== null && label.ambiguity_reason === action.ambiguityReason
+    }
+    button.setAttribute('aria-pressed', String(pressed))
+    button.disabled = atEnd
+  }
+  elements.legend.inert = mode === 'reason'
+  elements.reasons.hidden = mode !== 'reason'
+  const unexported = hasUnexportedLabels({ state, order, columns: payload.columns })
+  elements.exportState.textContent = unexported ? 'Changes not exported' : ''
+  elements.export.disabled = summary.labelled === 0
+  elements.banner.hidden = storageWorks
+  elements.message.textContent = message
+}
+
+function describeChange({ action, previous }) {
+  const position = previous.position + 1
+  if (isLabelAction({ action }) && state !== previous)
+    return 'Track ' + position + ': ' + describeLabel({ label: labelOf({ state, trackId: order[previous.position] }) }) + '. '
+      + payload.bindings.undo_key.toUpperCase() + ' undoes.'
+  if (action.type === 'undo') return state === previous ? 'Nothing to undo.' : 'Undone. Back on track ' + (state.position + 1) + '.'
+  if (action.type === 'clear' && state !== previous) return 'Label cleared on track ' + position + '.'
+  return ''
+}
+
+function exportSheet() {
+  if (Object.keys(state.labels).length === 0) {
+    message = 'Nothing to export yet.'
+    render()
+    return
+  }
+  const csv = exportCsv({ state, order, columns: payload.columns })
+  const link = make({ tag: 'a' })
+  link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+  link.download = payload.export_name
+  document.body.append(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(link.href), 3000)
+  state = markExported({ state, csv })
+  saveProgress()
+  message = 'Export requested: ' + payload.export_name + '. Move it into the labels folder of the dataset, replacing the older copy.'
+  render()
+}
+
+async function importSheet({ file }) {
+  try {
+    if (file.size > MAXIMUM_IMPORT_BYTES) throw Error('The file is too large to be a label sheet.')
+    const imported = importCsv({ state, text: await file.text(), order, columns: payload.columns, rules })
+    const question = imported.overwrittenCount + ' tracks labelled here have a different label in the file. Replace them with the file?'
+    if (imported.overwrittenCount > 0 && !confirm(question)) {
+      message = 'Import cancelled. Nothing changed.'
+    } else {
+      state = imported.state
+      saveProgress()
+      message = 'Imported ' + imported.importedCount + ' labels. ' + payload.bindings.undo_key.toUpperCase() + ' undoes the import.'
+    }
+  } catch (error) {
+    message = 'Not imported, nothing changed. ' + error.message
+  }
+  mode = 'label'
+  render()
+}
+
+function perform({ action }) {
+  if (action.type === 'none') return
+  if (isLabelAction({ action }) && performance.now() - shownAt < MINIMUM_VIEW_MILLISECONDS) return
+  if (action.type === 'export') {
+    exportSheet()
+    return
+  }
+  if (action.type === 'note') {
+    elements.note.focus()
+    return
+  }
+  if (action.type === 'toggleViews') {
+    showAllViews = !showAllViews
+  } else if (action.type === 'askReason') {
+    if (state.position < order.length) mode = 'reason'
+  } else if (action.type === 'cancelReason') {
+    mode = 'label'
+  } else {
+    const previous = state
+    state = applyAction({ state, action, order, statuses: payload.statuses })
+    mode = 'label'
+    message = describeChange({ action, previous })
+    if (state !== previous) saveProgress()
+  }
+  render()
+}
+
+document.addEventListener('keydown', (event) => {
+  const note = elements.note
+  if (event.target === note) {
+    if (event.key === 'Enter' || event.key === 'Escape') {
+      event.preventDefault()
+      note.blur()
+    }
+    return
+  }
+  if (event.target.closest('button') !== null && (event.key === ' ' || event.key === 'Enter')) return
+  const modifiers = { control: event.ctrlKey, alt: event.altKey, meta: event.metaKey }
+  const action = actionForKey({ key: event.key, code: event.code, modifiers, repeat: event.repeat, mode, bindings: payload.bindings })
+  if (action.type === 'none') return
+  event.preventDefault()
+  perform({ action })
+})
+elements.note.addEventListener('input', (event) => {
+  if (state.position >= order.length) return
+  state = setNote({ state, trackId: order[state.position], note: event.target.value })
+  saveProgress()
+  render()
+})
+elements.export.addEventListener('click', (event) => {
+  event.currentTarget.blur()
+  exportSheet()
+})
+elements.import.addEventListener('click', (event) => {
+  event.currentTarget.blur()
+  elements.file.click()
+})
+elements.file.addEventListener('change', (event) => {
+  const file = event.target.files[0]
+  event.target.value = ''
+  if (file) importSheet({ file })
+})
+window.addEventListener('storage', (event) => {
+  if (event.key !== progressKey) return
+  loadProgress()
+  message = 'Progress was updated from another tab of this page.'
+  mode = 'label'
+  render()
+})
+window.addEventListener('beforeunload', (event) => {
+  if (storageWorks || !hasUnexportedLabels({ state, order, columns: payload.columns })) return
+  event.preventDefault()
+  event.returnValue = ''
+})
+
+elements.identity.textContent = payload.dataset_id + ' · labeller ' + payload.labeller
+elements.export.textContent = 'Export ' + payload.export_name
+elements.undoKey.textContent = payload.bindings.undo_key.toUpperCase()
+elements.allViewsKey.textContent = payload.bindings.all_views_key.toUpperCase()
+elements.exportKey.textContent = payload.bindings.export_key.toUpperCase()
+elements.credit.textContent = 'Footage: ' + payload.source.attribution + ' (' + payload.source.license + ') · ' + payload.taxonomy_version
+elements.banner.textContent = 'This browser is not saving progress. Export the sheet before closing or reloading this tab.'
+buildLegend()
+loadProgress()
+saveProgress()
+render()
+</script>
+</body></html>
