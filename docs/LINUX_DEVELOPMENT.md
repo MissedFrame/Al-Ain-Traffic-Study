@@ -10,6 +10,8 @@ The application was built on Windows. This page records what has been run on Lin
 | Dashboard development server | Runs |
 | CPU detector export (`vision/export_model.py`) | Verifies against the build listed under `additional_builds` in `models/model-manifest.json` |
 | UVH-26 runtime setup (`scripts/setup-uvh26.py`) | Runs with `uv` from `PATH`; CUDA inference verified |
+| Offline file analysis (`vision/worker.py --input-file`) | Runs on the OpenVINO CPU environment |
+| Simulated camera with UVH-26 class estimates (`replay()` in `scripts/replay-live-analysis.py`) | Runs on a local file with CUDA; see below |
 | Backend, vision and tool unit tests | The suites touched so far pass; a full run has not been done |
 
 ## Prerequisites
@@ -54,8 +56,47 @@ python3 scripts/setup-uvh26.py --device cuda    # or --device cpu
 
 The detector export is deterministic on a given host but not bit-identical between hosts. The exporter accepts the original reference digest and each digest listed under `additional_builds`. Add an entry only after checking that the export reproduces on the host and that its outputs match the checkpoint; the exporter never adds one itself.
 
+## Interpreter paths
+
+`environment_python` in `backend/src/traffic_api/python_runtime.py` returns `<environment>/Scripts/python.exe` on Windows and `<environment>/bin/python` elsewhere. Code that launches a locked environment asks it for the interpreter and passes the answer to `python_command`, which keeps the Windows launcher for a `Scripts` path and starts any other interpreter directly. `ANALYSIS_PYTHON` still has to be set in `.env`, because its default in `settings.py` is the Windows path.
+
+## Classify vehicles in a recorded file
+
+The simulated camera paces a local file through the host tracker and scores confirmed vehicles with UVH-26 on the GPU, as described in [LIVE_UVH.md](LIVE_UVH.md). It needs the UVH-26 CUDA runtime and the receipt that says it is provisioned. On Windows `scripts/setup-local-studio.py --classification` writes that receipt; on Linux write it after the runtime setup has passed:
+
+```bash
+python3 scripts/setup-uvh26.py --device cuda
+printf '{"schema_version": 1, "device": "cuda"}' > .toolchain/studio-uvh26-runtime.json
+```
+
+The command line of `scripts/replay-live-analysis.py` accepts only the two demo clips under `output/vision/road-traffic-demo/`, which are not part of the checkout. `scripts/compare-vehicle-profiles.py` passes other files to its `replay()` function, and the same call works from the repository root. Give the clip's length in seconds and its exact frame count:
+
+```bash
+PYTHONPATH=. backend/.venv/bin/python - <<'PYTHON'
+from pathlib import Path
+import runpy
+replay = runpy.run_path('scripts/replay-live-analysis.py')['replay']
+replay(45, 'gpu', 10, source_file=Path('/absolute/path/to/clip.mp4'), source_frames=1350)
+PYTHON
+```
+
+Each run writes `summary.json`, `events.json`, `observations.ndjson` and the class journal to a new directory under `output/vision/live-replays/`. The file is played at its own rate with the live one-frame queue, so a host that analyses slower than the source replaces frames instead of falling behind; the summary reports how many.
+
+The offline worker analyses every frame of a file at whatever rate the host manages, without class estimates:
+
+```bash
+vision-openvino/.venv/bin/python -B vision/worker.py --input-file /absolute/path/to/clip.mp4 \
+    --offline-origin 2026-01-01T00:00:00+00:00 --offline-origin-kind test \
+    --session-id "$(python3 -c 'import uuid; print(uuid.uuid4())')" \
+    --weights models/weights/yolov8n.onnx --engine openvino --device cpu --cpu-threads 6 \
+    --cpu-core-type performance --opencv-threads 1 --input-size 640 --inference-requests 1 \
+    --tracker motion --pipelined-output > worker.ndjson
+```
+
 ## Not ported
 
 - Camera capture uses FFmpeg's DirectShow input (`backend/src/traffic_api/camera.py`). Recorded files can be analysed; a local camera cannot be opened.
 - The PowerShell launchers, the VS Code tasks and `scripts/run-python.py` assume the Windows toolchain layout.
-- Review Studio, the desktop project, field cameras and several comparison scripts build interpreter paths as `<environment>/.venv/Scripts/python.exe`. Among them are `local_studio.py`, `field_service.py`, `field_scheduler.py`, `comparison_jobs.py` and `desktop_qualification.py` under `backend/src/traffic_api`, `vision/live_uvh.py`, and `scripts/setup-local-studio.py`. These paths fail on Linux until each is given the host's layout.
+- Review Studio does not start, so a recording cannot be imported, sealed and classified by `study_classification/recording_uvh26.py`, and `scripts/compare-recording-uvh.py` has no saved run to read. `scripts/setup-local-studio.py` and `backend/src/traffic_api/local_postgres.py` create and manage a native PostgreSQL cluster with `initdb.exe` and `pg_ctl.exe` from `.toolchain/postgresql`, `scripts/setup-local-studio.py` installs with `.toolchain/uv/uv.exe` and the `.toolchain` Python, and `local_studio.py` requires `.toolchain/ffmpeg/bin/ffprobe.exe`. Its interpreter paths already follow the host.
+- The installed Studio package starts from a bundled Windows Python (`scripts/studio_dashboard_start.py`, the trusted worker prefix in `prototype_run_controller.py`, `scripts/assemble-studio-imports.py`, `scripts/package-workstation.py`).
+- Field cameras and the desktop project call `ffmpeg.exe`, `ffprobe.exe` and `mediamtx.exe` under `.toolchain`, and several of their scripts pass `subprocess.CREATE_NO_WINDOW` without a fallback (`scripts/desktop_validation.py`, `scripts/simulation_endurance.py`). `scripts/workstation-tools.py`, `scripts/desktop_validation.py`, `scripts/simulation_endurance.py` and `scripts/field-pilot.py` still build `Scripts/python.exe` paths.

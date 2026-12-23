@@ -26,7 +26,7 @@ from traffic_api.prototype_run_controller import (
     PrototypeRunController, PrototypeRunError, RunConfig, WorkerCommand,
     _atomic, _stamp, run_config_sha256,
 )
-from traffic_api.python_runtime import python_command
+from traffic_api.python_runtime import environment_python, python_command
 from traffic_api.recording_import import RecordingImportStore
 from traffic_api.remote_worker import RemoteWorker, _worker_environment
 
@@ -92,7 +92,7 @@ def uvh26_runtime(root):
 
     asset_dir = root / ASSET_DIRECTORY
     venv = asset_dir / '.venv'
-    interpreter = venv / 'Scripts/python.exe'
+    interpreter = environment_python(venv)
     try:
         receipt = json.loads((root / UVH26_RUNTIME_MANIFEST).read_bytes())
     except (FileNotFoundError, ValueError) as error:
@@ -268,8 +268,8 @@ def create_local_studio(root):
         ):
             session.execute(insert(entity).values(**fields).on_conflict_do_nothing(index_elements=['id']))
 
-    python = root / 'vision-openvino/.venv/Scripts/python.exe'
-    recording_python = root / 'vision-gpu/.venv/Scripts/python.exe' if execution else python
+    python = environment_python(root / 'vision-openvino/.venv')
+    recording_python = environment_python(root / 'vision-gpu/.venv') if execution else python
     worker = root / 'vision/worker.py'
     probe = root / '.toolchain/ffmpeg/bin/ffprobe.exe'
     if not python.is_file() or not recording_python.is_file() or not probe.is_file():

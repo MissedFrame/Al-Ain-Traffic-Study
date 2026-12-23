@@ -1,5 +1,6 @@
 """The source Study dashboard dispatches according to each sealed run's classifier."""
 
+from functools import partial
 import hashlib
 import json
 from pathlib import Path
@@ -9,6 +10,7 @@ from unittest.mock import patch
 
 from study_classification.uvh26_detector import ASSET_DIRECTORY, ASSETS, SOURCE_ARCHIVE
 from traffic_api import local_studio
+from traffic_api.python_runtime import environment_python
 
 
 class LocalStudioClassificationTests(unittest.TestCase):
@@ -20,8 +22,8 @@ class LocalStudioClassificationTests(unittest.TestCase):
         self.run_directory = self.private / 'runs' / 'f3cb24dc-83e1-4ef2-b30a-590ad2f41efc'
         self.run_directory.mkdir(parents=True)
         self.trajectory = self.private / 'trajectory-cache' / ('a' * 64 + '.ndjson')
-        self.tinyclip = self.root / 'vision-openvino/.venv/Scripts/python.exe'
-        self.uvh26 = self.root / ASSET_DIRECTORY / '.venv/Scripts/python.exe'
+        self.tinyclip = environment_python(self.root / 'vision-openvino/.venv')
+        self.uvh26 = environment_python(self.root / ASSET_DIRECTORY / '.venv')
         self.run_pilot = local_studio.pilot_runner(self.root, self.tinyclip, {'CUDA_VISIBLE_DEVICES': ''})
 
     def seal(self, policy):
@@ -75,6 +77,18 @@ class LocalStudioClassificationTests(unittest.TestCase):
                 with self.subTest(policy=policy, device=device):
                     self.prepare_uvh26(device)
                     self.assert_launched(self.uvh26, device)
+
+    def test_uvh26_interpreter_follows_the_host_layout(self):
+        environment = self.root / ASSET_DIRECTORY / '.venv'
+        for windows, layout in ((True, 'Scripts/python.exe'), (False, 'bin/python')):
+            with (self.subTest(windows=windows),
+                  patch.object(local_studio, 'environment_python', partial(environment_python, windows=windows))):
+                self.uvh26 = environment / layout
+                self.prepare_uvh26('cuda')
+                self.assertEqual(local_studio.uvh26_runtime(self.root), (self.uvh26, 'cuda'))
+                self.uvh26.unlink()
+                with self.assertRaisesRegex(RuntimeError, 'runtime is incomplete'):
+                    local_studio.uvh26_runtime(self.root)
 
     def test_legacy_runs_stay_on_the_existing_tinyclip_interpreter(self):
         self.prepare_uvh26('cuda')

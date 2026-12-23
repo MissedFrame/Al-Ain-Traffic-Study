@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, StrictBool
 
 from .process_job import ProcessJob
-from .python_runtime import python_command
+from .python_runtime import environment_python, python_command
 
 
 class Selection(BaseModel):
@@ -173,7 +173,7 @@ class Comparisons:
                 args.append('--include-previous')
             if evidence_review:
                 args.append('--evidence-review')
-            cmd = python_command(self.root/'backend/.venv/Scripts/python.exe', args)
+            cmd = python_command(environment_python(self.root/'backend/.venv'), args)
             with (folder/'run.log').open('xb') as log:
                 proc = subprocess.Popen(cmd, cwd=self.root, stdin=subprocess.DEVNULL, stdout=log,
                                         stderr=subprocess.STDOUT, creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))

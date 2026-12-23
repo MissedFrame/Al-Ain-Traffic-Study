@@ -24,7 +24,7 @@ from traffic_api.local_studio import (  # noqa: E402
     verify_database,
 )
 from traffic_api.prototype_run_controller import _atomic
-from traffic_api.python_runtime import python_command
+from traffic_api.python_runtime import environment_python, python_command
 
 
 def fetch_verified(url, path, size, expected):
@@ -48,7 +48,7 @@ def prepare_recording_detector(cuda):
         manifest = json.loads((ROOT / 'models/model-manifest-yolov8m-1280.json').read_text(encoding='utf-8'))
         source = manifest['weights']
         fetch_verified(source['source_url'], ROOT / source['file'], source['bytes'], source['sha256'])
-        python = ROOT / 'vision-openvino/.venv/Scripts/python.exe'
+        python = environment_python(ROOT / 'vision-openvino/.venv')
         subprocess.run(python_command(python, [str(ROOT / 'vision/export_accuracy_model.py'),
             '--model', 'yolov8m-1280', '--local-manifest', str(ROOT / LOCAL_MODEL_MANIFEST)]), cwd=ROOT, check=True)
         adaptive_model(ROOT)
@@ -82,7 +82,7 @@ def prepare_legacy_tinyclip(private):
     dependencies = ROOT / '.toolchain/studio-pilot'
     if not (dependencies / 'transformers/__init__.py').is_file():
         subprocess.run([str(ROOT / '.toolchain/uv/uv.exe'), 'pip', 'install',
-                        '--python', str(ROOT / 'vision-openvino/.venv/Scripts/python.exe'),
+                        '--python', str(environment_python(ROOT / 'vision-openvino/.venv')),
                         '--target', str(dependencies), 'transformers==4.57.6', 'numpy==1.26.4'], check=True)
     print('Verified the offline TinyCLIP classification assets.')
 

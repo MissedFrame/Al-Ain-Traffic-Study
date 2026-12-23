@@ -23,6 +23,7 @@ from .field_recorder import FieldRecorder
 from .field_preview import Preview, FRESH_SECONDS
 from .field_scheduler import Scheduler
 from .process_job import ProcessJob
+from .python_runtime import environment_python
 from .study_recorder import _lock
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -640,8 +641,8 @@ def main():
                 file=sys.stderr,
             )
         prerequisites = [
-            "vision-openvino/.venv/Scripts/python.exe",
-            ".toolchain/uvh26/.venv/Scripts/python.exe",
+            environment_python(Path("vision-openvino/.venv")).as_posix(),
+            environment_python(Path(".toolchain/uvh26/.venv")).as_posix(),
             ".toolchain/studio-uvh26-runtime.json",
             "models/active-model.json",
             "models/weights/yolov8n.onnx",

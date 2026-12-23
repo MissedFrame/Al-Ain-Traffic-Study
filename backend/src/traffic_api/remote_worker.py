@@ -12,7 +12,7 @@ from traffic_api.live_frame_kernel import LiveFrameKernel
 from traffic_api.live_frame_protocol import LiveProtocolError
 from traffic_api.process_job import ProcessJob
 from traffic_api.prototype_run_controller import WorkerCommand
-from traffic_api.python_runtime import python_command
+from traffic_api.python_runtime import environment_python, python_command
 from traffic_api.settings import PROJECT_ROOT
 
 
@@ -109,7 +109,7 @@ class RemoteWorker(LiveFrameKernel):
             bootstrap = vision / 'remote_browser_frame_bootstrap.py'
             helper_hash = _sha256(vision / 'browser_frame_worker.py')
             environment = PROJECT_ROOT / 'vision-openvino' / '.venv'
-            python = environment / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+            python = environment_python(environment)
             if not python.is_file() or not bootstrap.is_file():
                 raise LiveProtocolError('live_worker_unavailable')
             tracker_settings = _MODEL_PROFILE['tracker_settings']

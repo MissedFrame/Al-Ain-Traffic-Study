@@ -21,6 +21,7 @@ from traffic_api.passage_engine import VEHICLE_LABELS, validate_config, _advance
 from traffic_api.live_uvh_preview import LivePreview
 from traffic_api.live_uvh_store import LiveUVHStore
 from traffic_api.process_job import ProcessJob
+from traffic_api.python_runtime import environment_python
 
 LINE = validate_config(dict(algorithm='line_crossing_v1', anchor='bottom_center',
     start=[.03, .66], end=[.97, .66], deadband=.005, stable_observations=2,
@@ -90,7 +91,7 @@ def replay(seconds, mode, hz, limit=None, *, divider=None, continuity=False, siz
     config = resolve_profile(profile, weights, 6, 'any')
     weights = config.weights
     evidence = dest / 'uvh-review.ndjson' if config.review else None
-    validator = AnalysisSupervisor(ROOT/'vision-openvino/.venv/Scripts/python.exe', ROOT/'vision/worker.py',
+    validator = AnalysisSupervisor(environment_python(ROOT/'vision-openvino/.venv'), ROOT/'vision/worker.py',
         weights, str(clip), dest, lambda: False, input_size=size,
         max_fps=30, cpu_threads=config.threads, cpu_core_type=config.core_type,
         input_height=config.input_height, requested_engine='openvino')

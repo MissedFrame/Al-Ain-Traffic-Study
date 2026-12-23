@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT/'backend/src')]
 from study_classification.live_uvh_lock import gpu_reservation
 from traffic_api.comparison_jobs import coverage_sources, sources
-from traffic_api.python_runtime import python_command
+from traffic_api.python_runtime import environment_python, python_command
 
 
 def publish(path, data):
@@ -38,7 +38,7 @@ def read(path):
 
 def run_stage(folder, item, stage, progress, lookahead):
     venv = 'vision-gpu' if stage == 'tracking' else '.toolchain/uvh26'
-    cmd = python_command(ROOT/venv/'.venv/Scripts/python.exe', [
+    cmd = python_command(environment_python(ROOT/venv/'.venv'), [
         str(ROOT/'scripts/recording-coverage-worker.py'), folder.parents[1].name,
         folder.parent.name, item['run'], folder.name, stage, 'parallel' if lookahead else 'serial'])
     log_path = folder/(stage+'.log')

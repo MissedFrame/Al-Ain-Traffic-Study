@@ -22,7 +22,7 @@ from . import field_checkpoint
 from .field_profile import DEFAULT_BATCH_SIZE, DEFAULT_COMPACT_PREPARE, DEFAULT_REQUESTS, inference_profile, scene_options
 from .field_capacity import CapacityPlanner, active_capture, read_ahead
 from .process_job import ProcessJob
-from .python_runtime import python_command
+from .python_runtime import environment_python, python_command
 
 
 # A local Start analysis on an empty queue can reserve the two models once,
@@ -44,7 +44,7 @@ class InferenceProcess:
         if target:
             if target == "loopback":
                 argv = python_command(
-                    root / runtime / ".venv/Scripts/python.exe", [str(root / "scripts/field-node.py")]
+                    environment_python(root / runtime / ".venv"), [str(root / "scripts/field-node.py")]
                 )
             else:
                 argv = [
@@ -73,7 +73,7 @@ class InferenceProcess:
                 args.extend(("--detector-backend", profile["detector_backend"]))
             if profile["crossing_review"]:
                 args.append("--crossing-review")
-            argv = python_command(root / runtime / ".venv/Scripts/python.exe", args)
+            argv = python_command(environment_python(root / runtime / ".venv"), args)
         env = dict(
             os.environ, PYTHONUTF8="1", YOLO_AUTOINSTALL="false", YOLO_CONFIG_DIR=str(home / "ultralytics")
         )

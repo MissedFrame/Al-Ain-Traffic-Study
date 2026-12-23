@@ -212,13 +212,13 @@ class _Cuda:
     def launch(self):
         """Start the child with its own GPU environment and a bounded watchdog."""
         from backend.src.traffic_api.process_job import ProcessJob
-        from backend.src.traffic_api.python_runtime import python_command
+        from backend.src.traffic_api.python_runtime import environment_python, python_command
 
         runtime = self.root / '.toolchain'
         receipt = json.loads((runtime / 'studio-uvh26-runtime.json').read_bytes())
         if receipt != {'schema_version': 1, 'device': 'cuda'} or type(receipt['schema_version']) is not int:
             raise RuntimeError('Provision the UVH-26 CUDA profile first')
-        python = runtime / 'uvh26/.venv/Scripts/python.exe'
+        python = environment_python(runtime / 'uvh26/.venv')
         cmd = python_command(python, ['-m', 'vision.live_uvh_child'])
         if self.review:
             cmd.append('--review')

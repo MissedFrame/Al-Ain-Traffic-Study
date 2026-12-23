@@ -10,7 +10,6 @@ import subprocess
 import time
 
 ROOT = Path(__file__).resolve().parents[3]
-VISION = ROOT / "vision-openvino/.venv/Scripts/python.exe"
 CLOCK_VALID_SECONDS = 72 * 3600
 MAX_UNCERTAINTY_MS = 100
 MAX_PROBE_AGE = 3600
@@ -69,7 +68,9 @@ if __name__ == "__main__":
 
 from . import desktop_endurance as endurance
 from .field_store import load_config
-from .python_runtime import python_command
+from .python_runtime import environment_python, python_command
+
+VISION = environment_python(ROOT / "vision-openvino/.venv")
 
 
 def _measure(url, sample):

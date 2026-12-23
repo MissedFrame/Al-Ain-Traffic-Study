@@ -31,7 +31,7 @@ from study_classification.recording_uvh26 import UVH26_MODEL
 from backend.src.traffic_api.field_movements import example_geometry
 from backend.src.traffic_api.field_profile import DEFAULT_BATCH_SIZE, DEFAULT_COMPACT_PREPARE, DEFAULT_REQUESTS
 from backend.src.traffic_api.process_job import ProcessJob
-from backend.src.traffic_api.python_runtime import python_command
+from backend.src.traffic_api.python_runtime import environment_python, python_command
 from vision.field_state import LABELS, counting_line
 from vision.field_worker import load_engine, local_segment
 
@@ -341,7 +341,7 @@ def cuda_command():
     venv = ROOT / "vision-gpu/.venv"
     if not (venv / "pyvenv.cfg").is_file():
         raise RuntimeError("Install vision-gpu/.venv before requesting compact-cuda.")
-    return python_command(venv / "Scripts/python.exe", [str(Path(__file__).resolve()), "--isolated-cuda"])
+    return python_command(environment_python(venv), [str(Path(__file__).resolve()), "--isolated-cuda"])
 
 
 def cuda_child(reader, writer):

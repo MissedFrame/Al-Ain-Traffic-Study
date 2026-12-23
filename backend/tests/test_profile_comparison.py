@@ -1,4 +1,5 @@
 """Owner-only, isolated comparison controller and timing guards."""
+from functools import partial
 import json
 from pathlib import Path
 import runpy
@@ -10,8 +11,10 @@ from uuid import uuid4
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from traffic_api import comparison_jobs
 from traffic_api.comparison_jobs import Comparisons, coverage_sources, sources
 from traffic_api.main import require_local_camera_origin, require_camera_control
+from traffic_api.python_runtime import environment_python
 from traffic_api.remote_dashboard_server import DashboardIngress
 
 API = '/api/profile-comparison'
@@ -136,6 +139,20 @@ class ProfileComparisonTests(unittest.TestCase):
         self.assertEqual(self.client.post(API,json={'source':'90'}).status_code,409)
         self.controller.end_studio_start()
         self.assertFalse(self.controller.active())
+
+    @patch('traffic_api.comparison_jobs.ProcessJob')
+    @patch('traffic_api.comparison_jobs.subprocess.Popen')
+    def test_job_interpreter_follows_the_host_layout(self, spawn, owner):
+        spawn.return_value.poll.return_value = None
+        spawn.return_value.wait.return_value = 1
+        for windows, layout in ((True, 'Scripts/python.exe'), (False, 'bin/python')):
+            with (self.subTest(windows=windows),
+                  patch.object(comparison_jobs, 'environment_python', partial(environment_python, windows=windows))):
+                response = self.client.post(API, json={'source':'90'})
+                self.assertEqual(response.status_code, 202)
+                self.assertEqual(spawn.call_args.args[0][0], str(self.root/'backend/.venv'/layout))
+                stopped = self.client.post(API+'/'+response.json()['id']+'/stop', json={})
+                self.assertEqual(stopped.json()['state'], 'cancelled')
 
     @patch('traffic_api.comparison_jobs.ProcessJob')
     @patch('traffic_api.comparison_jobs.subprocess.Popen')

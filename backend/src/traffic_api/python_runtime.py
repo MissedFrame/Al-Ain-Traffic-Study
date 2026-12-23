@@ -1,5 +1,13 @@
 """Launch the selected locked environment without a venv redirect executable."""
+import os
 from pathlib import Path
+
+
+def environment_python(environment: Path, *, windows: bool | None = None) -> Path:
+    """Locate a locked environment's interpreter in the layout of the running or the named host."""
+    if windows is None:
+        windows = os.name == 'nt'
+    return environment / ('Scripts/python.exe' if windows else 'bin/python')
 
 
 def python_command(python_path: Path, arguments: list[str]) -> list[str]:

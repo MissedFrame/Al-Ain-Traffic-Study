@@ -19,7 +19,7 @@ sys.path[:0] = [str(ROOT), str(ROOT/'backend/src')]
 from study_classification.comparison_training import comparison_training
 from traffic_api.comparison_jobs import sources
 from traffic_api.live_review_priority import KNOWN, read_evidence
-from traffic_api.python_runtime import python_command
+from traffic_api.python_runtime import environment_python, python_command
 
 LIVE = ROOT/'output/vision/live-replays'
 PAIR = runpy.run_path(str(ROOT/'scripts/compare-live-profiles.py'))
@@ -272,7 +272,7 @@ def adaptive_report(dest, replay, b, tracks, stats):
 
 def recorded(folder, source, digest, *, evidence_review=False):
     out = folder/'recording'
-    cmd = python_command(ROOT/'.toolchain/uvh26/.venv/Scripts/python.exe',
+    cmd = python_command(environment_python(ROOT/'.toolchain/uvh26/.venv'),
                          [str(ROOT/'scripts/compare-recording-uvh.py'), '--run-id', source['run'],
                           '--output', str(out)] + (['--evidence-review'] if evidence_review else []))
     subprocess.run(cmd, cwd=ROOT, check=True, timeout=1800)

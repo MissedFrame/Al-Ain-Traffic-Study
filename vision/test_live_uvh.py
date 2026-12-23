@@ -1,5 +1,6 @@
 """CPU-only tests of the forward-only classifier, its worker handoff and IPC."""
 
+from functools import partial
 import io
 import json
 from pathlib import Path
@@ -13,6 +14,7 @@ from unittest.mock import patch
 
 import numpy as np
 
+from backend.src.traffic_api import python_runtime
 from study_classification.live_uvh_lock import gpu_reservation
 from study_classification.uvh26_matching import classify_track, match_frame
 from vision.live_uvh import DelayDetector, LEGACY_POLICY_ID, LiveUVH, MAX_VIEWS, _Cuda, _Frame, _Votes, policy_sha256
@@ -322,6 +324,25 @@ class ProtocolTests(unittest.TestCase):
                 finally:
                     detector.close()
             self.assertIsNotNone(detector.process.poll())
+
+    def test_child_interpreter_follows_the_host_layout(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = root / '.toolchain'
+            runtime.mkdir()
+            (runtime/'studio-uvh26-runtime.json').write_text('{"schema_version":1,"device":"cuda"}')
+            child = [sys.executable, '-I', '-S', '-c', "import sys; print('ready',flush=True); sys.stdin.buffer.readline()"]
+            for windows, layout in ((True, 'Scripts/python.exe'), (False, 'bin/python')):
+                detector = _Cuda(root)
+                with (self.subTest(windows=windows),
+                      patch.object(python_runtime, 'environment_python',
+                                   partial(python_runtime.environment_python, windows=windows)),
+                      patch.object(python_runtime, 'python_command', return_value=list(child)) as command):
+                    try:
+                        detector.start()
+                    finally:
+                        detector.close()
+                    self.assertEqual(command.call_args.args[0], runtime / 'uvh26/.venv' / layout)
 
     def test_gpu_reservation(self):
         with TemporaryDirectory() as directory:
