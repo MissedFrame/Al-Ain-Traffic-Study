@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from statistics import median
 from types import SimpleNamespace
 from typing import Any
 
@@ -36,6 +37,10 @@ NOT_A_VEHICLE = 'not_a_vehicle'
 ABSTAINED = 'abstained'
 PRODUCTION_SCHEME = 'alain-lvmvhv-mc-v1-draft'
 UNDECIDED_STUDY_CLASS = 'UNKNOWN'
+
+# Chosen on the first benchmark clip only: non-vehicle tracks had a median SigLIP 2 score of at most 0.04
+# (31 of 32 below 0.005) and vehicles of at least 0.05, bar one car seen only as a roof at the picture edge.
+VEHICLE_SCORE_FLOOR = 0.02
 
 _PRODUCTION = matching_policy()
 _TIE_TOLERANCE = 1e-9
@@ -270,8 +275,22 @@ def score_distribution(*, views: Sequence[ViewPrediction], class_map: ClassMap, 
     return _decide(_support(weighted_labels, class_map), 'highest_total_score_over_all_labels')
 
 
+def score_weighted_with_vehicle_floor(*, views: Sequence[ViewPrediction], class_map: ClassMap, taxonomy: dict[str, Any],
+                                      observed_label: str | None = None) -> Decision:
+    """score_weighted, after rejecting a track whose typical view matches no class at all.
+
+    It is meant for runs that score each class independently, where a view of road surface is weak for every
+    class. The median view decides, so one vehicle passing through a track of road surface does not rescue it.
+    """
+    if not views:
+        return _abstain('no_views')
+    if median(view.score for view in views) < VEHICLE_SCORE_FLOOR:
+        return Decision(NOT_A_VEHICLE, frozenset(), 'typical_view_below_vehicle_floor')
+    return score_weighted(views=views, class_map=class_map, taxonomy=taxonomy, observed_label=observed_label)
+
+
 POLICIES: dict[str, Policy] = {policy.__name__: policy for policy in (
     production, production_query_aware, production_plain, production_live, leader_with_production_thresholds,
-    plurality, supported_plurality, score_weighted, score_distribution)}
+    plurality, supported_plurality, score_weighted, score_distribution, score_weighted_with_vehicle_floor)}
 PRODUCT_POLICY_IDS = {production.__name__: REVISED_POLICY_ID, production_query_aware.__name__: QUERY_AWARE_POLICY_ID,
                       production_plain.__name__: UVH26_POLICY_ID, production_live.__name__: LIVE_POLICY_ID}

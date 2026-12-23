@@ -366,11 +366,36 @@ class ScorePolicyTests(PolicyTestCase):
         self.assertAbstains(self.decide('score_weighted', views_of(('sedan', 0.0), ('bus', 0))), 'no_positive_score')
 
 
+class VehicleFloorPolicyTests(PolicyTestCase):
+    def floor(self, *scores):
+        return self.decide('score_weighted_with_vehicle_floor', views_of(*(('CAR', score) for score in scores)), self.identity)
+
+    def test_a_track_no_class_describes_is_not_a_vehicle(self):
+        decision = self.floor(0.001, 0.004, 0.0004)
+        self.assertEqual((decision.outcome, decision.reason), (voting.NOT_A_VEHICLE, 'typical_view_below_vehicle_floor'))
+
+    def test_one_passing_vehicle_does_not_rescue_a_track_of_road_surface(self):
+        self.assertEqual(self.floor(0.001, 0.96, 0.002, 0.003, 0.001).outcome, voting.NOT_A_VEHICLE)
+
+    def test_a_weakly_scored_vehicle_keeps_its_class(self):
+        self.assertClasses(self.floor(0.14, 0.02, 0.18), {'CAR'})
+
+    def test_the_floor_itself_counts_as_a_vehicle(self):
+        self.assertClasses(self.floor(voting.VEHICLE_SCORE_FLOOR, voting.VEHICLE_SCORE_FLOOR), {'CAR'})
+
+    def test_above_the_floor_it_decides_as_score_weighted_does(self):
+        views = views_of(('sedan', 0.4), ('sedan', 0.4), ('bus', 0.9))
+        self.assertEqual(self.decide('score_weighted_with_vehicle_floor', views), self.decide('score_weighted', views))
+
+    def test_no_views_abstain(self):
+        self.assertAbstains(self.decide('score_weighted_with_vehicle_floor', []), 'no_views')
+
+
 class RegistryTests(unittest.TestCase):
     def test_policies_are_registered_under_their_own_names(self):
         self.assertEqual(list(voting.POLICIES), [
             'production', 'production_query_aware', 'production_plain', 'production_live', 'leader_with_production_thresholds',
-            'plurality', 'supported_plurality', 'score_weighted', 'score_distribution'])
+            'plurality', 'supported_plurality', 'score_weighted', 'score_distribution', 'score_weighted_with_vehicle_floor'])
         for name, policy in voting.POLICIES.items():
             self.assertEqual(policy.__name__, name)
 
