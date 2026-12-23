@@ -20,8 +20,11 @@ Use **Tasks → Run Task** in VS Code and run one GPU test at a time. The tasks 
 | Test HSR Capacity (8 simulated Full HD feeds, GPU) | Run eight cameras with production defaults, five-second segments and tracking checkpoints. |
 | Test HSR Capacity (9 simulated Full HD feeds, GPU) | Repeat with nine simulated cameras. |
 | Test HSR Capacity (10 simulated Full HD feeds, GPU) | Repeat with ten simulated cameras. |
+| Test HSR Capacity (22 simulated Full HD feeds, GPU) | Exercise all 22 slots, continuing capture for 24 seconds after all cameras seal their first segment. |
 
 Each camera pilot uses the owner API and generates one new folder in `output/field-pilots` with original MP4s, a catalog, event files, survey package and timeline. The pilot takes a short sample after all cameras close a segment. It then stops recording and waits for the queue. These are brief trials. The 640×360 demos overlap in time and are enlarged to 1920×1080 for simulation. They cannot establish accuracy on real Full HD traffic or continuous service capacity.
+
+The 22-camera task uses the same [two local road demos](FIELD_CAMERAS.md#run-a-test-without-cameras) as the smaller trials. It creates 22 main streams and 22 preview streams on loopback. The camera limit is independent of analysis speed. For real-time analysis of 22 feeds at 25 fps, the worker pool needs to sustain 550 fps. Verify the sealed recordings, pending jobs, gaps and final drain time before sizing the installation.
 
 The comparison task saves JSON before reporting a failed parity check. A message saying “Profile drift detected” means at least one experiment changed a checked output. Review each profile's `parity` fields in the saved file. Even very small detector coordinate changes can alter interpolated crossing times. A nonzero exit after this message keeps that result visible in VS Code.
 

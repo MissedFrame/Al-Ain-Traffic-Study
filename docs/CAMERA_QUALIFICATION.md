@@ -1,6 +1,6 @@
 # Dual-stream camera commissioning
 
-Use this procedure to check the cameras assigned to one Windows workstation campaign before relying on a full-day recording. It produces separate results for **capture** and **live analysis**. A ten-camera claim needs ten actual cameras in the same qualifying watch. A successful simulation or short trial remains a rehearsal.
+Use this procedure to check the cameras assigned to one Windows workstation campaign before relying on a full-day recording. It produces separate results for **capture** and **live analysis**. For a 22-camera deployment, run all 22 actual cameras together in the same qualifying watch. A successful simulation or short trial remains a rehearsal.
 
 ## Prepare the site
 

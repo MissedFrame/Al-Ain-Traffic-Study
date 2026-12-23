@@ -1,5 +1,7 @@
 import type { Camera, FieldStatus } from './FieldCameras'
 
+export const fieldCameraIds = Array.from({ length: 22 }, (_, i) => 'cam' + String(i + 1).padStart(2, '0'))
+
 type Alert = {
   id: string; camera: string; title: string; detail: string; severity: 'critical' | 'warning'
 }
@@ -138,9 +140,8 @@ export function acknowledge(state: Monitor, id: string, since: number, now: numb
 }
 
 export function layout(count: number, compact: boolean) {
-  // Three rows give wide previews more space than a four-by-two grid on a 16:9 desk.
-  const standard = count === 10 ? 4 : count > 4 ? 3 : count > 1 ? 2 : 1
-  const columns = compact && count > 6 ? (count > 8 ? 5 : 4) : standard
+  const standard = Math.max(1, Math.ceil(Math.sqrt(count)))
+  const columns = compact && count > 6 ? (count > 8 ? Math.max(5, standard + 1) : 4) : standard
   const rows = Math.ceil(count / columns)
   return { columns, rows, spare: rows * columns - count }
 }

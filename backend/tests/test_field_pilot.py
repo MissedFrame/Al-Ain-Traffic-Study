@@ -109,7 +109,7 @@ class PilotProfileTests(unittest.TestCase):
             self.assertTrue(args.hsr and args.analysis and args.capacity_profile)
             self.assertEqual((args.width, args.segment_seconds), (1920, 5))
             levels.extend(args.levels)
-        self.assertCountEqual(levels, [8, 9, 10])
+        self.assertCountEqual(levels, [8, 9, 10, 22])
 
     def test_single_request_and_experimental_profiles_are_explicit(self):
         args = self.parse_args(["--analysis", "--requests", "1"])
@@ -160,6 +160,7 @@ class PilotProfileTests(unittest.TestCase):
             ["--batch-size", "4", "--compact-prepare"],
             ["--detector-backend", "cuda", "--requests", "3"],
             ["--levels", "two"],
+            ["--levels", "23"],
             ["--hsr"],
             ["--hsr", "--analysis", "--levels", "2,4"],
             ["--hsr", "--analysis", "--levels", "2", "--sources-only"],

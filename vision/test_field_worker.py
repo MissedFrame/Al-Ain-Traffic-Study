@@ -128,11 +128,12 @@ class FieldWorkerTests(unittest.TestCase):
         self.assertEqual(len({row[-1] for row in self.gpu.transactions}), 1)
         self.assertNotIn(threading.current_thread(), {row[-1] for row in self.gpu.transactions})
 
-    def test_ten_independent_cameras_and_continuous_native_timestamps(self):
-        first = [self.engine.process(self.request(f"camera{i}", length=6)) for i in range(10)]
-        self.assertEqual(len({r["session_id"] for r in first}), 10)
-        for i in reversed(range(10)):
-            result = self.engine.process(self.request(f"camera{i}", seq=1, length=14))
+    def test_twenty_two_independent_cameras_and_continuous_native_timestamps(self):
+        ids = [f"cam{i:02d}" for i in range(1, 23)]
+        first = [self.engine.process(self.request(cid, length=6)) for cid in ids]
+        self.assertEqual(len({r["session_id"] for r in first}), 22)
+        for i in reversed(range(len(ids))):
+            result = self.engine.process(self.request(ids[i], seq=1, length=14))
             self.assertEqual(result["session_id"], first[i]["session_id"])
             self.assertEqual(result["counts"]["LV"], 1)
             self.assertEqual(result["crossings"], 1)
@@ -140,7 +141,8 @@ class FieldWorkerTests(unittest.TestCase):
             self.assertEqual(result["events"][0]["frame_after"], 7)
             self.assertEqual(result["events"][0]["elapsed_us"], 215000)
         with self.assertRaisesRegex(ValueError, "capacity"):
-            self.engine.process(self.request("eleventh"))
+            self.engine.process(self.request("cam23"))
+        self.assertEqual(set(self.engine.cameras), set(ids))
 
     def test_gap_new_epoch_and_geometry_do_not_bridge_tracks(self):
         requests = [

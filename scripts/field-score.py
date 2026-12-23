@@ -246,7 +246,7 @@ def _metrics(refs, events, links, primary, *, reviewed):
 
 def score(package, reference, links, *, camera, shift, complete_independent_reference=False):
     _check(complete_independent_reference is True, "Declare a complete independent held-out reference")
-    _check(re.fullmatch(r"cam(0[1-9]|10)", camera), "Invalid camera_id")
+    _check(re.fullmatch(r"cam(?:0[1-9]|1[0-9]|2[0-2])", camera), "Invalid camera_id")
     _check(ID.fullmatch(shift) and shift != "legacy", "A single identifiable shift is required")
     scope = (camera, shift)
     digests = {}

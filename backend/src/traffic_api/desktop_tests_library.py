@@ -16,6 +16,7 @@ from .desktop_access import AccessMiddleware
 from .desktop_review import review_router
 from .field_api import field_router
 from .field_media_archive import _regular
+from .field_profile import MAX_CAMERAS
 from .field_store import load_config
 
 
@@ -25,7 +26,7 @@ class TestRecording(BaseModel):
     name: str = Field(max_length=128)
     saved: str = Field(max_length=50)
     order: int
-    cameras: int = Field(ge=1, le=10)
+    cameras: int = Field(ge=1, le=MAX_CAMERAS)
     shifts: int
     segments: int
     frames: int

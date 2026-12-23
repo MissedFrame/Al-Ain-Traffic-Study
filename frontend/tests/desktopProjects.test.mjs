@@ -10,6 +10,10 @@ const js = ts.transpileModule(readFileSync(new URL('../src/DesktopProjects.tsx',
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
 }).outputText
 
+const wall = {}
+Function('exports', ts.transpileModule(readFileSync(new URL('../src/fieldWallState.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText)(wall)
 const readiness = {}
 Function('exports', 'require', ts.transpileModule(readFileSync(new URL('../src/SurveyReadiness.tsx', import.meta.url), 'utf8'), {
   fileName: 'SurveyReadiness.tsx',
@@ -55,7 +59,7 @@ async function mount(permissions, {
   }
   const exports = {}
   const libs = { react: hooks, 'react/jsx-runtime': jsxRuntime, './ui/icons': { Icon: () => null }, './DesktopProjects.css': {}, './SurveyReadiness': readiness,
-    './workspaceSwitch': { canReturnHome: () => canReturn, confirmWorkspaceSwitch: confirm } }
+    './fieldWallState': wall, './workspaceSwitch': { canReturnHome: () => canReturn, confirmWorkspaceSwitch: confirm } }
   Function('exports', 'require', 'fetch', 'document', js)(exports, m => libs[m], fetch, { querySelector: () => null })
   exports.default()
   tasks[0]()

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Icon } from './ui/icons'
+import { fieldCameraIds } from './fieldWallState'
 import { canReturnHome, confirmWorkspaceSwitch } from './workspaceSwitch'
 import { DraftChecks, StorageEstimate, type StoragePlan, type Submission } from './SurveyReadiness'
 import './DesktopProjects.css'
@@ -385,8 +386,8 @@ function Setup({ initial, dismiss, created }: { initial: Draft; dismiss(): void;
         <p>{camera.movement.kind === 'turning' ? 'Turning movements' : 'Weaving OD'} · Use private RTSP addresses. Both ends of a route must be visible in this view.</p>
         <fieldset disabled={!included.has(camera.site)}>
           <div className="dp-form">
-            <label>Camera ID<select value={camera.camera_id} onChange={e => assign(e.target.value)}>{Array.from({length:10}, (_,i) =>
-              <option key={i}>{'cam' + String(i+1).padStart(2,'0')}</option>)}</select></label>
+            <label>Camera ID<select value={camera.camera_id} onChange={e => assign(e.target.value)}>{fieldCameraIds.map(id =>
+              <option key={id}>{id}</option>)}</select></label>
             <label>Peak Mbit/s<input type="number" min="0.1" max="100" step=".1" value={camera.max_mbps} onChange={e => change({max_mbps:+e.target.value})}/></label>
             <label>Analysis profile<select value={camera.scene_profile ?? ''} onChange={e => change({scene_profile:(e.target.value || null) as Camera['scene_profile']})}>
               <option value="">Production</option>

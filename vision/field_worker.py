@@ -34,7 +34,7 @@ if __name__ == "__main__":
     sys.path[:0] = [str(ROOT), str(ROOT / "vision")]
 
 from backend.src.traffic_api.field_movements import survey_settings
-from backend.src.traffic_api.field_profile import DEFAULT_BATCH_SIZE, scene_options, with_profile_defaults
+from backend.src.traffic_api.field_profile import DEFAULT_BATCH_SIZE, MAX_CAMERAS, scene_options, with_profile_defaults
 from backend.src.traffic_api.field_transport import MAX_MESSAGE
 from vision.field_state import CameraState, ORIGIN, counting_line
 from vision.field_inference import DeviceFailure, FieldCuda, OrderedVotes, ordered_detections, overlap_detections
@@ -318,7 +318,7 @@ class FieldEngine:
                     self.overhead = OverheadDetector(ROOT, self.requests)
                 provenance = {**self.provenance, "detector_sha256": DIGEST}
             state = self.cameras.get(camera)
-            if state is None and len(self.cameras) >= 10:
+            if state is None and len(self.cameras) >= MAX_CAMERAS:
                 raise ValueError("Camera capacity exceeded")
             if request.get("restore_checkpoint") is not None:
                 from vision.field_checkpoint import restore_camera

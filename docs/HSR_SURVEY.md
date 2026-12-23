@@ -4,7 +4,7 @@ Use the [HSR precision and repeat-crossing guide](HSR_ACCURACY.md), [weaving and
 
 Use **Live operations → Field cameras → HSR traffic survey** on the local owner dashboard. The normal field recorder still works without an HSR plan. A new plan starts disarmed. All exports are provisional until an authorized reviewer validates the equipment, class mapping, survey dates, evidence and deliverable format.
 
-See [HSR capacity trials](HSR_CAPACITY.md) for parallel preparation, alternate detectors, worker recovery and Full HD simulation tasks for eight, nine and ten cameras.
+See [HSR capacity trials](HSR_CAPACITY.md) for parallel preparation, alternate detectors, worker recovery and Full HD simulation tasks for 8, 9, 10 and 22 cameras. The standard HSR register still assigns eight video sites and 22 tube links.
 
 The production profile runs **three OpenVINO CPU detector requests, parallel preparation and batch-one UVH-26 inference**. It keeps tracking in frame order. The [field profile guide](FIELD_CAMERAS.md#choose-a-profile) covers upgrades, the previous two-request profile, comparison commands and optional batch-four trials.
 

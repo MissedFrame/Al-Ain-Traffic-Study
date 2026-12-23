@@ -4,6 +4,9 @@ DEFAULT_REQUESTS = 3
 DEFAULT_BATCH_SIZE = 1
 DEFAULT_CAPACITY_PROFILE = True
 DEFAULT_COMPACT_PREPARE = True
+MAX_CAMERAS = 22
+CAMERA_IDS = tuple(f"cam{i:02d}" for i in range(1, MAX_CAMERAS + 1))
+CAMERA_ID_PATTERN = "^(?:" + "|".join(CAMERA_IDS) + ")$"
 
 
 def scene_options(scene):

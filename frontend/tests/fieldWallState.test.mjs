@@ -33,8 +33,8 @@ test('Fleet alerts distinguish an unavailable worker from a warming worker after
   assert.deepEqual(problems(camera({analysis:{...analysis,enabled:false}})), [])
 })
 
-test('One through ten cameras fit standard and compact layouts', () => {
-  for (let i = 1; i <= 10; i++) {
+test('One through 22 cameras fit standard and compact layouts', () => {
+  for (let i = 1; i <= 22; i++) {
     for (const compact of [true, false]) {
       const { columns, rows, spare } = layout(i, compact)
       assert.equal(columns * rows - spare, i)
@@ -45,6 +45,8 @@ test('One through ten cameras fit standard and compact layouts', () => {
   assert.deepEqual(layout(8, true), { columns: 4, rows: 2, spare: 0 })
   assert.deepEqual(layout(10, false), { columns: 4, rows: 3, spare: 2 })
   assert.deepEqual(layout(10, true), { columns: 5, rows: 2, spare: 0 })
+  assert.deepEqual(layout(22, false), { columns: 5, rows: 5, spare: 3 })
+  assert.deepEqual(layout(22, true), { columns: 6, rows: 4, spare: 2 })
 })
 
 test('Preview expiry and image failures are independent from main capture', () => {

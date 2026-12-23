@@ -51,7 +51,7 @@ class FieldRecorderTests(unittest.TestCase):
 
     def test_fixed_loopback_only_and_packet_copy(self):
         recorder = self.recorder(port=18777)
-        for index in range(1, 11):
+        for index in range(1, 23):
             cid = f"cam{index:02d}"
             args = recorder._command(cid)
             self.assertEqual(args[args.index("-i") + 1], f"rtsp://127.0.0.1:18777/{cid}/main")
@@ -62,7 +62,7 @@ class FieldRecorderTests(unittest.TestCase):
             self.assertEqual(args[args.index("-segment_time") + 1], "5")
             self.assertIn("-an", args)
             self.assertTrue(args[-1].endswith(".mp4.part"))
-        for key in ("cam00", "cam11", "cam1", "../cam01", "cam01/test", 1):
+        for key in ("cam00", "cam23", "cam1", "../cam01", "cam01/test", 1):
             with self.assertRaises(ValueError):
                 recorder.start(key)
         for kwargs in (
@@ -180,14 +180,14 @@ class FieldRecorderTests(unittest.TestCase):
                 self.owner.recover("cam01")
             start.assert_not_called()
 
-    def test_ten_isolated_owners_stop_and_restart(self):
+    def test_twenty_two_isolated_owners_stop_and_restart(self):
         self.stub(self.owner, 'import sys;print("frame=1",flush=True);sys.stdin.readline()')
-        cams = [f"cam{i:02d}" for i in range(1, 11)]
+        cams = [f"cam{i:02d}" for i in range(1, 23)]
         for cid in cams:
             self.owner.start(cid)
         wait_for(lambda: all(self.owner.snapshot(cid)["state"] == "recording" for cid in cams))
         epochs = [self.owner.snapshot(cid)["epoch"] for cid in cams]
-        self.assertEqual(len(set(epochs)), 10)
+        self.assertEqual(len(set(epochs)), 22)
         self.assertEqual(self.owner.start("cam01")["epoch"], epochs[0])
         self.assertEqual(self.owner.stop("cam01")["state"], "stopped")
         for cid in cams[1:]:

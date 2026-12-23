@@ -176,7 +176,7 @@ HSR field surveys use **three OpenVINO CPU detector requests and one UVH-26 imag
 
 Start with **Rehearse HSR Week (accelerated, synthetic counts)** in VS Code. Use **Test HSR Clips (90s turning and 180s weaving, GPU)** and **Test HSR Cameras (2 simulated HD feeds, GPU)** separately to check local inference and camera recovery. For a new installation, **Create HSR Survey Plan** creates a disarmed template only when `data/field` is absent. Use a [separate campaign directory](docs/HSR_SURVEY.md#prepare-a-private-campaign) if that folder already exists. Replace the example gates and camera addresses, verify dates and clocks, then confirm the schedule before recording.
 
-[HSR production settings and capacity trials](docs/HSR_CAPACITY.md) cover parallel image preparation, worker warm-up, workload-based assignment, recovery checkpoints and per-camera backlog and delay. These features are enabled for new field surveys. The VS Code eight-, nine- and ten-camera Full HD tests inherit the production defaults. CUDA detection remains optional. Existing camera catalogs retain their recorded settings until explicitly upgraded.
+[HSR production settings and capacity trials](docs/HSR_CAPACITY.md) cover parallel image preparation, worker warm-up, workload-based assignment, recovery checkpoints and per-camera backlog and delay. These features are enabled for new field surveys. The VS Code Full HD tests for 8, 9, 10 and 22 cameras inherit the production defaults. CUDA detection remains optional. Existing camera catalogs retain their recorded settings until explicitly upgraded.
 
 ### Compare camera profiles on Windows
 
@@ -191,7 +191,7 @@ With the local fixtures and desktop build available, run these VS Code tasks one
 
 ## Optional field camera pilot
 
-[Field camera setup and staged tests](docs/FIELD_CAMERAS.md) cover one to ten wired RTSP cameras, independent recording, delayed shared analysis and per-camera exports in **Live operations → Field cameras**. Each camera keeps recording through temporary catalog stalls. Operators can review unresolved crossings, export shift totals and verify local backups. See the [profile table](docs/HSR_CAPACITY.md#select-a-profile-on-an-analysis-system) to select the previous two-request profile or the older single-request detector. Batch four, extra review views and distributed workers are optional. Use **Compare Field Profiles (90s and 180s, GPU)** in VS Code to compare settings. Ten-camera real-time analysis and 24-hour field reliability are unverified.
+[Field camera setup and staged tests](docs/FIELD_CAMERAS.md) cover up to 22 wired RTSP cameras, independent recording, delayed shared analysis and per-camera exports in **Live operations → Field cameras**. Each camera keeps recording through temporary catalog stalls. Operators can review unresolved crossings, export shift totals and verify local backups. See the [profile table](docs/HSR_CAPACITY.md#select-a-profile-on-an-analysis-system) to select the previous two-request profile or the older single-request detector. Batch four, extra review views and distributed workers are optional. Use **Compare Field Profiles (90s and 180s, GPU)** in VS Code to compare settings. Test the full camera count and queue drain time on the target workstation before a survey.
 
 ## Test without a camera
 

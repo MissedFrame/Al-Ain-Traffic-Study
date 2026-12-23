@@ -20,6 +20,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from .field_movements import survey_settings
 from .field_workload import capture
 from .field_profile import (
+    CAMERA_ID_PATTERN,
+    MAX_CAMERAS,
     DEFAULT_BATCH_SIZE,
     DEFAULT_CAPACITY_PROFILE,
     DEFAULT_COMPACT_PREPARE,
@@ -28,7 +30,7 @@ from .field_profile import (
     with_profile_defaults,
 )
 
-CameraID = Annotated[str, Field(pattern=r"^cam(0[1-9]|10)$")]
+CameraID = Annotated[str, Field(pattern=CAMERA_ID_PATTERN)]
 NETWORKS = tuple(ipaddress.ip_network(s) for s in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 HEARTBEAT_LIMIT = 12
 _PROFILE_KEYS = {"requests", "capacity_profile", "compact_prepare"}
@@ -111,7 +113,7 @@ class WorkerSpec(BaseModel):
 
 class FieldConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
-    cameras: list[CameraSpec] = Field(min_length=1, max_length=10)
+    cameras: list[CameraSpec] = Field(min_length=1, max_length=MAX_CAMERAS)
     relay_port: int = Field(default=18555, ge=1024, le=65535)
     segment_seconds: int = Field(default=5, ge=2, le=60)
     reserve_gib: int = Field(default=10, ge=1, le=100000)

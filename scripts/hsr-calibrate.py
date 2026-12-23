@@ -90,7 +90,7 @@ def calibrate(stream):
     for row in rows:
         try:
             camera, marker, recorded, reference, uncertainty = row
-            if not re.fullmatch(r"cam(?:0[1-9]|10)", camera) or not re.fullmatch(
+            if not re.fullmatch(r"cam(?:0[1-9]|1[0-9]|2[0-2])", camera) or not re.fullmatch(
                 r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", marker
             ):
                 raise ValueError("invalid camera or marker ID")

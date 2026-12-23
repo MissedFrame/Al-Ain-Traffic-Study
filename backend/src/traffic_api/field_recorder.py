@@ -6,7 +6,6 @@ from datetime import datetime, timedelta, timezone
 import math
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 from threading import Event, Lock, Thread
@@ -15,14 +14,15 @@ from uuid import uuid4
 
 from dataset_tools.paths import _absolute_path_without_reparse
 from .field_media_archive import Archive, iter_segments, utc
+from .field_profile import CAMERA_IDS
 from .process_job import ProcessJob
 from .study_recorder import _lock
 from .field_workload import capture
 
 
 def _camera(camera_id):
-    if type(camera_id) is not str or not re.fullmatch(r"cam(?:0[1-9]|10)", camera_id):
-        raise ValueError("Expected a field camera from cam01 through cam10")
+    if type(camera_id) is not str or camera_id not in CAMERA_IDS:
+        raise ValueError(f"Expected a field camera from {CAMERA_IDS[0]} through {CAMERA_IDS[-1]}")
     return camera_id
 
 
@@ -134,7 +134,7 @@ class FieldRecorder:
         self.prior = {}
         self._control = Lock()
         self._closed = False
-        self._sources = {f"cam{i:02}": _Capture(f"cam{i:02}") for i in range(1, 11)}
+        self._sources = {cid: _Capture(cid) for cid in CAMERA_IDS}
 
     def snapshot(self, camera_id):
         return self._sources[_camera(camera_id)].snapshot()

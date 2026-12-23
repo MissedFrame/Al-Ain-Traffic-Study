@@ -19,13 +19,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "vision"), str(ROOT / "backend/src")]
 from dataset_tools.paths import _absolute_path_without_reparse as checked
 from traffic_api.field_media_archive import _regular, sealed_preview
-from traffic_api.field_profile import scene_options
+from traffic_api.field_profile import CAMERA_ID_PATTERN, scene_options
 from traffic_api.field_movements import survey_settings
 from vision.field_geometry import iter_geometry
 
 DATA_ROOT = ROOT.parent.parent if (ROOT / ".workstation").is_file() and ROOT.parent.name == "versions" else ROOT
 LIBRARY = DATA_ROOT / "data/desktop/test-runs"
-CAMERA = re.compile(r"cam(?:0[1-9]|10)")
+CAMERA = re.compile(CAMERA_ID_PATTERN)
 MAX_FILE = 9 * 1024**2
 
 

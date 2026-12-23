@@ -12,6 +12,7 @@ from uuid import UUID
 from dataset_tools.paths import _absolute_path_without_reparse
 from .field_export import NotReady
 from .field_media_archive import _folder, _name, _regular
+from .field_profile import CAMERA_IDS
 
 
 INDEX_MEMBER = "handover/segments.ndjson"
@@ -55,7 +56,7 @@ def scan(stream, recordings=None):
         row = json.loads(line)
         camera, epoch, seq = row["camera_id"], row["epoch"], row["sequence"]
         size, expected = row["size_bytes"], row["sha256"]
-        if (not re.fullmatch(r"cam(?:0[1-9]|10)", camera)
+        if (camera not in CAMERA_IDS
                 or not isinstance(epoch, str) or str(UUID(epoch)) != epoch
                 or type(seq) is not int or not 0 <= seq <= 2**63 - 1
                 or type(size) is not int or size < 1 or not re.fullmatch("[a-f0-9]{64}", expected)):

@@ -10,6 +10,7 @@ import './CameraWall.css'
 type View = 'wall' | 'focus' | 'health'
 const clock = (ms?: number) => ms ? time(new Date(ms).toISOString()) : '—'
 const number = (c: Camera) => c.camera_id.slice(-2)
+const shortcut = (c: Camera) => Number(number(c)) <= 10 ? String(Number(number(c)) % 10) : undefined
 const name = (c: Camera) => c.name.replace(new RegExp('^' + number(c) + '\\s+'), '') || c.name
 const total = (cameras: Camera[], count: (c: Camera) => number) => cameras.reduce((sum, c) => sum + count(c), 0)
 const capture = (c: Camera, live: boolean) => live ? recorderStates[c.state] : 'Unknown'
@@ -63,7 +64,7 @@ function Tile({ camera: c, state, failed, selected, pick, focus, small }: Feed &
   selected: boolean; pick(): void; focus(): void; small?: boolean
 }) {
   const alert = state.live && state.incidents.find(a => a.camera === c.camera_id)
-  return <button className="cw-tile" aria-pressed={selected} data-camera-id={c.camera_id} title={c.name + (small ? '' : ' · Double-click or press Enter to focus')} aria-keyshortcuts={String(Number(number(c)) % 10)}
+  return <button className="cw-tile" aria-pressed={selected} data-camera-id={c.camera_id} title={c.name + (small ? '' : ' · Double-click or press Enter to focus')} aria-keyshortcuts={shortcut(c)}
     onClick={pick} onDoubleClick={focus} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); focus() } }}
     aria-label={'Camera ' + number(c) + ', ' + name(c) + ', ' + capture(c, state.live)}>
     <Preview camera={c} state={state} failed={failed} />
@@ -264,7 +265,7 @@ export function CameraWall({ desktop = false }: { desktop?: boolean } = {}) {
       if (e.target.closest('select, input, video, textarea, dialog')) return
       if (!current) return
       if (/^[0-9]$/.test(e.key)) {
-        const hit = cameras.find(c => Number(number(c)) % 10 === Number(e.key))
+        const hit = cameras.find(c => shortcut(c) === e.key)
         if (hit) {
           select(hit.camera_id)
           if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
