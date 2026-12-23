@@ -1,0 +1,219 @@
+{
+  "schema_version": 2,
+  "version": "vehicle-capture-classes-v1-draft",
+  "name": "Vehicle capture classes with reporting-scheme mappings",
+  "status": "draft",
+  "source_refs": [
+    {
+      "type": "guideline",
+      "title": "Abu Dhabi Transport Impact Studies Guidelines 2024 (ADG 39/2024), Integrated Transport Centre",
+      "verification": "unverified",
+      "note": "Class lists transcribed from search excerpts of unofficial copies. The official text has not been read. Confirm every code, label and definition against the official document before any submission."
+    },
+    {
+      "type": "presentation",
+      "title": "Traffic_data_collection_study_al_ain.pptx",
+      "slide": 7,
+      "note": "Source of the four-class grouping in config/taxonomies/alain-lvmvhv-mc-v1-draft.json."
+    }
+  ],
+  "classes": [
+    {
+      "code": "MOTORCYCLE",
+      "name": "Motorcycle",
+      "description": "Powered two-wheeler, with or without a delivery box.",
+      "examples": ["motorbike", "scooter", "delivery motorcycle"]
+    },
+    {
+      "code": "CAR",
+      "name": "Car, SUV or taxi",
+      "description": "Passenger vehicle with an enclosed body and no open load bed.",
+      "examples": ["sedan", "hatchback", "SUV", "taxi"]
+    },
+    {
+      "code": "PICKUP",
+      "name": "Pickup",
+      "description": "Light vehicle with a cab and an open load bed, single or double cab. Kept separate because its client class is not yet defined.",
+      "examples": ["single-cab pickup", "double-cab pickup"]
+    },
+    {
+      "code": "VAN",
+      "name": "Van or light box vehicle",
+      "description": "Light goods or passenger vehicle with a van body, including a small box-bodied delivery vehicle. No weight is visible in video, so label by body type.",
+      "examples": ["panel van", "passenger van", "small box-bodied delivery vehicle"]
+    },
+    {
+      "code": "MINIBUS",
+      "name": "Minibus",
+      "description": "Small bus body, shorter than a full-size bus. No seat or length threshold is defined yet.",
+      "examples": ["small staff or labour bus", "school minibus"]
+    },
+    {
+      "code": "BUS",
+      "name": "Bus or coach",
+      "description": "Full-size bus or coach, including articulated and double-deck buses.",
+      "examples": ["city bus", "coach", "full-size labour bus"]
+    },
+    {
+      "code": "RIGID_TRUCK_2_AXLE",
+      "name": "Rigid truck, two axles",
+      "description": "Goods vehicle on a single rigid chassis, larger than a van, with two axles visible.",
+      "examples": ["two-axle box truck", "two-axle tipper", "two-axle tanker"]
+    },
+    {
+      "code": "RIGID_TRUCK_3_PLUS_AXLE",
+      "name": "Rigid truck, three or more axles",
+      "description": "Goods vehicle on a single rigid chassis with three or more axles visible.",
+      "examples": ["three-axle tipper", "concrete mixer", "three-axle water tanker"]
+    },
+    {
+      "code": "RIGID_TRUCK_AXLES_NOT_VISIBLE",
+      "name": "Rigid truck, axle count not visible",
+      "description": "Rigid goods vehicle larger than a van whose axle count cannot be read from the available views. Never guess the count.",
+      "examples": ["rigid truck seen only from the front or from directly above"]
+    },
+    {
+      "code": "ARTICULATED_TRUCK",
+      "name": "Articulated truck or truck with trailer",
+      "description": "Tractor unit with a semi-trailer, or a truck drawing a trailer.",
+      "examples": ["tractor and semi-trailer", "articulated tanker", "truck with drawbar trailer"]
+    },
+    {
+      "code": "OTHER",
+      "name": "Other motor vehicle",
+      "description": "Motor vehicle that fits none of the classes above.",
+      "examples": ["construction plant", "agricultural tractor", "emergency vehicle", "special-purpose vehicle"]
+    }
+  ],
+  "reporting_schemes": {
+    "itc-7-class-v1-draft": {
+      "name": "Seven classes reported for automatic counts",
+      "status": "unverified",
+      "codes": {
+        "1": "Motorcycles",
+        "2": "Cars and taxis",
+        "3": "Vans (boxed light goods vehicles up to 3.5 t)",
+        "4": "Buses",
+        "5": "Two-axle rigid",
+        "6": "Three-axle rigid",
+        "7": "Articulated, three or more axles"
+      },
+      "mapping": {
+        "MOTORCYCLE": "1",
+        "CAR": "2",
+        "PICKUP": null,
+        "VAN": "3",
+        "MINIBUS": "4",
+        "BUS": "4",
+        "RIGID_TRUCK_2_AXLE": "5",
+        "RIGID_TRUCK_3_PLUS_AXLE": "6",
+        "RIGID_TRUCK_AXLES_NOT_VISIBLE": null,
+        "ARTICULATED_TRUCK": "7",
+        "OTHER": null
+      },
+      "pending": {
+        "PICKUP": "pickup_class",
+        "RIGID_TRUCK_AXLES_NOT_VISIBLE": "axles_not_visible",
+        "OTHER": "other_vehicles"
+      }
+    },
+    "itc-6-group-v1-draft": {
+      "name": "Six default groups unless otherwise agreed",
+      "status": "unverified",
+      "codes": {
+        "MOTORCYCLES": "Motorcycles",
+        "PASSENGER_CARS": "Passenger cars",
+        "BUSES": "Buses",
+        "HGV": "Heavy goods vehicles",
+        "LGV": "Light goods vehicles",
+        "OTHER": "Other vehicles"
+      },
+      "mapping": {
+        "MOTORCYCLE": "MOTORCYCLES",
+        "CAR": "PASSENGER_CARS",
+        "PICKUP": null,
+        "VAN": "LGV",
+        "MINIBUS": "BUSES",
+        "BUS": "BUSES",
+        "RIGID_TRUCK_2_AXLE": null,
+        "RIGID_TRUCK_3_PLUS_AXLE": "HGV",
+        "RIGID_TRUCK_AXLES_NOT_VISIBLE": null,
+        "ARTICULATED_TRUCK": "HGV",
+        "OTHER": "OTHER"
+      },
+      "pending": {
+        "PICKUP": "pickup_class",
+        "RIGID_TRUCK_2_AXLE": "two_axle_rigid_group",
+        "RIGID_TRUCK_AXLES_NOT_VISIBLE": "two_axle_rigid_group"
+      }
+    },
+    "alain-lvmvhv-mc-v1-draft": {
+      "name": "Four-class grouping from the Al Ain project presentation",
+      "status": "draft",
+      "codes": {
+        "LV": "Light vehicle",
+        "MV": "Medium vehicle",
+        "HV": "Heavy vehicle",
+        "MC": "Motorcycle"
+      },
+      "mapping": {
+        "MOTORCYCLE": "MC",
+        "CAR": "LV",
+        "PICKUP": "LV",
+        "VAN": "MV",
+        "MINIBUS": "MV",
+        "BUS": "HV",
+        "RIGID_TRUCK_2_AXLE": "HV",
+        "RIGID_TRUCK_3_PLUS_AXLE": "HV",
+        "RIGID_TRUCK_AXLES_NOT_VISIBLE": "HV",
+        "ARTICULATED_TRUCK": "HV",
+        "OTHER": null
+      },
+      "pending": {
+        "OTHER": "other_vehicles"
+      }
+    }
+  },
+  "open_questions": [
+    {
+      "id": "applicable_scheme",
+      "question": "Which list applies to turning movement counts: the six default groups or the seven classes?"
+    },
+    {
+      "id": "pickup_class",
+      "question": "Is a pickup reported with cars or with light goods vehicles, and does cab type change the answer?"
+    },
+    {
+      "id": "minibus_threshold",
+      "question": "What seat count or length separates a minibus from a bus, and are both reported as buses?"
+    },
+    {
+      "id": "two_axle_rigid_group",
+      "question": "The seven-class list labels a two-axle rigid truck as LGV. In the six-group list, is it a light or a heavy goods vehicle?"
+    },
+    {
+      "id": "rigid_four_axle",
+      "question": "Which class takes a rigid truck with four or more axles?"
+    },
+    {
+      "id": "axles_not_visible",
+      "question": "Is an axle-based class required when the video view does not show the axles, and what fallback is accepted?"
+    },
+    {
+      "id": "other_vehicles",
+      "question": "How are construction plant, agricultural, emergency and special-purpose vehicles reported in each scheme?"
+    }
+  ],
+  "generic_labels": ["person", "bicycle", "car", "motorcycle", "bus", "truck"],
+  "human_label_statuses": ["draft", "annotated", "reviewed", "adjudicated", "unresolved", "not_applicable"],
+  "ambiguity_reasons": [
+    "taxonomy_boundary",
+    "insufficient_visual_evidence",
+    "unfamiliar_body_type",
+    "occlusion",
+    "truncation",
+    "blur",
+    "identity_conflict",
+    "generic_label_mismatch"
+  ]
+}
