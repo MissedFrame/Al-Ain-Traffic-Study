@@ -13,7 +13,7 @@ class StartupTests(unittest.TestCase):
         child = stack.enter_context(patch.object(field_worker, 'FieldCuda')).return_value
         for key in ('launch','wait_ready','start','close'):
             getattr(child, key).side_effect = lambda key=key: order.append(key)
-        stack.enter_context(patch.object(field_worker, 'detector_weights', return_value='local'))
+        stack.enter_context(patch.object(field_worker, 'verified_detector', return_value=('local', 'a' * 64)))
         loader = stack.enter_context(patch.object(field_worker, '_load_detector'))
         loader.side_effect = lambda *args: order.append('detector') or object()
         stack.enter_context(patch('backend.src.traffic_api.field_transport.signature', return_value='digest'))
@@ -23,7 +23,8 @@ class StartupTests(unittest.TestCase):
 
     def test_openvino_overlaps_but_waits_before_warmup(self):
         order, _, _ = self.prepare()
-        field_worker.load_engine()
+        engine = field_worker.load_engine()
+        self.assertEqual(engine.provenance['detector_sha256'], 'a' * 64)
         self.assertEqual(order, ['launch', 'detector', 'wait_ready', 'warmup'])
 
     def test_cuda_detector_never_starts_before_reservation(self):

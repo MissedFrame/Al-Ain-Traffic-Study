@@ -27,6 +27,7 @@ def signature(root):
         "vision/async_inference.py",
         "vision/openvino_runtime.py",
         "vision/onnx_runtime.py",
+        "vision/onnx_artifact.py",
         "study_classification/recording_uvh26.py",
         "vision/field_review.py",
         "vision/field_inference.py",
@@ -46,6 +47,7 @@ def signature(root):
         "backend/src/traffic_api/field_transport.py",
         "scripts/field-node.py",
         "models/active-model.json",
+        "models/model-manifest.json",
     ):
         digest.update(name.encode())
         digest.update((root / name).read_bytes().replace(b"\r\n", b"\n"))

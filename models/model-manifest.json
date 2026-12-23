@@ -13,6 +13,12 @@
   "onnx_export": {
     "file": "weights/yolov8n.onnx",
     "sha256": "ca4e73abc6daafe213add2e93a18937d9bf7fdc1e416594c7a9068586a4a897b",
+    "additional_builds": [
+      {
+        "sha256": "b00eda7ed77d826c221f0c2b0074a60d79f1580a2ac18d31324a9d0b8bd2ea22",
+        "host": "Linux x86-64 (AMD Zen 2), torch 2.7.1+cpu"
+      }
+    ],
     "source_sha256": "f59b3d833e2ff32e194b5bb8e08d211dc7c5bdf144b90d2c8412c47ccfc83b36",
     "opset": 12,
     "input_size": 640,

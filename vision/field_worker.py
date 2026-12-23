@@ -484,19 +484,35 @@ def replay_geometry(state, media, duration_seconds, detector, *, requests=3, ove
     return result.result()
 
 
-def detector_weights(root):
-    """Follow export_model.prepare while keeping legacy timestamped ONNX bytes intact."""
+def verified_detector(root):
+    """Return the approved path and the canonical digest of this specific graph."""
     import onnx
-    from vision.onnx_artifact import stable_bytes
+    from vision.onnx_artifact import reviewed_digests, stable_bytes
 
     profile = json.loads((root / "models/active-model.json").read_bytes())
     weights = root / "models/weights/yolov8n.onnx"
     if weights.is_symlink() or profile["weights"] != weights.relative_to(root).as_posix():
         raise ValueError("Unexpected field detector path")
+    accepted = {profile["weights_sha256"]}
+    if "manifest" in profile:
+        manifest = root / "models/model-manifest.json"
+        if manifest.is_symlink() or profile["manifest"] != manifest.relative_to(root).as_posix():
+            raise ValueError("Unexpected field detector manifest")
+        published = json.loads(manifest.read_bytes())
+        reference = published["onnx_export"]
+        if (reference["file"] != weights.relative_to(manifest.parent).as_posix()
+                or reference["sha256"] != profile["weights_sha256"]
+                or reference["source_sha256"] != published["sha256"]):
+            raise ValueError("Field detector manifest mismatch")
+        accepted = reviewed_digests(reference)
     canonical = sha256(stable_bytes(onnx.load(str(weights), load_external_data=False))).hexdigest()
-    if canonical != profile["weights_sha256"]:
+    if canonical not in accepted:
         raise ValueError("Pinned field detector mismatch")
-    return weights
+    return weights, canonical
+
+
+def detector_weights(root):
+    return verified_detector(root)[0]
 
 
 def _load_detector(worker, weights, requests, detector_backend):
@@ -531,7 +547,7 @@ def load_engine(
     requests, compact_prepare = _resolve_profile(
         batch_size, requests, crossing_review, compact_prepare, detector_backend
     )
-    weights = detector_weights(ROOT)
+    weights, detector_digest = verified_detector(ROOT)
     cuda = FieldCuda(ROOT)
     engine = None
     try:
@@ -561,7 +577,7 @@ def load_engine(
 
         engine.provenance = dict(
             model_sha256=UVH26_MODEL["checkpoint_sha256"],
-            detector_sha256=json.loads((ROOT / "models/active-model.json").read_bytes())["weights_sha256"],
+            detector_sha256=detector_digest,
             software_sha256=signature(ROOT),
         )
         engine.warmup()

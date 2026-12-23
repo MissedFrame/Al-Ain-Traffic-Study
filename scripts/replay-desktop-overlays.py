@@ -208,12 +208,14 @@ class Detector:
         from vision.field_overhead import OverheadDetector, DIGEST
         requests, scene, survey = options(rows[0])
         overhead = scene in ("overhead", "overhead_precision")
-        model = DIGEST if overhead else read(ROOT / "models/active-model.json")["weights_sha256"]
-        key = (model, requests)
+        key = (overhead, requests)
         if key not in self.loaded:
-            self.loaded[key] = (OverheadDetector(ROOT, requests) if overhead else
-                                worker._load_detector(tracking, worker.detector_weights(ROOT), requests, "openvino"))
-        detector = self.loaded[key]
+            if overhead:
+                self.loaded[key] = DIGEST, OverheadDetector(ROOT, requests)
+            else:
+                weights, digest = worker.verified_detector(ROOT)
+                self.loaded[key] = digest, worker._load_detector(tracking, weights, requests, "openvino")
+        model, detector = self.loaded[key]
         first = rows[0]
         state = worker.CameraState(first["camera"], first["epoch"], worker.counting_line(json.loads(first["line"])), survey)
         for row in rows:

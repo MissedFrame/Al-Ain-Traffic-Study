@@ -201,6 +201,38 @@ class FieldWorkerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "detector mismatch"):
             field_worker.detector_weights(self.tmp)
 
+    def test_field_detector_uses_only_published_builds_for_the_active_profile(self):
+        import onnx
+        from vision.onnx_artifact import stable_bytes
+
+        target = self.tmp / "models/weights/yolov8n.onnx"
+        target.parent.mkdir(parents=True)
+        x, y = [onnx.helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, [1]) for name in "xy"]
+        graph = onnx.helper.make_graph([onnx.helper.make_node("Identity", ["x"], ["y"])], "test", [x], [y])
+        model = onnx.helper.make_model(graph)
+        onnx.helper.set_model_props(model, {"date": "original"})
+        target.write_bytes(model.SerializeToString())
+        actual = sha256(stable_bytes(model)).hexdigest()
+        profile = dict(weights="models/weights/yolov8n.onnx", weights_sha256="a" * 64,
+                       manifest="models/model-manifest.json")
+        (self.tmp / "models/active-model.json").write_text(json.dumps(profile))
+        reference = dict(file="weights/yolov8n.onnx", sha256="a" * 64, source_sha256="b" * 64,
+                         additional_builds=[dict(sha256=actual)])
+        published = dict(sha256="b" * 64, onnx_export=reference)
+        manifest = self.tmp / profile["manifest"]
+        manifest.write_text(json.dumps(published))
+        self.assertEqual(field_worker.verified_detector(self.tmp), (target, actual))
+        for wrong in (dict(sha256="0" * 64), dict(file="other.onnx"), dict(source_sha256="c" * 64)):
+            manifest.write_text(json.dumps(dict(published, onnx_export={**reference, **wrong})))
+            with self.assertRaisesRegex(ValueError, "manifest mismatch"):
+                field_worker.verified_detector(self.tmp)
+        (self.tmp / ".toolchain").mkdir(exist_ok=True)
+        (self.tmp / ".toolchain/local-model-manifest.json").write_text(json.dumps(published))
+        reference["additional_builds"] = []
+        manifest.write_text(json.dumps(published))
+        with self.assertRaisesRegex(ValueError, "detector mismatch"):
+            field_worker.verified_detector(self.tmp)
+
     def test_failure_discards_only_affected_camera_and_fails_closed(self):
         a = self.engine.process(self.request())
         b = self.engine.process(self.request("cam02"))

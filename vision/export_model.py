@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 import onnx
 
-from onnx_artifact import stable_bytes
+from onnx_artifact import reviewed_digests, stable_bytes
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -46,7 +46,9 @@ def prepare(root):
             candidate = export(checkpoint)
         normalized = stable_bytes(onnx.load(str(candidate), load_external_data=False))
         digest = sha256(normalized).hexdigest()
-        if digest != reference['sha256']:
+        # Layer fusion at export is not bit-identical across hosts, so each
+        # reviewed host build is published beside the original reference.
+        if digest not in reviewed_digests(reference):
             raise SystemExit(f'ONNX content mismatch: {digest}. Check the pinned vision environment. '
                              'Preserve any existing model before rebuilding in a clean checkout.')
         if candidate != target:
