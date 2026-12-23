@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "detector": "bmd45",
+  "capture_taxonomy": "vehicle-capture-classes-v1-draft",
+  "labels": {
+    "Hatchback": ["CAR"],
+    "Sedan": ["CAR"],
+    "SUV": ["CAR"],
+    "MUV": ["CAR", "VAN"],
+    "Bus": ["BUS"],
+    "Truck": ["RIGID_TRUCK_2_AXLE", "RIGID_TRUCK_3_PLUS_AXLE", "RIGID_TRUCK_AXLES_NOT_VISIBLE", "ARTICULATED_TRUCK"],
+    "Three-wheeler": ["OTHER"],
+    "Two-wheeler": ["MOTORCYCLE"],
+    "LCV": ["PICKUP", "VAN", "RIGID_TRUCK_2_AXLE", "RIGID_TRUCK_AXLES_NOT_VISIBLE"],
+    "Mini-bus": ["MINIBUS"],
+    "Tempo-traveller": ["VAN", "MINIBUS"],
+    "Bicycle": [],
+    "Van": ["VAN"],
+    "Other": ["OTHER"]
+  }
+}
