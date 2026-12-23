@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "version": "zero-shot-prompts-v1-draft",
+  "status": "draft",
+  "taxonomy_version": "vehicle-capture-classes-v1-draft",
+  "note": "Each prompt is one template filled with one description. The logits of all prompts of a class are averaged, so every description must cover its whole class: a description that fits one subtype only would lower the class score for the other subtypes. Describe the body shape as a roadside or overhead camera sees it, never a brand. Text is lower case because the model was trained on lower-case text. No accuracy has been measured for these prompts.",
+  "templates": [
+    "a traffic camera photo of {}.",
+    "a photo taken from above a road of {}.",
+    "a cropped surveillance image of {}."
+  ],
+  "classes": {
+    "MOTORCYCLE": [
+      "a motorcycle or motor scooter with a rider, a narrow vehicle on two wheels",
+      "a person riding a motorbike, moped or scooter, much narrower than a car",
+      "a two-wheeled motor vehicle with a rider, with or without a delivery box behind the seat"
+    ],
+    "CAR": [
+      "a passenger car with a fully enclosed body, such as a sedan, a hatchback or an suv",
+      "a small family car, a taxi or a crossover with windows all around and a closed roof from front to back",
+      "a car, a low passenger vehicle with a bonnet, a windscreen, a closed rear and no open load bed"
+    ],
+    "PICKUP": [
+      "a pickup truck, a light vehicle with a passenger cab and an open cargo bed behind it",
+      "a single-cab or double-cab pickup whose rear part is an open flat load tray with low sides",
+      "a pickup, a car-sized vehicle with a closed cab at the front and an uncovered load bed at the back"
+    ],
+    "VAN": [
+      "a van with a tall one-piece box-shaped body and a short sloping bonnet, for cargo or passengers",
+      "a panel van, a minivan or a light delivery vehicle with a van front and a box cargo body",
+      "a van, a light vehicle taller than a car with a flat high roof, slab sides and an enclosed load space"
+    ],
+    "MINIBUS": [
+      "a minibus, a short bus with a van-like front and a row of passenger windows along each side",
+      "a small staff bus or school bus, longer and taller than a van but much shorter than a city bus",
+      "a short bus with seats for about fifteen to thirty passengers and windows along the whole side"
+    ],
+    "BUS": [
+      "a full-size bus, a very long box-shaped passenger vehicle with a flat front and a long row of windows",
+      "a city bus, a coach, an articulated bus or a double-deck bus, far longer than a car",
+      "a large bus or coach with a long flat roof, several doors and large side windows"
+    ],
+    "RIGID_TRUCK_2_AXLE": [
+      "a two-axle rigid truck seen from the side, with a truck cab, a cargo body and a single rear axle",
+      "a medium lorry larger than a van, with one front axle and one rear axle under a box, tipper or tank body",
+      "a rigid goods truck on one chassis with exactly two axles visible, one under the cab and one under the load"
+    ],
+    "RIGID_TRUCK_3_PLUS_AXLE": [
+      "a heavy rigid truck seen from the side with three or more axles, two of them close together under the load body",
+      "a three-axle tipper truck, concrete mixer or tanker on a single rigid chassis with a tandem rear axle",
+      "a large rigid lorry with a long load body carried on two or three rear axles"
+    ],
+    "RIGID_TRUCK_AXLES_NOT_VISIBLE": [
+      "a rigid truck seen from the front, a cab with a cargo body behind it and its wheels hidden from view",
+      "a goods truck larger than a van seen from directly above, showing only the cab roof and the top of the load body",
+      "a head-on view of a lorry in which the number of axles cannot be seen"
+    ],
+    "ARTICULATED_TRUCK": [
+      "an articulated truck, a tractor unit pulling a long semi-trailer",
+      "a semi-trailer truck seen from the front or from above, a short tractor cab with a very long separate trailer behind it",
+      "a tractor and trailer combination, or a truck towing a drawbar trailer, bending at a coupling"
+    ],
+    "OTHER": [
+      "an unusual motor vehicle that is not a car, van, bus, truck or motorcycle, such as construction machinery or a farm tractor",
+      "a special-purpose vehicle such as an excavator, a wheel loader, a mobile crane, an agricultural tractor or a fire engine",
+      "construction plant, an agricultural machine or an emergency vehicle driving on the road"
+    ]
+  }
+}
