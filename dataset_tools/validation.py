@@ -105,21 +105,21 @@ def _strict_loads(text: str) -> Any:
     return value
 
 
-def strict_json_object(path: Path) -> dict[str, Any]:
+def strict_json_object(path: Path, *, maximum_bytes: int = MAX_JSON_BYTES) -> dict[str, Any]:
     """Read one bounded JSON object, rejecting duplicate keys and NaN/Infinity."""
     path = Path(path)
     with path.open("rb") as stream:
         before = os.fstat(stream.fileno())
-        if before.st_size > MAX_JSON_BYTES:
-            raise ValueError(f"JSON file exceeds {MAX_JSON_BYTES} bytes")
+        if before.st_size > maximum_bytes:
+            raise ValueError(f"JSON file exceeds {maximum_bytes} bytes")
         raw = stream.read(before.st_size + 1)
         after = os.fstat(stream.fileno())
     if (len(raw) != before.st_size or
             (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) !=
             (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
         raise _FileChangedError("file changed while reading JSON")
-    if len(raw) > MAX_JSON_BYTES:
-        raise ValueError(f"JSON file exceeds {MAX_JSON_BYTES} bytes")
+    if len(raw) > maximum_bytes:
+        raise ValueError(f"JSON file exceeds {maximum_bytes} bytes")
     value = _strict_loads(raw.decode("utf-8", errors="strict"))
     if not isinstance(value, dict):
         raise ValueError("JSON top-level value must be an object")

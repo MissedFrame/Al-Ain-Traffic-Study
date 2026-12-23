@@ -26,6 +26,8 @@ MANIFEST_NAME = 'manifest.json'
 PREDICTIONS_DIRECTORY = 'predictions'
 LABELS_DIRECTORY = 'labels'
 LABEL_COLUMNS = ('track_id', 'capture_class', 'status', 'ambiguity_reason', 'note')
+# One run stores a score per label for every view, which passes the default 8 MiB bound on a five-minute clip.
+MAX_BENCHMARK_JSON_BYTES = 256 * 1024 * 1024
 CLASSIFIED_STATUSES = frozenset({'reviewed', 'adjudicated'})
 UNCLASSIFIED_STATUSES = frozenset({'unresolved', 'not_applicable'})
 
@@ -124,11 +126,11 @@ def validate_predictions(predictions: dict[str, Any], manifest: dict[str, Any]) 
 
 
 def load_manifest(dataset_directory: Path) -> dict[str, Any]:
-    return validate_manifest(strict_json_object(Path(dataset_directory) / MANIFEST_NAME))
+    return validate_manifest(strict_json_object(Path(dataset_directory) / MANIFEST_NAME, maximum_bytes=MAX_BENCHMARK_JSON_BYTES))
 
 
 def load_predictions(path: Path, manifest: dict[str, Any]) -> dict[str, Any]:
-    return validate_predictions(strict_json_object(Path(path)), manifest)
+    return validate_predictions(strict_json_object(Path(path), maximum_bytes=MAX_BENCHMARK_JSON_BYTES), manifest)
 
 
 def _write_json(path: Path, document: dict[str, Any]) -> Path:

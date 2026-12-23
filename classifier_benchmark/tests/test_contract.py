@@ -6,9 +6,11 @@ import csv
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from classifier_benchmark import contract
 from dataset_tools.capture_classes import load_capture_taxonomy
+from dataset_tools.validation import MAX_JSON_BYTES
 
 
 def example_manifest():
@@ -92,6 +94,15 @@ class PredictionTests(unittest.TestCase):
             written = contract.write_predictions(Path(directory), self.predictions, self.manifest)
             self.assertEqual(written, Path(directory) / 'predictions/fixture-run.json')
             self.assertEqual(contract.load_predictions(written, self.manifest), self.predictions)
+
+    def test_reads_a_run_larger_than_the_default_json_bound(self):
+        self.predictions['model']['padding'] = 'p' * (MAX_JSON_BYTES + 1)
+        with tempfile.TemporaryDirectory() as directory:
+            written = contract.write_predictions(Path(directory), self.predictions, self.manifest)
+            self.assertGreater(written.stat().st_size, MAX_JSON_BYTES)
+            self.assertEqual(contract.load_predictions(written, self.manifest), self.predictions)
+            with patch.object(contract, 'MAX_BENCHMARK_JSON_BYTES', 1000), self.rejected('exceeds 1000 bytes'):
+                contract.load_predictions(written, self.manifest)
 
     def test_a_view_without_a_prediction_is_allowed(self):
         self.predictions['tracks']['t000002'] = []
