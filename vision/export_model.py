@@ -46,7 +46,10 @@ def prepare(root):
             candidate = export(checkpoint)
         normalized = stable_bytes(onnx.load(str(candidate), load_external_data=False))
         digest = sha256(normalized).hexdigest()
-        if digest != reference['sha256']:
+        # Layer fusion at export is not bit-identical across hosts, so each
+        # reviewed host build is published beside the original reference.
+        accepted = {reference['sha256'], *(build['sha256'] for build in reference.get('additional_builds', ()))}
+        if digest not in accepted:
             raise SystemExit(f'ONNX content mismatch: {digest}. Check the pinned vision environment. '
                              'Preserve any existing model before rebuilding in a clean checkout.')
         if candidate != target:

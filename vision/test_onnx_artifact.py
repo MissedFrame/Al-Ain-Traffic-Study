@@ -78,6 +78,26 @@ class OnnxInstallerTests(unittest.TestCase):
         self.assertEqual(self.manifest.read_text(), self.original)
         self.assertFalse((self.root/'.toolchain/local-model-manifest.json').exists())
 
+    def test_reviewed_additional_build_is_accepted_without_repinning(self):
+        manifest = json.loads(self.original)
+        manifest['onnx_export'].update(sha256='0' * 64, additional_builds=[
+            {'sha256': sha256(self.expected).hexdigest(), 'host': 'fixture host'}])
+        published = json.dumps(manifest)
+        self.manifest.write_text(published)
+        self.target.write_bytes(self.expected)
+        export_model.prepare(self.root)
+        receipt = json.loads((self.root/'.toolchain/local-model-manifest.json').read_text())['onnx_export']
+        self.assertEqual(receipt['canonical_sha256'], sha256(self.expected).hexdigest())
+        self.assertEqual(self.manifest.read_text(), published)
+
+    def test_unlisted_build_is_rejected_despite_additional_builds(self):
+        manifest = json.loads(self.original)
+        manifest['onnx_export'].update(sha256='0' * 64, additional_builds=[{'sha256': '1' * 64, 'host': 'fixture host'}])
+        self.manifest.write_text(json.dumps(manifest))
+        self.target.write_bytes(self.expected)
+        with self.assertRaisesRegex(SystemExit, 'content mismatch'):
+            export_model.prepare(self.root)
+
     def test_bad_checkpoint_never_reaches_export(self):
         self.source.write_bytes(b'changed')
         with patch.object(export_model, 'export') as export, self.assertRaisesRegex(SystemExit, 'checkpoint hash'):
