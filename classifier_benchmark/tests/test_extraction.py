@@ -180,12 +180,6 @@ class ManifestTests(unittest.TestCase):
 
 
 class CropTests(unittest.TestCase):
-    def test_adds_the_margin_on_every_side(self):
-        self.assertEqual(extraction.crop_bounds([100, 200, 300, 400], WIDTH, HEIGHT), (70, 170, 330, 430))
-
-    def test_stays_inside_the_picture(self):
-        self.assertEqual(extraction.crop_bounds([0, 5, 1910.5, 1080], WIDTH, HEIGHT), (0, 0, 1920, 1080))
-
     def test_groups_crops_by_the_frame_they_come_from(self):
         manifest = build()
         wanted = extraction.wanted_crops(manifest)

@@ -24,6 +24,7 @@ from study_classification.uvh26_detector import _merge_query_detections
 from study_classification.uvh26_matching import TrackMatch, _label_key, classify_track, match_frame, matching_policy
 from study_classification.uvh26_revised import compare_queries
 from study_classification.uvh26_shadow import QUERY_AWARE_POLICY_ID, REVISED_POLICY_ID, _decision
+from study_classification.zero_shot_policy import VEHICLE_SCORE_FLOOR
 from vision.live_uvh import POLICY_ID as LIVE_POLICY_ID, _Track
 
 from .class_maps import ClassMap, resolve_candidates
@@ -37,10 +38,6 @@ NOT_A_VEHICLE = 'not_a_vehicle'
 ABSTAINED = 'abstained'
 PRODUCTION_SCHEME = 'alain-lvmvhv-mc-v1-draft'
 UNDECIDED_STUDY_CLASS = 'UNKNOWN'
-
-# Chosen on the first benchmark clip only: non-vehicle tracks had a median SigLIP 2 score of at most 0.04
-# (31 of 32 below 0.005) and vehicles of at least 0.05, bar one car seen only as a roof at the picture edge.
-VEHICLE_SCORE_FLOOR = 0.02
 
 _PRODUCTION = matching_policy()
 _TIE_TOLERANCE = 1e-9

@@ -1,10 +1,12 @@
 """Each voting policy turns one track's views into a candidate set, a rejection or an abstention."""
 from __future__ import annotations
 
+import random
 import unittest
 
 from classifier_benchmark import class_maps, voting
 from dataset_tools.capture_classes import load_capture_taxonomy
+from study_classification import zero_shot_policy
 from study_classification.uvh26_matching import TrackMatch, classify_track
 
 TRUCKS = {'RIGID_TRUCK_2_AXLE', 'RIGID_TRUCK_3_PLUS_AXLE', 'RIGID_TRUCK_AXLES_NOT_VISIBLE', 'ARTICULATED_TRUCK'}
@@ -389,6 +391,18 @@ class VehicleFloorPolicyTests(PolicyTestCase):
 
     def test_no_views_abstain(self):
         self.assertAbstains(self.decide('score_weighted_with_vehicle_floor', []), 'no_views')
+
+    def test_the_product_reaches_the_same_study_class_from_the_same_view_scores(self):
+        generator = random.Random(7)
+        capture_codes = [item['code'] for item in self.taxonomy['classes']]
+        for _ in range(500):
+            view_scores = [{code: generator.choice((0.001, 0.01, 0.03, 0.2, 0.6, 0.9)) for code in capture_codes}
+                           for _ in range(generator.randint(1, 6))]
+            leaders = [max(scores.items(), key=lambda item: item[1]) for scores in view_scores]
+            decision = self.decide('score_weighted_with_vehicle_floor', views_of(*leaders), self.identity)
+            with self.subTest(leaders=leaders):
+                self.assertEqual(zero_shot_policy.decide(view_scores)['study_class'],
+                                 self.four_class(decision) or zero_shot_policy.UNDECIDED)
 
 
 class RegistryTests(unittest.TestCase):

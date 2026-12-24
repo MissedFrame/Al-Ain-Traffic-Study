@@ -18,7 +18,6 @@ import gzip
 import hashlib
 import io
 import json
-import math
 import os
 from pathlib import Path
 import shutil
@@ -28,6 +27,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from classifier_benchmark import contract
 from study_classification.automatic_vehicle_crops import MAX_CANDIDATE_VIEWS
+from study_classification.zero_shot_policy import CROP_MARGIN, crop_bounds
 from study_classification.recording_visual_classification import MOTOR_LABELS
 from study_classification.uvh26_matching import TrackMatch, matching_policy
 from study_classification.uvh26_shadow import query_aware_policy
@@ -37,7 +37,6 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 OBSERVATIONS_NAME = 'stage-one/observations.ndjson.gz'
 OBSERVATIONS_SCHEMA_VERSION = 1
 CROPS_DIRECTORY = 'crops'
-CROP_MARGIN = 0.15
 JPEG_QUALITY = 95
 VIEW_SELECTION_RULE = 'vision.uvh_view_selection.select_views'
 PASSAGE_RULE = 'confirmed_motor_track_with_minimum_classifier_evidence'
@@ -280,14 +279,6 @@ def choose_views(run: StageOneRun, tracks: dict[int, dict[str, Any]],
         counts['capped_tracks'] += len(views) > MAX_CANDIDATE_VIEWS
         chosen[source_track_id] = _evenly_spread(views, MAX_CANDIDATE_VIEWS)
     return chosen, counts
-
-
-def crop_bounds(box: Iterable[float], width: int, height: int) -> tuple[int, int, int, int]:
-    """Whole-pixel bounds of a source-pixel box with the context margin, kept inside the picture."""
-    left, top, right, bottom = box
-    horizontal_margin, vertical_margin = (right - left) * CROP_MARGIN, (bottom - top) * CROP_MARGIN
-    return (max(0, math.floor(left - horizontal_margin)), max(0, math.floor(top - vertical_margin)),
-            min(width, math.ceil(right + horizontal_margin)), min(height, math.ceil(bottom + vertical_margin)))
 
 
 def track_identifier(source_track_id: int) -> str:
