@@ -23,6 +23,8 @@ from uuid import UUID
 UVH26_QUERY_RECORDING_POLICY = 'uvh26_query_aware'
 UVH26_REVISED_RECORDING_POLICY = 'uvh26_revised_matching'
 UVH26_RECORDING_POLICIES = ('uvh26', UVH26_QUERY_RECORDING_POLICY, UVH26_REVISED_RECORDING_POLICY)
+ZERO_SHOT_RECORDING_POLICY = 'siglip2_zero_shot'
+MODEL_RECORDING_POLICIES = (*UVH26_RECORDING_POLICIES, ZERO_SHOT_RECORDING_POLICY)
 _LABELS = ('car', 'truck', 'bus')
 _PROOF = ('first_frame_id', 'first_seen_us', 'last_frame_id', 'last_seen_us',
           'observation_count', 'observed_label')
@@ -130,13 +132,13 @@ def _sealed_run(run_directory):
     ready = files['worker-ready']
     execution_key = 'recording_execution_profile'
     policy = run.get('recording_pilot_policy')
-    _require(policy == manifest.get('recording_pilot_policy') and policy in (None, 'adaptive', *UVH26_RECORDING_POLICIES),
+    _require(policy == manifest.get('recording_pilot_policy') and policy in (None, 'adaptive', *MODEL_RECORDING_POLICIES),
              'Recording classifier policy differs from the saved run')
     if execution_key in run or execution_key in manifest:
         from .recording_observed_confidence import _matches_sealed_runtime
 
         runtime_matches = (run.get(execution_key) is not None and run.get(execution_key) == manifest.get(execution_key)
-                           and policy in ('adaptive', *UVH26_RECORDING_POLICIES)
+                           and policy in ('adaptive', *MODEL_RECORDING_POLICIES)
                            and _matches_sealed_runtime(run, ready))
     else:
         runtime_matches = ready.get('device') == ready.get('requested_device') == 'cpu'
