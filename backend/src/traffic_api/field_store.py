@@ -52,7 +52,7 @@ class CameraSpec(BaseModel):
     sync_checked_at: str | None = None
     sync_uncertainty_ms: int | None = None
     max_mbps: float = Field(default=8, gt=0, le=100)
-    scene_profile: Literal["coverage", "dense", "dense_recovery", "hsr_precision", "parallel_precision", "dense_precision", "overhead_precision", "overhead"] | None = None
+    scene_profile: Literal["coverage", "dense", "dense_recovery", "hsr_precision", "parallel_precision", "dense_precision", "overhead_precision", "overhead", "overhead_consensus"] | None = None
 
     @field_validator("main", "sub")
     @classmethod

@@ -6,11 +6,12 @@ from itertools import count
 from uuid import uuid4
 
 from backend.src.traffic_api.field_movements import counting_line as counting_line
+from backend.src.traffic_api.field_profile import OVERHEAD_PROFILES
 from backend.src.traffic_api.passage_engine import VEHICLE_LABELS, _advance_validated
 from vision import field_coverage as coverage
 from vision import field_dense as dense
 from vision.field_geometry import FrameGeometry
-from vision.field_overhead import observe_category
+from vision import field_overhead as aerial
 from vision.field_movements import MovementState
 from vision.live_uvh import POLICY_ID, policy_sha256
 from vision.motion_tracker import MotionTracker
@@ -64,16 +65,23 @@ class CameraState:
         self.parallel_precision = scene == "parallel_precision"
         self.dense_precision = scene == "dense_precision"
         self.precision = self.dense_precision or scene == "hsr_precision"
-        self.dense_recovery = self.precision or scene == "dense_recovery"
-        self.coverage = self.dense_recovery or scene in ("dense", "coverage", "overhead", "overhead_precision")
+        self.consensus = scene == "overhead_consensus"
+        self.dense_recovery = self.precision or scene == "dense_recovery" or self.consensus
+        self.coverage = self.dense_recovery or scene in ("dense", "coverage", *OVERHEAD_PROFILES)
+        # Extra full frames have little value for tiny top-down vehicles.
+        # Keep primary UVH unchanged and spend the extra slots on native crops.
+        gate_slots = scene in ("coverage", "dense")
         self.votes = (coverage.CoverageVotes(self.session, reserve_primary=self.precision,
-                                             dense_precision=self.dense_precision, mixed_middle=scene == "coverage")
+                                             dense_precision=self.dense_precision, mixed_middle=gate_slots or self.consensus)
                       if self.coverage else coverage.FieldVotes(self.session))
         selector = dense if self.dense_recovery else coverage
         self.policy_id = selector.POLICY if self.coverage else POLICY_ID
         self.policy = selector.digest(HZ) if self.coverage else policy_sha256(HZ)
-        if scene == "coverage":
+        if gate_slots:
             self.policy = coverage.digest(HZ, reserve_gate=True)
+        elif self.consensus:
+            self.policy_id = aerial.CONSENSUS_POLICY
+            self.policy = aerial.consensus_digest(dense.digest(HZ, mixed_middle=True))
         elif self.dense_precision:
             self.policy_id = dense.DENSE_PRECISION_POLICY
             self.policy = dense.dense_precision_digest(HZ)
@@ -92,7 +100,7 @@ class CameraState:
         if self.dense_recovery:
             return dense.extra_due(metadata, elapsed, previous)
         if coverage.extra_due(metadata, elapsed, previous):
-            if self.survey.get("scene_profile") != "coverage" or not (self.line or self.movement):
+            if self.survey.get("scene_profile") not in ("coverage", "dense") or not (self.line or self.movement):
                 return True
             # At most the first primary sampling period of this quarter-second
             # slot. A deferred image consumes no slot, including across restart.
@@ -210,8 +218,12 @@ class SegmentResult:
                 row["observed_frames"] += 1
                 row["label_consistent"] &= row.get("label", label) == label == obj.get("detector_label", label)
             row.update(label=label, last_frame=fid, last_box=list(box))
-            if "_visdrone" in obj and state.survey.get("scene_profile") in ("overhead", "overhead_precision"):
-                observe_category(row, obj, fid, elapsed)
+            if "_visdrone" in obj and state.survey.get("scene_profile") in OVERHEAD_PROFILES:
+                aerial.observe_category(row, obj, fid, elapsed, consensus=state.consensus)
+            if state.consensus and row["reason"] == aerial.CONSENSUS_REASON:
+                # A high-confidence contradiction can arrive between UVH samples.
+                decision = aerial.consensus_decision(row)
+                self._assign(row, *(decision or ("UNKNOWN", "no_matched_views", 0)))
             if state.movement:
                 row.setdefault("movements", 0)
                 row["gate_events"] = row.get("gate_events", 0) + len(hits)
@@ -266,18 +278,26 @@ class SegmentResult:
             # PENDING remains unresolved in counts until there is enough evidence.
             label = "UNKNOWN" if label == "PENDING" else label
             row = self.rows[key] = state.active[key]
-            previous = row["study_class"]
-            if label != previous:
-                state.counts[previous] -= 1
-                state.counts[label] += 1
-                # A later vote can revise a prior segment's crossing class.
-                state.crossings[previous] -= row["crossings"]
-                state.crossings[label] += row["crossings"]
-                if state.movement:
-                    state.movement.counts[previous] -= row["movements"]
-                    state.movement.counts[label] += row["movements"]
             state.votes.describe(key, row, frame.objects[key][0], reason, extra=extra)
-            row.update(study_class=label, reason=reason, supporting_views=support)
+            if state.consensus and label == "UNKNOWN":
+                decision = aerial.consensus_decision(row)
+                if decision:
+                    label, reason, support = decision
+            self._assign(row, label, reason, support)
+
+    def _assign(self, row, label, reason, support):
+        state = self.state
+        previous = row["study_class"]
+        if label != previous:
+            state.counts[previous] -= 1
+            state.counts[label] += 1
+            # A later vote can revise a prior segment's crossing class.
+            state.crossings[previous] -= row["crossings"]
+            state.crossings[label] += row["crossings"]
+            if state.movement:
+                state.movement.counts[previous] -= row["movements"]
+                state.movement.counts[label] += row["movements"]
+        row.update(study_class=label, reason=reason, supporting_views=support)
 
     def result(self):
         state = self.state

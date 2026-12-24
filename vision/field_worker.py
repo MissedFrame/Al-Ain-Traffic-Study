@@ -34,7 +34,7 @@ if __name__ == "__main__":
     sys.path[:0] = [str(ROOT), str(ROOT / "vision")]
 
 from backend.src.traffic_api.field_movements import survey_settings
-from backend.src.traffic_api.field_profile import DEFAULT_BATCH_SIZE, MAX_CAMERAS, scene_options, with_profile_defaults
+from backend.src.traffic_api.field_profile import DEFAULT_BATCH_SIZE, MAX_CAMERAS, OVERHEAD_PROFILES, scene_options, with_profile_defaults
 from backend.src.traffic_api.field_transport import MAX_MESSAGE
 from vision.field_state import CameraState, ORIGIN, counting_line
 from vision.field_inference import DeviceFailure, FieldCuda, OrderedVotes, ordered_detections, overlap_detections
@@ -311,7 +311,7 @@ class FieldEngine:
                 raise ValueError("Scene comparisons require OpenVINO, batch one and no crossing review.")
             survey = {**survey_settings(request), **scene}
             provenance = self.provenance
-            if scene.get("scene_profile") in ("overhead", "overhead_precision"):
+            if scene.get("scene_profile") in OVERHEAD_PROFILES:
                 from vision.field_overhead import DIGEST, OverheadDetector
 
                 if self.overhead is None:
@@ -409,7 +409,7 @@ class FieldEngine:
             source = (replace(f, frame_id=offset + f.frame_id) for f in _decoded(reader, cancelled))
             if scene == "overhead_precision":
                 predictions = self.overhead.ordered(source, telemetry, precision=True)
-            elif scene == "overhead":
+            elif scene in OVERHEAD_PROFILES:
                 predictions = self.overhead.ordered(source, telemetry)
             else:
                 predictions = ordered_detections(source, self.detector, self.requests, telemetry)
@@ -426,7 +426,7 @@ class FieldEngine:
                     metadata = self.analyze(
                         captured, detector, state.tracker, state.ids, state.session
                     ).metadata
-                    if scene in ("overhead", "overhead_precision"):
+                    if scene in OVERHEAD_PROFILES:
                         from vision.field_overhead import attach_categories
                         attach_categories(metadata, detector, captured.bgr.shape)
                     stages = metadata.get("stages_ms", {})
@@ -473,7 +473,7 @@ def replay_geometry(state, media, duration_seconds, detector, *, requests=3, ove
     import av
     from vision import worker
 
-    if state.survey.get("scene_profile") in ("overhead", "overhead_precision") and overhead is None:
+    if state.survey.get("scene_profile") in OVERHEAD_PROFILES and overhead is None:
         raise ValueError("Historical overhead replay requires its original detector")
     if not math.isfinite(duration_seconds) or not 0 < duration_seconds <= 86400:
         raise ValueError("Invalid replay duration")

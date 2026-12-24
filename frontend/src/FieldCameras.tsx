@@ -25,7 +25,7 @@ const workerStates = {
   recovering: 'Restoring tracking', unavailable: 'Unavailable',
 }
 type FieldProfile = {
-  scene_profile?: 'coverage' | 'dense' | 'dense_recovery' | 'hsr_precision' | 'parallel_precision' | 'dense_precision' | 'overhead_precision' | 'overhead'
+  scene_profile?: 'coverage' | 'dense' | 'dense_recovery' | 'hsr_precision' | 'parallel_precision' | 'dense_precision' | 'overhead_precision' | 'overhead' | 'overhead_consensus'
   batch_size?: number; requests?: number; crossing_review?: boolean
   compact_prepare?: boolean; detector_backend?: 'openvino' | 'cuda'
 }
@@ -76,7 +76,7 @@ function validProfile(p: FieldProfile) {
     && (p.detector_backend === undefined || p.detector_backend === 'openvino' || p.detector_backend === 'cuda')
 }
 
-export const sceneNames = { coverage: 'Extra UVH views', dense: 'Dense traffic', dense_recovery: 'Dense recovery', hsr_precision: 'HSR precision', parallel_precision: 'Parallel inference', dense_precision: 'Dense precision', overhead_precision: 'Overhead precision', overhead: 'Overhead · VisDrone' }
+export const sceneNames = { coverage: 'Extra UVH views', dense: 'Dense traffic', dense_recovery: 'Dense recovery', hsr_precision: 'HSR precision', parallel_precision: 'Parallel inference', dense_precision: 'Dense precision', overhead_precision: 'Overhead precision', overhead: 'Overhead · VisDrone', overhead_consensus: 'Overhead consensus · VisDrone' }
 
 function profileSettings({ requests, batch_size, crossing_review, compact_prepare, detector_backend, scene_profile }: FieldProfile) {
   if (requests === undefined || batch_size === undefined) return 'Inference settings unavailable'
@@ -436,7 +436,7 @@ function Closeout({ path, id, disabled }: { path: string; id: string; disabled: 
         <label>Reviewed by<input value={actor} maxLength={60} disabled={unavailable} onChange={e => setActor(e.target.value)} /></label>
         <label>Human decision<select value={label} disabled={unavailable} onChange={e => setLabel(e.target.value)}>
           <option value="">Choose a class</option>
-          {['LV', 'MV', 'HV', 'MC', 'UNKNOWN'].map(c => <option key={c} value={c}>{c}</option>)}
+          {['LV', 'MV', 'HV', 'MC', '3W', 'UNKNOWN'].map(c => <option key={c} value={c}>{c === '3W' ? '3W · Three-wheeler' : c}</option>)}
         </select></label>
         <button type="button" disabled={unavailable || !actor.trim() || !label || image !== 'ready'} onClick={save}>Save decision</button>
       </>}
@@ -531,7 +531,7 @@ function CameraTile({ camera, online, disabled, send, permissions }: Controls & 
         {!!analysis.recovery_pending && <><br/>{analysis.recovery_pending} recovery clips queued</>}
       </p>}
     <dl className="field-camera__classes" aria-label="Latest session vehicle classes">
-      {['LV', 'MV', 'HV', 'MC', 'UNKNOWN'].map(key => <div key={key}><dt>{key === 'UNKNOWN' ? 'Unknown' : key}</dt>
+      {['LV', 'MV', 'HV', 'MC', '3W', 'UNKNOWN'].map(key => <div key={key}><dt>{key === 'UNKNOWN' ? 'Unknown' : key}</dt>
         <dd>{session ? (analysis.counts[key] ?? 0).toLocaleString() : '—'}</dd></div>)}
     </dl>
     {session && analysis.tracks > 0 && analysis.counts.UNKNOWN === analysis.tracks &&

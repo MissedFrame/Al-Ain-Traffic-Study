@@ -7,13 +7,14 @@ DEFAULT_COMPACT_PREPARE = True
 MAX_CAMERAS = 22
 CAMERA_IDS = tuple(f"cam{i:02d}" for i in range(1, MAX_CAMERAS + 1))
 CAMERA_ID_PATTERN = "^(?:" + "|".join(CAMERA_IDS) + ")$"
+OVERHEAD_PROFILES = ("overhead", "overhead_precision", "overhead_consensus")
 
 
 def scene_options(scene):
     """Per-camera options are part of a job, never shared worker startup flags."""
     if scene is None:
         return {}
-    if scene not in ("coverage", "dense", "dense_recovery", "hsr_precision", "parallel_precision", "dense_precision", "overhead_precision", "overhead"):
+    if scene not in ("coverage", "dense", "dense_recovery", "hsr_precision", "parallel_precision", "dense_precision", *OVERHEAD_PROFILES):
         raise ValueError("Unknown field scene profile")
     return {"scene_profile": scene}
 

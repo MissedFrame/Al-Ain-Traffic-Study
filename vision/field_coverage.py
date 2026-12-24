@@ -6,7 +6,7 @@ import json
 from study_classification.recording_uvh26 import uvh26_review_flag
 from study_classification.uvh26_matching import classify_track, match_frame
 from vision.live_uvh import MATCHING, MOTOR_LABELS, _Votes, policy_sha256
-from vision.field_overhead import review_hint
+from vision.field_overhead import CONSENSUS_REASON, review_hint
 
 
 POLICY = "uvh26_field_coverage_v1"
@@ -96,7 +96,9 @@ def review_row(row):
     result = row.copy()
     history = result.pop("_visdrone", None)
     if row["study_class"] != "UNKNOWN":
-        result.pop("uvh_evidence", None)
+        evidence = result.pop("uvh_evidence", None)
+        if row["reason"] == CONSENSUS_REASON:
+            result["class_evidence"] = review_hint(history, evidence)
         return result
     evidence = result.get("uvh_evidence")
     if hint := review_hint(history, evidence):

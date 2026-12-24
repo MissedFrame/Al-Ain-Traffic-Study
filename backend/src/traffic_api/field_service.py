@@ -19,6 +19,7 @@ from threading import Event, Thread
 import time
 
 from .field_store import FieldStore, field_home, load_config
+from .field_profile import OVERHEAD_PROFILES
 from .field_recorder import FieldRecorder
 from .field_preview import Preview, FRESH_SECONDS
 from .field_scheduler import Scheduler
@@ -568,7 +569,7 @@ class FieldService:
 
 def _check_overhead(config, root):
     """The owner may record independently of local or remote model availability."""
-    cameras = [c.camera_id for c in config.cameras if c.scene_profile in ("overhead", "overhead_precision")]
+    cameras = [c.camera_id for c in config.cameras if c.scene_profile in OVERHEAD_PROFILES]
     if not cameras:
         return
     print("Overhead comparison enabled for " + ", ".join(cameras))

@@ -19,7 +19,7 @@ from .hsr_package import json_bytes, package
 __all__ = ["atc_rows", "atc_status", "import_atc", "build_package"]
 
 KINDS = ("ATC", "TMC", "OD")
-VIDEO = ("LV", "MV", "HV", "MC", "UNKNOWN")
+VIDEO = ("LV", "MV", "HV", "MC", "3W", "UNKNOWN")
 STATUS = ("complete", "partial", "missing")
 
 

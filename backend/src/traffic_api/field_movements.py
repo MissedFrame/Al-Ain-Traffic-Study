@@ -7,7 +7,7 @@ import re
 from .passage_engine import VEHICLE_LABELS, validate_config
 
 
-def counting_line(points):
+def counting_line(points, *, allow_short_returns=False):
     if points is None:
         return None
     if not isinstance(points, list) or len(points) != 4:
@@ -25,7 +25,7 @@ def counting_line(points):
             positive_label="Positive",
             negative_label="Negative",
             eligible_labels=list(VEHICLE_LABELS),
-            repeat_policy="every_stable_crossing",
+            repeat_policy="every_stable_crossing" if allow_short_returns else "clear_before_return",
         )
     )
 

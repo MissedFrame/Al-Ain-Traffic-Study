@@ -12,7 +12,7 @@ type Props = {
   previous?: () => void; next?: () => void
   rate: number; setRate: (rate: number) => void
 }
-export const vehicleNames = { LV:'Light vehicle', MV:'Medium vehicle', HV:'Heavy vehicle', MC:'Motorcycle', UNKNOWN:'Unknown' }
+export const vehicleNames = { LV:'Light vehicle', MV:'Medium vehicle', HV:'Heavy vehicle', MC:'Motorcycle', '3W':'Three-wheeler', UNKNOWN:'Unknown' }
 const codes = Object.keys(vehicleNames) as (keyof typeof vehicleNames)[]
 const stamp = (seconds: number) => Math.floor(seconds / 60) + ':' +
   (Math.floor(seconds) % 60).toString().padStart(2,'0') + '.' + Math.floor(seconds*10 % 10)

@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "vision"), str(ROOT / "backend/src")]
 from dataset_tools.paths import _absolute_path_without_reparse as checked
 from traffic_api.field_media_archive import _regular, sealed_preview
-from traffic_api.field_profile import CAMERA_ID_PATTERN, scene_options
+from traffic_api.field_profile import CAMERA_ID_PATTERN, OVERHEAD_PROFILES, scene_options
 from traffic_api.field_movements import survey_settings
 from vision.field_geometry import iter_geometry
 
@@ -122,7 +122,7 @@ def cache_key(rows):
     for row in rows:
         saved = row["result"]
         requests, scene, survey = options(row)
-        tracker = scene if scene in ("dense", "overhead", "overhead_precision") else "normal"
+        tracker = scene if scene in ("dense", *OVERHEAD_PROFILES) else "normal"
         # Two and three requests use identical THROUGHPUT FP32 CPU compilation.
         # One request selects LATENCY and must keep a separate cache identity.
         key.append([row["sha"], row["seconds"], row["line"], saved.get("detector_sha256"),
@@ -207,7 +207,7 @@ class Detector:
         from vision import field_worker as worker, worker as tracking
         from vision.field_overhead import OverheadDetector, DIGEST
         requests, scene, survey = options(rows[0])
-        overhead = scene in ("overhead", "overhead_precision")
+        overhead = scene in OVERHEAD_PROFILES
         key = (overhead, requests)
         if key not in self.loaded:
             if overhead:

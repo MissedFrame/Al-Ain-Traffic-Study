@@ -130,6 +130,18 @@ class FieldExportTests(unittest.TestCase):
     def get(self, name):
         return self.client.get(BASE + "/" + name, params=self.query)
 
+    def test_three_wheeler_keeps_its_own_review_and_export_class(self):
+        self.fixture()
+        review = self.client.post(BASE + "/review", json=dict(self.intent, label="3W"))
+        self.assertEqual(review.status_code, 200)
+        self.assertEqual(self.get("review").json()["crossing_classes"], {"3W": 1})
+        with zipfile.ZipFile(BytesIO(self.get("package").content)) as package:
+            for name in ("events.csv", "directional_15min.csv"):
+                (row,) = csv.DictReader(StringIO(package.read(name).decode()))
+                self.assertEqual(row["effective_class"], "3W")
+            self.assertEqual(json.loads(package.read("manifest.json"))["classes_after_review"], {"3W": 1})
+        self.assertEqual(json.loads(self.get("export").text.splitlines()[-1])["result"]["counts"], {"UNKNOWN": 1})
+
     def test_closeout_has_latest_revisions_and_gap_evidence(self):
         self.fixture()
         self.assertEqual(self.get("shifts").json()["items"][0]["segments"], 2)

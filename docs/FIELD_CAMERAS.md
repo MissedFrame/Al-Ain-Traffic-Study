@@ -2,6 +2,8 @@
 
 The optional Windows pilot records up to 22 wired H.264 RTSP main streams. Each camera can also supply a smaller preview stream. Analysis reads closed clips in order, so results trail the live picture. The dashboard shows the queue even when inference falls behind. Use a separate video volume and validate the actual cameras before scheduling a study.
 
+For an optional classification review after recording, see [Wheel and body review](FIELD_WHEEL_BODY.md).
+
 ## Prepare local analysis before recording
 
 In Field controls, open **Analysis options** and choose **Start analysis on all**. With one local worker and an empty queue, this loads the detector and classifier without starting the cameras. When **Analysis ready for recording** appears, start recording within two minutes. If the reservation expires, recording can still start and the worker will reload when needed. Pause analysis to cancel the reservation. Projects that defer analysis until recording ends keep that behavior.
@@ -45,6 +47,12 @@ For an HSR campaign, start with the [survey plan and paired gate instructions](H
 4. Optionally set `line` on each camera to four normalized coordinates in start-x, start-y, end-x, end-y order, measured from the top left. Example `[0.1, 0.6, 0.9, 0.6]`. Calibrate on the installed view. Omitting it leaves crossings unavailable. Confirm direction in a controlled pass before using results.
 5. Run **Check Field Camera Configuration**. It checks the JSON, media tools and admission budget for the full fleet without contacting cameras. It warns if model files are missing. It does not verify credentials, model inference, the camera clock or disk write speed.
 
+### Repeat crossings
+
+Field lines use `clear_before_return`. For another crossing by the same track, the bottom center of its box must move into the destination side for two observed frames. Clearance is the larger of twice the deadband and 35% of the box size perpendicular to the line. This limits repeats from boxes oscillating across a line. A real reversal close to a line can also be suppressed. Movement gates with an explicit return route to the same gate retain `every_stable_crossing` for short U-turns.
+
+After two or more missed frames, the field counter checks for a possible change of vehicle. If three successive observations moved steadily away from the line and the next box jumps sideways and back across it by more than the clearance in each direction, the counter starts fresh on the new side. This avoids counting a passage across that gap. Review sharp turns and occlusions manually. The filter cannot merge separate IDs for the same vehicle.
+
 ### Optional comparisons by camera
 
 Omit `scene_profile` to keep the normal production analysis. For an isolated trial, add one of the following values to individual entries in the private `cameras.json`. Different cameras can use different settings in the same shift. Leave the field detector backend on OpenVINO, UVH-26 batch size at one and crossing review disabled. Use the three-request production setting for the following options.
@@ -57,10 +65,13 @@ Omit `scene_profile` to keep the normal production analysis. For an isolated tri
 | [`dense_precision`](DENSE_PRECISION.md) | Adds closer views around crossing lines and gates for eligible unresolved vehicles. | Review the human evidence for each changed class and the added processing time. |
 | [`overhead_precision`](OVERHEAD_PRECISION.md) | Runs VisDrone over the full frame and two overlapping views. | Check duplicate passages and the proportion of unknown classes before using counts. |
 | `overhead` | Includes coverage and replaces the general detector on this view with the pinned VisDrone YOLOv8n FP32 model at 640 pixels. UVH-26 still supplies the survey class. | Check a sample of boxes manually. Distant top-down vehicles can produce many tracks that remain unknown. |
+| `overhead_consensus` | Uses the single-pass VisDrone detector, normal UVH-26 samples and extra UVH views from native crops. Allows a separate estimate for some cars and motorcycles. | Audit `visdrone_consensus` decisions against labeled footage before using them in a survey. Check `tracks_detail[].class_evidence` for the observations behind each estimate. |
+
+Select overhead profiles only for cameras looking down from above. The consensus trial requires at least three primary UVH samples, no matched UVH views or vetoes, and a consistent tracker label. It accepts only direct VisDrone car (LV) and motorcycle (MC) categories. Five or more unclipped observations must score at least 0.70 each, at least 200 ms apart, spanning at least one second. An incompatible high-confidence category withdraws the estimate and updates earlier crossing totals for the track. Vans, trucks and buses still require UVH classification. Report these estimates separately when validating classes.
 
 Full-frame coverage can request a sample during a track's first 25 observed hits. From hit 26 through 50 an unresolved vehicle can request a slot within 0.10 normalized distance of a finite counting line or movement gate. It must already have a strong primary observation and room for an independent view. All observed confirmed neighbors compete. Recovery requires three strong agreeing observations, separated by at least 200 ms and spanning at least 500 ms. A late primary can replace the last of three supplemental observations. Supplementary observations alone cannot classify a vehicle. A conflicting early supplemental match remains a veto after restart, even when it was too weak to supply a vote.
 
-The `coverage` profile alone can defer a full-frame sample during the first 100 ms of a 250 ms slot. A vehicle near a gate that already has two strong primary observations may qualify for a third independent view within that time. The worker keeps the slot open for this opportunity unless another vehicle can complete its evidence immediately or a recovered decision needs checking for dissent. Primary samples continue on schedule. A deferred slot can survive a segment boundary. The cap stays at four extra samples per second, and a later qualifying view is never guaranteed.
+The `coverage` and `dense` profiles can defer a full-frame sample during the first 100 ms of a 250 ms slot. A vehicle near a gate that already has two strong primary observations may qualify for a third independent view within that time. The worker keeps the slot open for this opportunity unless another vehicle can complete its evidence immediately or a recovered decision needs checking for dissent. Primary samples continue on schedule. A deferred slot can survive a segment boundary. The cap stays at four extra samples per second, and a later qualifying view is never guaranteed.
 
 For coverage and crop trials, read the per-segment telemetry fields beginning with `uvh_primary_` and `uvh_extra_`. Each motor vehicle observation eligible for matching contributes once to `unmatched`, `unmapped`, `weak` or `strong`. Strong means a mapped direct match with confidence of at least 0.60 and intersection over union of at least 0.50. The separate `family_conflict` count overlaps those quality totals and signals incompatible tracker and survey families. These numbers measure observations, so a vehicle visible in ten samples can contribute ten times. Use final track decisions and their reasons to count unresolved vehicles. Compare policy hashes and software hashes before combining runs.
 
@@ -89,7 +100,7 @@ Example camera entry using placeholder addresses
 }
 ```
 
-Before using `overhead` or `overhead_precision`, run the VS Code task **Install Optional Overhead Camera Detector (VisDrone)** on each analysis computer. It checks the pinned file size and SHA-256 before use. For an offline install, run `scripts/setup-field-overhead.py --source PATH_TO_ONNX` with the project's Python interpreter. See [model provenance](../THIRD_PARTY_LICENSES.md). No additional model is needed for `coverage` or `dense`.
+Before using any overhead profile, run the VS Code task **Install Optional Overhead Camera Detector (VisDrone)** on each analysis computer. It checks the pinned file size and SHA-256 before use. For an offline install, run `scripts/setup-field-overhead.py --source PATH_TO_ONNX` with the project's Python interpreter. See [model provenance](../THIRD_PARTY_LICENSES.md). No additional model is needed for `coverage` or `dense`.
 
 Drain the queue before upgrading workers. Use the same software revision on all workers and a new test field home for comparisons. Check the scene label in Live operations and the profile in exported evidence. Preserve the original archive, counting lines and source media for paired comparisons. To return to normal settings, omit the field on the next new run. Test with labeled footage before using an experimental setting for reporting. Track totals alone cannot measure counting accuracy.
 

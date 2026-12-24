@@ -1,6 +1,7 @@
 """Observed-coordinate counter tests; never open media, a device or a DB."""
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+import json
 from uuid import uuid4
 import unittest
 
@@ -48,6 +49,57 @@ class PassageEngineTests(unittest.TestCase):
         points=[.3,.3]+[.495,.505]*20+[.51,.49]+[.3,.3]
         _,events=self.run_points(points)
         self.assertEqual(events,[])
+
+    def test_field_rearm_ignores_wobble_but_keeps_a_real_return(self):
+        cfg = config(repeat_policy='clear_before_return')
+        # Each wobble lasts long enough to satisfy the legacy two-frame rule.
+        points = [.4, .4] + [.52, .52, .48, .48] * 3
+        state, events = self.run_points(points, cfg=cfg)
+        self.assertEqual(len(self.run_points(points)[1]), 6)
+        self.assertEqual([e['crossing_index'] for e in events], [1])
+        self.assertTrue(state['await_clear'])
+        # Serialize between segments. A single outlier must not rearm the line.
+        state = json.loads(json.dumps(state))
+        for fid, y in enumerate([.60, .45, .45, .56, .56, .43, .43], len(points)+1):
+            state, new = advance(cfg, state, box=box(y), frame_id=fid,
+                                 timestamp=T0+timedelta(seconds=(fid-1)*.05), confirmed=True)
+            events.extend(new)
+        self.assertEqual([(e['crossing_index'], e['direction'], e['frame_before']) for e in events],
+                         [(1,'negative_to_positive',2), (2,'positive_to_negative',19)])
+
+    def test_field_rearm_scales_to_vehicle_width_on_vertical_line(self):
+        cfg = config(start=[.5,.1], end=[.5,.9], repeat_policy='clear_before_return')
+        points = [(.5, x) for x in [.4, .4, .522, .522, .47, .47]]
+        self.assertEqual(len(self.run_points(points, cfg=cfg)[1]), 1)
+        points[2:4] = [(.5, .53)] * 2
+        self.assertEqual(len(self.run_points(points, cfg=cfg)[1]), 2)
+
+    def test_field_gap_with_reverse_lateral_jump_starts_a_fresh_side(self):
+        def count_after_gap(leading, x, skipped):
+            cfg = config(repeat_policy='clear_before_return')
+            state, events = self.run_points(leading, cfg=cfg)
+            for i, y in enumerate([.45, .44, .55, .56], len(leading)+skipped+1):
+                state, observed = advance(cfg, state, box=box(y, x), frame_id=i,
+                                          timestamp=T0+timedelta(seconds=(i-1)*.05), confirmed=True)
+                events.extend(observed)
+            return [e['direction'] for e in events]
+
+        both = ['positive_to_negative', 'negative_to_positive']
+        away = [.52, .54, .56]
+        self.assertEqual(count_after_gap(away, .55, 3), both[1:])
+        self.assertEqual(count_after_gap(away, .55, 0), both)
+        self.assertEqual(count_after_gap(away, .5, 3), both)
+        self.assertEqual(count_after_gap(list(reversed(away)), .55, 3), both)
+
+    def test_field_rearm_resets_at_gap_and_retains_pending_crossing(self):
+        cfg = config(repeat_policy='clear_before_return')
+        state, events = self.run_points([.4,.4,.52,.52,.48,.48], cfg=cfg, confirmed_at=100)
+        self.assertFalse(events)
+        for fid, y in enumerate([.6,.6,.4,.4], 7):
+            state, new = advance(cfg, state, box=box(y), frame_id=fid,
+                                 timestamp=T0+timedelta(seconds=1+fid*.05), confirmed=True)
+            events.extend(new)
+        self.assertEqual([e['frame_before'] for e in events], [2,8])
 
     def test_touch_then_return_is_not_a_crossing(self):
         _,events=self.run_points([.3,.3,.5,.5,.3,.3])

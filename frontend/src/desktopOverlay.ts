@@ -1,7 +1,7 @@
 /** One sealed clip. Positions are normalized, indices local and zero based. */
 export type OverlayClip = { epoch: string; seq: number; sha: string; frames: number }
 export type LayerOptions = { boxes: boolean; ids: boolean; classes: boolean; focus: boolean; reviewed: boolean }
-type Classification = 'LV' | 'MV' | 'HV' | 'MC' | 'UNKNOWN'
+type Classification = 'LV' | 'MV' | 'HV' | 'MC' | '3W' | 'UNKNOWN'
 type Track = { track_id: number; automatic: Classification; manual: Classification | null }
 type Box = [number, number, number, number, number]
 export type Overlay = {
@@ -11,7 +11,7 @@ export type Overlay = {
   tracks: Map<number, Track>
   frames: Map<number, Box[]>
 }
-export const palette = { LV:'#66ead2', MV:'#91beff', HV:'#ffa67d', MC:'#dda0ff', UNKNOWN:'#ffe079' }
+export const palette = { LV:'#66ead2', MV:'#91beff', HV:'#ffa67d', MC:'#dda0ff', '3W':'#fa91ba', UNKNOWN:'#ffe079' }
 const validClass = (key: unknown): key is Classification =>
   typeof key === 'string' && Object.hasOwn(palette, key)
 

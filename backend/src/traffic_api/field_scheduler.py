@@ -19,7 +19,7 @@ import time
 
 from .field_movements import survey_settings
 from . import field_checkpoint
-from .field_profile import DEFAULT_BATCH_SIZE, DEFAULT_COMPACT_PREPARE, DEFAULT_REQUESTS, inference_profile, scene_options
+from .field_profile import DEFAULT_BATCH_SIZE, DEFAULT_COMPACT_PREPARE, DEFAULT_REQUESTS, OVERHEAD_PROFILES, inference_profile, scene_options
 from .field_capacity import CapacityPlanner, active_capture, read_ahead
 from .process_job import ProcessJob
 from .python_runtime import python_command
@@ -210,7 +210,7 @@ class Scheduler:
         self.overhead_blocked = set()
         if not self.target or self.target == "loopback":
             overhead = {cid for cid, scene in self.scenes.items()
-                        if scene.get("scene_profile") in ("overhead", "overhead_precision")}
+                        if scene.get("scene_profile") in OVERHEAD_PROFILES}
             if overhead:
                 # A missing optional model is a workstation issue. Keep the archive queued
                 # for this camera while the other cameras continue using the standard detector.

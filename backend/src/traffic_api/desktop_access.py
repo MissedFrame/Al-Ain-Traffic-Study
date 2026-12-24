@@ -321,7 +321,7 @@ def _describe(action, subject, data):
         return camera
     if action == "review.save":
         track, label = data.get("track_id"), data.get("label")
-        if type(track) is int and 0 < track < 2**63 and label in ("LV", "MV", "HV", "MC", "UNKNOWN"):
+        if type(track) is int and 0 < track < 2**63 and label in ("LV", "MV", "HV", "MC", "3W", "UNKNOWN"):
             result = f"{subject} · track {track} · {label}"
             # Record canonical evidence IDs only, never free-form analyst input.
             for identifier in ("shift_id", "session_id"):

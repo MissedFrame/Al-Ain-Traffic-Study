@@ -447,6 +447,8 @@ def parse_args(argv=None):
                         help="Overlap the production detector and downstream processing on this camera")
     parser.add_argument("--dense-precision", action="append", default=[], metavar="CAMERA",
                         help="Use the dense traffic classification and detector overlap trial")
+    parser.add_argument("--overhead-consensus", action="append", default=[], metavar="CAMERA",
+                        help="Try multi-view VisDrone classification for UVH-unmatched overhead vehicles")
     parser.add_argument("--overhead-precision", action="append", default=[], metavar="CAMERA",
                         help="Use the optional VisDrone overhead detector trial")
     parser.add_argument("--hsr-precision", action="append", default=[], metavar="CAMERA",
@@ -490,7 +492,7 @@ def parse_args(argv=None):
     if args.qualify and (not args.desktop or args.width != 1920 or args.fault):
         parser.error("Qualification requires a Full HD desktop pilot without deliberate outages.")
     profiles = (args.dense_recovery + args.hsr_precision + args.parallel_precision
-                + args.dense_precision + args.overhead_precision)
+                + args.dense_precision + args.overhead_precision + args.overhead_consensus)
     if profiles:
         available = {f"cam{i:02}" for i in range(1, max(args.levels) + 1)}
         if not args.analysis or args.batch_size != 1 or args.detector_backend != "openvino" or args.crossing_review:
@@ -532,6 +534,8 @@ def main():
             camera["scene_profile"] = "dense_precision"
         elif camera["camera_id"] in args.overhead_precision:
             camera["scene_profile"] = "overhead_precision"
+        elif camera["camera_id"] in args.overhead_consensus:
+            camera["scene_profile"] = "overhead_consensus"
         elif camera["camera_id"] in args.parallel_precision:
             camera["scene_profile"] = "parallel_precision"
     settings.update(capacity_profile=args.capacity_profile, compact_prepare=args.compact_prepare,
