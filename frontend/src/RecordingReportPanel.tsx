@@ -57,9 +57,20 @@ type AutomaticClassification = {state: 'unavailable' | 'unverified'} | {
   state: 'exploratory'; model_id: string; policy_id?: string; classes: Array<{name: AutomaticClass; count: number}>
   processing?: ClassificationProcessing
 }
+interface ReportingSchemeCode { code: string; label: string; count: number }
+interface AwaitingClientDefinition { captureClass: string; name: string; count: number; questionId: string; question: string }
+interface ReportingScheme {
+  scheme: string; name: string; status: string
+  codes: ReportingSchemeCode[]; awaitingDefinition: AwaitingClientDefinition[]; noCaptureClass: number
+}
+interface ReportingSchemes { state: 'available'; taxonomyVersion: string; taxonomySha256: string; total: number; schemes: ReportingScheme[] }
+interface RejectedReportingSchemes { state: 'rejected' }
+interface ReportingSchemesSource { value: unknown; automatic: AutomaticClassification | null; motorVehicleTracks: number }
+interface ClientClassListEstimatesProperties { value: ReportingSchemes | RejectedReportingSchemes }
 type Preview = {
   source_label: string; facts_mode: typeof observedFactsMode; facts_sha256: string; observed_facts_sha256: string; results_sha256: string | null
   scope: Scope; summary: Summary & {observed_frames: number}; jobs: Job[]; automatic_classification: AutomaticClassification | null
+  reporting_schemes: ReportingSchemes | RejectedReportingSchemes | null
 }
 type Position = { id: string; label: string; gate: GateDraft; setPoint(endpoint: keyof DraftGate, point: DraftPoint): void }
 
@@ -83,6 +94,7 @@ const fill = (part: number, whole: number) => ({'--ns-fill': whole > 0 ? Math.mi
 const newGate = (): GateDraft => ({ id: crypto.randomUUID(), start: [null, null], end: [null, null] })
 const isPoint = (value: DraftPoint): value is Point => value[0] !== null && value[1] !== null
 const isDigest = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+const isFilledText = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0
 
 function requireValue(condition: unknown): asserts condition {
   if (!condition) throw new Error('Invalid recording report response.')
@@ -222,6 +234,52 @@ function decodeAutomaticClassification(value: unknown, observedDigest: string, s
     ...(typeof value.policy_id === 'string' ? {policy_id: value.policy_id} : {}), ...(processing ? {processing} : {})}
 }
 
+function readReportingSchemes({value, automatic, motorVehicleTracks}: ReportingSchemesSource): ReportingSchemes {
+  requireValue(automatic?.state === 'exploratory' && isObject(value) && Object.keys(value).length === 4
+    && isFilledText(value.taxonomy_version) && isDigest(value.taxonomy_sha256) && Array.isArray(value.schemes)
+    && value.schemes.length > 0)
+  const total = count(value.total)
+  requireValue(total === motorVehicleTracks)
+  const schemes = value.schemes.map((scheme: unknown): ReportingScheme => {
+    requireValue(isObject(scheme) && isFilledText(scheme.scheme) && isFilledText(scheme.name)
+      && isFilledText(scheme.status) && Array.isArray(scheme.columns))
+    const codes: ReportingSchemeCode[] = []
+    const awaitingDefinition: AwaitingClientDefinition[] = []
+    let noCaptureClass: number | null = null
+    for (const column of scheme.columns as unknown[]) {
+      requireValue(isObject(column) && isFilledText(column.label) && noCaptureClass === null)
+      const amount = count(column.count)
+      if (column.kind === 'code') {
+        requireValue(isFilledText(column.code) && awaitingDefinition.length === 0)
+        codes.push({code: column.code, label: column.label, count: amount})
+      } else if (column.kind === 'awaiting_definition') {
+        requireValue(isFilledText(column.code) && isFilledText(column.question_id) && isFilledText(column.question))
+        awaitingDefinition.push({captureClass: column.code, name: column.label, count: amount,
+          questionId: column.question_id, question: column.question})
+      } else {
+        requireValue(column.kind === 'no_capture_class' && column.code === null)
+        noCaptureClass = amount
+      }
+    }
+    requireValue(noCaptureClass !== null && codes.length > 0
+      && new Set(codes.map((row) => row.code)).size === codes.length
+      && new Set(awaitingDefinition.map((row) => row.captureClass)).size === awaitingDefinition.length
+      && [...codes, ...awaitingDefinition].reduce((sum, row) => sum + row.count, noCaptureClass) === total)
+    return {scheme: scheme.scheme, name: scheme.name, status: scheme.status, codes, awaitingDefinition, noCaptureClass}
+  })
+  requireValue(new Set(schemes.map((scheme) => scheme.scheme)).size === schemes.length)
+  return {state: 'available', taxonomyVersion: value.taxonomy_version, taxonomySha256: value.taxonomy_sha256, total, schemes}
+}
+
+function decodeReportingSchemes(source: ReportingSchemesSource): ReportingSchemes | RejectedReportingSchemes | null {
+  if (source.value === undefined) return null
+  try {
+    return readReportingSchemes(source)
+  } catch {
+    return {state: 'rejected'}
+  }
+}
+
 function decodePreview(value: unknown, runId: string, range: Range): Preview {
   requireValue(isObject(value) && value.run_id === runId && typeof value.source_label === 'string'
     && value.facts_mode === observedFactsMode && isDigest(value.facts_sha256) && isDigest(value.observed_facts_sha256)
@@ -232,11 +290,14 @@ function decodePreview(value: unknown, runId: string, range: Range): Preview {
   requireValue(inRange(range, scope))
   const summary = decodeSummary(value.summary)
   requireValue(summary.observed_frames !== null)
+  const automatic = decodeAutomaticClassification(value.automatic_classification, value.observed_facts_sha256, summary, scope)
   return { source_label: value.source_label, facts_mode: value.facts_mode, facts_sha256: value.facts_sha256,
     observed_facts_sha256: value.observed_facts_sha256, results_sha256: value.results_sha256 ?? null,
     scope, summary: {...summary, observed_frames: summary.observed_frames},
     jobs: value.jobs.map((job) => decodeJob(job, runId)),
-    automatic_classification: decodeAutomaticClassification(value.automatic_classification, value.observed_facts_sha256, summary, scope) }
+    automatic_classification: automatic,
+    reporting_schemes: decodeReportingSchemes({value: value.reporting_schemes, automatic,
+      motorVehicleTracks: summary.motor_vehicle_tracks}) }
 }
 
 function canPinResults(preview: Preview): preview is Preview & {results_sha256: string} {
@@ -596,7 +657,7 @@ function MeasurementEditor({run, scopeKey, disabled, onMeasure}: {
   </details>
 }
 
-const fileLabels: Record<string, string> = {'report.pdf': 'Download PDF', 'study.xlsx': 'Download Excel', 'recording_summary.csv': 'Download summary CSV', 'tracks.csv': 'Download track CSV', 'recording_tracks.csv': 'Download track CSV', 'measurement_classes.csv': 'Download measurement class CSV', 'line_counts_by_minute.csv': 'Download per-minute count CSV', 'minute_coverage.csv': 'Download minute coverage CSV'}
+const fileLabels: Record<string, string> = {'report.pdf': 'Download PDF', 'study.xlsx': 'Download Excel', 'recording_summary.csv': 'Download summary CSV', 'tracks.csv': 'Download track CSV', 'recording_tracks.csv': 'Download track CSV', 'measurement_classes.csv': 'Download measurement class CSV', 'line_counts_by_minute.csv': 'Download per-minute count CSV', 'minute_coverage.csv': 'Download minute coverage CSV', 'automatic_reporting_classes.csv': 'Download client class estimate CSV'}
 
 function MeasurementResults({value}: {value: Metrics}) {
   function section(rows: Movement[], label:string) {
@@ -769,6 +830,47 @@ function AutomaticClassificationPilot({value}: {value: AutomaticClassification})
   </section>
 }
 
+function ClientClassListEstimates({value}: ClientClassListEstimatesProperties) {
+  const id = useId()
+  return <section aria-labelledby={id} className="ns-panel recording-results__panel">
+    <div className="recording-results__panel-head">
+      <div>
+        <span className="ns-eyebrow">Client class lists · model estimate</span>
+        <h3 id={id}>Model estimate in the draft client class lists</h3>
+      </div>
+      {value.state === 'available' && <StatusChip state="warning"
+        label={`Draft, ${[...new Set(value.schemes.map((scheme) => scheme.status))].join(', ')}`}/>}
+    </div>
+    {value.state === 'rejected' ? <p className="recording-results__empty">The client class list estimates could not be verified.</p> : <>
+      <p>Exploratory predictions for motor-vehicle-labeled tracks, regrouped into client class lists that the client has not confirmed. They are not operator-reviewed and not crossings. Never add them to operator-reviewed counts.</p>
+      {value.schemes.map((scheme) => {
+        const rows = [
+          ...scheme.codes.map((row) => ({key: `code:${row.code}`, code: row.code, label: row.label, detail: '', count: row.count})),
+          ...scheme.awaitingDefinition.map((row) => ({key: `awaiting:${row.captureClass}`, code: '—', count: row.count,
+            label: `Awaiting client definition: ${row.name}`, detail: `Open question ${row.questionId}: ${row.question}`})),
+          {key: 'no-capture-class', code: '—', label: 'No capture class', count: scheme.noCaptureClass,
+            detail: 'The model named no single vehicle type for the track.'},
+        ]
+        return <div key={scheme.scheme} className="recording-report__table-wrap"><table className="recording-report__table">
+          <caption>{scheme.name} · {scheme.status} · <code>{scheme.scheme}</code></caption>
+          <thead><tr><th scope="col">Code</th><th scope="col">Client class</th><th scope="col" className="recording-report__num">Tracks</th><th scope="col" className="recording-report__num">Share</th></tr></thead>
+          <tbody>
+            {rows.map((row) => <tr key={row.key}>
+              <td>{row.code}</td><th scope="row">{row.label}{row.detail && <><br/><span className="ns-muted">{row.detail}</span></>}</th>
+              <td className="recording-report__num">{formatNumber(row.count)}</td>
+              <td className="recording-report__num">{percent(row.count, value.total)}%</td>
+            </tr>)}
+            <tr><td/><th scope="row">Total</th><td className="recording-report__num">{formatNumber(value.total)}</td><td className="recording-report__num">100%</td></tr>
+          </tbody>
+        </table></div>
+      })}
+      <dl className="recording-results__meta">
+        <div><dt>Class list mapping</dt><dd><code>{value.taxonomyVersion}</code> <ShortHash value={value.taxonomySha256} label="class list mapping digest" chars={12}/></dd></div>
+      </dl>
+    </>}
+  </section>
+}
+
 const shadowClasses = [...studyClasses, 'UNKNOWN'] as const
 type ShadowCounts = Record<typeof shadowClasses[number], number>
 type ShadowStatus = {state: 'ready' | 'running' | 'failed' | 'unavailable'} | {
@@ -900,6 +1002,7 @@ export function RecordingResultsPanel({runId, onOpenReports}: {runId: string; on
         <p className="recording-report__source"><span className="ns-eyebrow">Source</span> {preview.source_label}</p>
         <RecordingFactsSummary preview={preview} />
         {preview.automatic_classification && <AutomaticClassificationPilot value={preview.automatic_classification} />}
+        {preview.reporting_schemes && <ClientClassListEstimates value={preview.reporting_schemes} />}
         {preview.automatic_classification?.state === 'exploratory' &&
           preview.automatic_classification.policy_id === 'uvh26_saved_track_v1' &&
           <ShadowComparison key={runId} runId={runId} trackCount={preview.summary.motor_vehicle_tracks} />}
@@ -1132,6 +1235,7 @@ export function RecordingReportPanel({run, pinnedResults, onReleasePin, onOpenRe
       </p>}
       <RecordingFactsSummary preview={preview} />
       {preview.automatic_classification && <AutomaticClassificationPilot value={preview.automatic_classification} />}
+      {preview.reporting_schemes && <ClientClassListEstimates value={preview.reporting_schemes} />}
       {!verifiedPreview && <p role="alert">Refresh the preview to verify the export snapshot.{' '}
         <button type="button" className="review-studio__secondary" disabled={busy || pending !== null} onClick={refreshPreview}>Refresh report preview</button>
       </p>}

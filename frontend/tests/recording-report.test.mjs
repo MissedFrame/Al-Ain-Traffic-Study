@@ -99,6 +99,72 @@ test('pilot classes require the same observed motor cohort and preserve genuine 
   }
 })
 
+test('client class lists are shown only when every column is accounted for and sums to the motor cohort', () => {
+  const automatic = {state: 'exploratory', model_id: 'google/siglip2-base-patch16-256', policy_id: 'zero_shot_track_v1',
+    observed_facts_sha256: preview.observed_facts_sha256, counts: {LV: 1498, MV: 0, HV: 35, MC: 0, UNKNOWN: 35}}
+  const pickup = {kind: 'awaiting_definition', code: 'PICKUP', label: 'Pickup', count: 98, question_id: 'pickup_class',
+    question: 'Is a pickup reported with cars or with light goods vehicles, and does cab type change the answer?'}
+  const none = {kind: 'no_capture_class', code: null, label: 'No capture class', count: 35}
+  const sevenClass = {scheme: 'itc-7-class-v1-draft', name: 'Seven classes reported for automatic counts', status: 'unverified',
+    columns: [{kind: 'code', code: '2', label: 'Cars and taxis', count: 1400},
+      {kind: 'code', code: '7', label: 'Articulated, three or more axles', count: 35}, pickup, none]}
+  const sixGroup = {scheme: 'itc-6-group-v1-draft', name: 'Six default groups unless otherwise agreed', status: 'unverified',
+    columns: [{kind: 'code', code: 'PASSENGER_CARS', label: 'Passenger cars', count: 1400},
+      {kind: 'code', code: 'HGV', label: 'Heavy goods vehicles', count: 35}, pickup, none]}
+  const block = {taxonomy_version: 'vehicle-capture-classes-v1-draft', taxonomy_sha256: 'b'.repeat(64), total: 1568,
+    schemes: [sevenClass, sixGroup]}
+  const read = (reporting_schemes, classification = automatic) => decodePreview(
+    {...preview, results_sha256: hash, automatic_classification: classification, reporting_schemes}, run, whole)
+
+  assert.equal(read(undefined).reporting_schemes, null)
+  const accepted = read(block)
+  const lists = accepted.reporting_schemes
+  assert.equal(lists.state, 'available')
+  assert.equal(lists.taxonomyVersion, 'vehicle-capture-classes-v1-draft')
+  assert.equal(lists.taxonomySha256, 'b'.repeat(64))
+  assert.equal(lists.total, 1568)
+  const sameRealm = (value) => JSON.parse(JSON.stringify(value))
+  assert.deepEqual(sameRealm(lists.schemes.map((scheme) => [scheme.scheme, scheme.name, scheme.status])),
+    [['itc-7-class-v1-draft', sevenClass.name, 'unverified'], ['itc-6-group-v1-draft', sixGroup.name, 'unverified']])
+  assert.deepEqual(sameRealm(lists.schemes[0].codes),
+    [{code: '2', label: 'Cars and taxis', count: 1400}, {code: '7', label: 'Articulated, three or more axles', count: 35}])
+  assert.deepEqual(sameRealm(lists.schemes[1].awaitingDefinition), [{captureClass: 'PICKUP', name: 'Pickup',
+    count: 98, questionId: 'pickup_class', question: pickup.question}])
+  assert.equal(lists.schemes[1].noCaptureClass, 35)
+  assert.equal(canPinResults(accepted), true)
+
+  const withColumns = (columns) => ({...block, schemes: [{...sevenClass, columns}, sixGroup]})
+  const [cars, articulated] = sevenClass.columns
+  for (const invalid of [
+    null,
+    {...block, total: 1567},
+    {...block, taxonomy_sha256: 'short'},
+    {...block, taxonomy_version: ' '},
+    {...block, schemes: []},
+    {...block, schemes: [sevenClass, sevenClass]},
+    {...block, schemes: [{...sevenClass, status: ''}, sixGroup]},
+    {...block, note: 'unexpected'},
+    withColumns([{...cars, count: 1401}, articulated, pickup, none]),
+    withColumns([{...cars, count: 1399.5}, articulated, pickup, none]),
+    withColumns([cars, articulated, pickup]),
+    withColumns([cars, articulated, {...pickup, count: 133}]),
+    withColumns([cars, articulated, none, pickup]),
+    withColumns([pickup, cars, articulated, none]),
+    withColumns([{...cars, count: 700}, {...cars, count: 735}, pickup, none]),
+    withColumns([cars, articulated, {...pickup, question: ''}, none]),
+    withColumns([cars, articulated, {...pickup, question_id: undefined}, none]),
+    withColumns([cars, articulated, pickup, {...none, code: 'NONE'}]),
+    withColumns([cars, articulated, {...pickup, kind: 'guessed'}, none]),
+  ]) {
+    const rejected = read(invalid)
+    assert.equal(rejected.reporting_schemes.state, 'rejected')
+    assert.equal('schemes' in rejected.reporting_schemes, false)
+    assert.equal(rejected.automatic_classification.state, 'exploratory')
+  }
+  assert.equal(read(block, {state: 'unavailable'}).reporting_schemes.state, 'rejected')
+  assert.equal(read(block, {...automatic, counts: {...automatic.counts, UNKNOWN: 34}}).reporting_schemes.state, 'rejected')
+})
+
 test('Revised and previous UVH-26 reports require valid processing evidence before export', () => {
   for (const policy_id of ['uvh26_revised_matching_v1', 'uvh26_query_aware_v1']) {
     const read = processing => decodePreview({ ...preview, results_sha256: hash, automatic_classification: {
