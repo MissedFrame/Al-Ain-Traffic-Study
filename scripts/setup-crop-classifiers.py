@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
@@ -16,19 +17,24 @@ sys.path.insert(0, str(ROOT))
 
 from classifier_benchmark.crop_classifiers import CHECKPOINTS  # noqa: E402
 from dataset_tools.validation import file_sha256  # noqa: E402
+from scripts.studio_recording_pilot import ZERO_SHOT_RUNTIME_MANIFEST  # noqa: E402
 from study_classification.zero_shot_scorer import ASSET_DIRECTORY, Checkpoint  # noqa: E402
 
 WINDOWS_PYTHON = ROOT / ".toolchain/python/cpython-3.12-windows-x86_64-none/python.exe"
 WINDOWS_UV = ROOT / ".toolchain/uv/uv.exe"
 PYTHON_VERSION = "3.12"
 TORCH_VERSION = "2.7.1"
+# PyAV loads first because the product's recording classifier needs both it and Torch in one process on Windows.
 RUNTIME_CHECK = (
-    "import sys; from PIL import Image; "
+    "import av, sys; from pathlib import Path; from PIL import Image; "
     "from classifier_benchmark.crop_classifiers import CHECKPOINTS, create_embedder; "
+    "from study_classification.recording_zero_shot import create_scorer; "
     "crop = Image.new('RGB', (96, 64)); "
-    "print({name: len(create_embedder(name, device=sys.argv[1]).encode([crop])[0]) for name in CHECKPOINTS})"
+    "print({name: len(create_embedder(name, device=sys.argv[1]).encode([crop])[0]) for name in CHECKPOINTS}); "
+    "print('zero-shot prompts scored:', len(create_scorer(Path.cwd(), sys.argv[1]).encode([crop])[0]))"
 )
 DEPENDENCIES = (
+    "av==13.0.0",
     "certifi==2026.11.20",
     "charset-normalizer==3.5.3",
     "cloudpickle==3.1.3",
@@ -137,6 +143,7 @@ def main() -> None:
         download_checkpoint(checkpoint)
     venv = prepare_runtime(arguments.device, uv=uv, python=python, windows=windows)
     subprocess.run(verification_command(venv, arguments.device, python=python, windows=windows), cwd=ROOT, check=True)
+    (ROOT / ZERO_SHOT_RUNTIME_MANIFEST).write_text(json.dumps({"schema_version": 1, "device": arguments.device}) + "\n")
     print(f"Crop classifier {arguments.device.upper()} runtime is ready at {venv}.")
 
 

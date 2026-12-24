@@ -509,7 +509,8 @@ class PrototypeRunController:
         self._import_model = None
         self._import_analysis_profile = None
         self._import_execution_profile = None
-        _require(classification_policy in (None, 'uvh26', 'uvh26_query_aware', 'uvh26_revised_matching') and
+        _require(classification_policy in (None, 'uvh26', 'uvh26_query_aware', 'uvh26_revised_matching',
+                                           'siglip2_zero_shot') and
                  (classification_policy is None or recording_imports is not None),
                  'invalid_recording_classification_policy')
         self._classification_policy = classification_policy

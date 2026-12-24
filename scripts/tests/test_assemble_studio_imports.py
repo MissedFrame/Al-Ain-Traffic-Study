@@ -415,6 +415,56 @@ class StudioProcessPolicyTests(unittest.TestCase):
             self.assertEqual(entry(), 0)
             score.assert_called_once()
 
+    def test_zero_shot_policy_needs_a_runtime_that_offers_it(self):
+        run = self.workspace / 'zero-shot-run'
+        run.mkdir()
+        manifest = b'{"recording_pilot_policy":"siglip2_zero_shot"}'
+        (run / 'manifest.json').write_bytes(manifest)
+        (run / 'status.json').write_text(json.dumps({'recording_pilot_policy': 'siglip2_zero_shot',
+            'run_manifest_sha256': sha256(manifest).hexdigest()}), encoding='utf-8')
+        check_policy = PILOT['recording_policy']
+        self.assertEqual(check_policy(run, PILOT['DEFAULT_UVH26_POLICY'], True), 'siglip2_zero_shot')
+        for offered in (False, None, 'yes'):
+            with self.subTest(offered=offered), self.assertRaisesRegex(ValueError, 'Zero-shot recording classification is unavailable'):
+                check_policy(run, PILOT['DEFAULT_UVH26_POLICY'], offered)
+        with self.assertRaisesRegex(ValueError, 'Zero-shot recording classification is unavailable'):
+            check_policy(run, PILOT['DEFAULT_UVH26_POLICY'])
+
+    def test_zero_shot_child_selects_its_device_and_requires_its_own_runtime(self):
+        project = self.workspace
+        runtime = project / 'scripts/studio_recording_pilot.py'
+        run_id = '10000000-0000-4000-8000-000000000003'
+        request_id = '20000000-0000-4000-8000-000000000004'
+        run = project / 'data/studio/runs' / run_id
+        run.mkdir(parents=True)
+        manifest = b'{"recording_pilot_policy":"siglip2_zero_shot"}'
+        (run / 'manifest.json').write_bytes(manifest)
+        (run / 'status.json').write_text(json.dumps({'recording_pilot_policy': 'siglip2_zero_shot',
+            'run_manifest_sha256': sha256(manifest).hexdigest()}), encoding='utf-8')
+        (run / f'.pilot-request-{request_id}.json').write_text('{"fixture": true}', encoding='utf-8')
+
+        def classify(run_path, trajectory, facts, repo_root, *, device):
+            self.assertEqual((run_path, repo_root, device), (run, project, 'cuda'))
+            self.assertEqual(trajectory.stem, 'a' * 64)
+            self.assertEqual(facts, {'fixture': True})
+            self.assertEqual(PILOT['os'].environ['CUDA_VISIBLE_DEVICES'], '0')
+            return {'payload': {'rows': [{'study_class': 'HV'}], 'policy': {'policy_id': 'zero_shot_track_v1'},
+                                'processing': {'scored_views': 5}}}
+
+        entry = PILOT['main']
+        with (patch.dict(entry.__globals__, {'__file__': str(runtime)}),
+              patch.dict(PILOT['os'].environ, {'CUDA_VISIBLE_DEVICES': '', 'ALAIN_ZERO_SHOT_DEVICE': 'cuda'}),
+              patch.object(sys, 'argv', [str(runtime), '--source-checkout', run_id, 'a' * 64, request_id]),
+              patch.object(sys, 'dont_write_bytecode', True), patch.object(sys, 'addaudithook'),
+              patch('study_classification.recording_zero_shot.run_observed_zero_shot', side_effect=classify) as score):
+            with patch.object(sys, 'prefix', str(project / '.toolchain/uvh26/.venv')):
+                with self.assertRaisesRegex(ValueError, 'isolated zero-shot recording classification runtime'):
+                    entry()
+            score.assert_not_called()
+            with patch.object(sys, 'prefix', str(project / '.toolchain/crop-classifiers/.venv')):
+                self.assertEqual(entry(), 0)
+            score.assert_called_once()
+
     def test_decoder_accepts_only_receipt_file_and_cpu_vector(self):
         worker, env = self.receipt()
         argv = self.policy['decode_argv'](self.source)

@@ -24,6 +24,8 @@ class LocalStudioClassificationTests(unittest.TestCase):
         self.trajectory = self.private / 'trajectory-cache' / ('a' * 64 + '.ndjson')
         self.tinyclip = environment_python(self.root / 'vision-openvino/.venv')
         self.uvh26 = environment_python(self.root / ASSET_DIRECTORY / '.venv')
+        self.zero_shot = environment_python(self.root / '.toolchain/crop-classifiers/.venv')
+        self.zero_shot_manifest = self.root / '.toolchain/studio-zero-shot-runtime.json'
         self.run_pilot = local_studio.pilot_runner(self.root, self.tinyclip, {'CUDA_VISIBLE_DEVICES': ''})
 
     def seal(self, policy):
@@ -51,6 +53,15 @@ class LocalStudioClassificationTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
 
+    def prepare_zero_shot(self, device):
+        from study_classification.zero_shot_scorer import SIGLIP2
+
+        for path in (self.zero_shot, self.zero_shot.parents[1] / 'pyvenv.cfg',
+                     *(SIGLIP2.directory(self.root) / name for name in SIGLIP2.files)):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        self.zero_shot_manifest.write_text(json.dumps({'schema_version': 1, 'device': device}), encoding='utf-8')
+
     def assert_launched(self, interpreter, device):
         facts = {'sealed': 'fixture'}
         with (patch.object(local_studio, 'python_command', side_effect=lambda p, args: [str(p), *args]) as command,
@@ -77,6 +88,53 @@ class LocalStudioClassificationTests(unittest.TestCase):
                 with self.subTest(policy=policy, device=device):
                     self.prepare_uvh26(device)
                     self.assert_launched(self.uvh26, device)
+
+    def test_zero_shot_runs_use_the_crop_classifier_runtime_and_its_device(self):
+        self.seal('siglip2_zero_shot')
+        self.prepare_uvh26('cuda')
+        self.prepare_tinyclip()
+        for device in ('cuda', 'cpu'):
+            with self.subTest(device=device):
+                self.prepare_zero_shot(device)
+                facts = {'sealed': 'fixture'}
+                with (patch.object(local_studio, 'python_command', side_effect=lambda p, args: [str(p), *args]) as command,
+                      patch.object(local_studio.subprocess, 'Popen') as launch,
+                      patch.object(local_studio, 'ProcessJob')):
+                    launch.return_value.__enter__.return_value.wait.return_value = 0
+                    self.run_pilot(self.run_directory, self.trajectory, facts, lambda: False)
+                self.assertEqual(command.call_args.args[0], self.zero_shot)
+                environment = launch.call_args.kwargs['env']
+                self.assertEqual(environment.get('ALAIN_ZERO_SHOT_DEVICE'), device)
+                self.assertNotIn('ALAIN_UVH26_DEVICE', environment)
+                self.assertEqual(list(self.run_directory.glob('.pilot-request-*.json')), [])
+
+    def test_missing_zero_shot_runtime_fails_even_with_other_classifiers_available(self):
+        self.seal('siglip2_zero_shot')
+        self.prepare_uvh26('cuda')
+        self.prepare_tinyclip()
+        with patch.object(local_studio.subprocess, 'Popen') as launch:
+            with self.assertRaisesRegex(RuntimeError, 'provision the zero-shot classifier'):
+                self.run_pilot(self.run_directory, self.trajectory, {}, lambda: False)
+            self.prepare_zero_shot('cuda')
+            self.zero_shot.unlink()
+            with self.assertRaisesRegex(RuntimeError, 'Zero-shot runtime is incomplete'):
+                self.run_pilot(self.run_directory, self.trajectory, {}, lambda: False)
+            self.zero_shot_manifest.write_text('{"schema_version": 1, "device": "mps"}')
+            with self.assertRaisesRegex(RuntimeError, 'receipt is invalid'):
+                self.run_pilot(self.run_directory, self.trajectory, {}, lambda: False)
+        launch.assert_not_called()
+
+    def test_new_recordings_use_uvh26_unless_the_setting_opts_in(self):
+        choose = local_studio.recording_classification_policy
+        self.assertEqual(choose(self.root, {}), 'uvh26_revised_matching')
+        self.assertEqual(choose(self.root, {'ALAIN_RECORDING_CLASSIFIER': 'uvh26_revised_matching'}),
+                         'uvh26_revised_matching')
+        with self.assertRaisesRegex(RuntimeError, 'ALAIN_RECORDING_CLASSIFIER must be'):
+            choose(self.root, {'ALAIN_RECORDING_CLASSIFIER': 'adaptive'})
+        with self.assertRaisesRegex(RuntimeError, 'provision the zero-shot classifier'):
+            choose(self.root, {'ALAIN_RECORDING_CLASSIFIER': 'siglip2_zero_shot'})
+        self.prepare_zero_shot('cuda')
+        self.assertEqual(choose(self.root, {'ALAIN_RECORDING_CLASSIFIER': 'siglip2_zero_shot'}), 'siglip2_zero_shot')
 
     def test_uvh26_interpreter_follows_the_host_layout(self):
         environment = self.root / ASSET_DIRECTORY / '.venv'

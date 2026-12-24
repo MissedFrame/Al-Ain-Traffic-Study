@@ -9,6 +9,7 @@ import unittest
 
 from traffic_api.recording_classification import (
     ADAPTIVE_PILOT_RECEIPT, PILOT_RECEIPT, UVH26_PILOT_RECEIPT, UVH26_QUERY_RECEIPT, UVH26_REVISED_RECEIPT,
+    ZERO_SHOT_RECEIPT,
     _ADAPTIVE_MODEL, _ADAPTIVE_POLICY, _PILOT_MODEL,
     automatic_classification, classification_snapshot,
 )
@@ -61,6 +62,70 @@ class RecordingClassificationTests(unittest.TestCase):
                 'policy': uvh26_policy(),
                 'rows': [{**self.payload['rows'][0], 'reason': 'consistent_track_votes'},
                          {**self.payload['rows'][1], 'reason': 'insufficient_independent_views'}]}
+
+    def zero_shot_payload(self):
+        from study_classification import zero_shot_policy
+        from study_classification.recording_zero_shot import zero_shot_model
+
+        adaptive = self.adaptive_payload()
+        self.run['recording_pilot_policy'] = 'siglip2_zero_shot'
+        return {**adaptive, 'schema_version': 6, 'model': zero_shot_model('cuda'), 'policy': zero_shot_policy.policy(),
+                'processing': {'scored_views': 9, 'model_load_ms': 4000, 'scoring_ms': 600},
+                'rows': [{**self.payload['rows'][0], 'study_class': 'MV', 'capture_class': 'VAN',
+                          'reason': 'highest_total_score'},
+                         {**self.payload['rows'][1], 'study_class': 'UNKNOWN', 'capture_class': None,
+                          'reason': 'typical_view_below_vehicle_floor'}]}
+
+    def test_verified_zero_shot_summary_names_its_model_and_policy(self):
+        zero_shot = self.zero_shot_payload()
+        saved = deepcopy(self.facts)
+        digest = self.write(zero_shot, filename=ZERO_SHOT_RECEIPT)
+        self.assertEqual(classification_snapshot(self.root, self.run, self.facts), (
+            {'state': 'exploratory', 'model_id': 'google/siglip2-base-patch16-256',
+             'policy_id': 'zero_shot_track_v1', 'observed_facts_sha256': 'd' * 64,
+             'counts': {'LV': 0, 'MV': 1, 'HV': 0, 'MC': 0, 'UNKNOWN': 1}}, digest))
+        self.assertEqual(self.facts, saved)
+
+    def test_zero_shot_accepts_an_open_capture_class_and_a_tie_inside_one_study_class(self):
+        zero_shot = self.zero_shot_payload()
+        zero_shot['rows'] = [{**zero_shot['rows'][0], 'study_class': 'LV', 'capture_class': None},
+                             {**zero_shot['rows'][1], 'capture_class': 'OTHER', 'reason': 'unmapped_vehicle_type'}]
+        self.write(zero_shot, filename=ZERO_SHOT_RECEIPT)
+        self.assertEqual(automatic_classification(self.root, self.run, self.facts)['counts'],
+                         {'LV': 1, 'MV': 0, 'HV': 0, 'MC': 0, 'UNKNOWN': 1})
+
+    def test_zero_shot_rejects_changed_model_policy_processing_and_rows(self):
+        zero_shot = self.zero_shot_payload()
+        first, second = zero_shot['rows']
+        for changes in ({'model': {**zero_shot['model'], 'revision': 'b' * 40}},
+                        {'model': {**zero_shot['model'], 'device': 'mps'}},
+                        {'policy': {**zero_shot['policy'], 'vehicle_score_floor': 0.5}},
+                        {'policy': {**zero_shot['policy'], 'prompts_sha256': 'b' * 64}},
+                        {'evidence': {**zero_shot['evidence'], 'raw_log_sha256': 'b' * 64}},
+                        {'processing': {**zero_shot['processing'], 'scored_views': 11}},
+                        {'processing': {**zero_shot['processing'], 'scoring_ms': 1.5}},
+                        {'processing': {'first_frames': 1}},
+                        {'rows': [{**first, 'capture_class': 'CAR'}, second]},
+                        {'rows': [{**first, 'capture_class': 'SEDAN'}, second]},
+                        {'rows': [{**first, 'reason': 'consistent_track_votes'}, second]},
+                        {'rows': [first, {**second, 'capture_class': 'VAN'}]},
+                        {'rows': [first, {**second, 'capture_class': 'OTHER'}]},
+                        {'rows': [{key: value for key, value in first.items() if key != 'capture_class'}, second]}):
+            with self.subTest(changes=changes):
+                self.write({**zero_shot, **changes}, filename=ZERO_SHOT_RECEIPT)
+                self.assertEqual(classification_snapshot(self.root, self.run, self.facts), (self.unavailable, None))
+
+    def test_zero_shot_receipt_and_policy_must_belong_together(self):
+        zero_shot = self.zero_shot_payload()
+        self.write(zero_shot, filename=ZERO_SHOT_RECEIPT)
+        for policy in ('uvh26_revised_matching', 'adaptive', None):
+            with self.subTest(policy=policy):
+                other = {**self.run, 'recording_pilot_policy': policy}
+                self.assertEqual(classification_snapshot(self.root, other, self.facts), (self.unavailable, None))
+        (self.root / ZERO_SHOT_RECEIPT).unlink()
+        self.write(self.uvh26_payload(), filename=UVH26_PILOT_RECEIPT)
+        self.run['recording_pilot_policy'] = 'siglip2_zero_shot'
+        self.assertEqual(classification_snapshot(self.root, self.run, self.facts), (self.unavailable, None))
 
     def test_verified_full_cohort_exposes_exploratory_classes_only(self):
         self.assertEqual(automatic_classification(self.root, self.run, self.facts), self.unavailable)

@@ -14,8 +14,13 @@ ADAPTIVE_PILOT_RECEIPT = 'automatic-classification-v2.json'
 UVH26_PILOT_RECEIPT = 'automatic-classification-v3.json'
 UVH26_QUERY_RECEIPT = 'automatic-classification-v4.json'
 UVH26_REVISED_RECEIPT = 'automatic-classification-v5.json'
-_RECEIPTS = (PILOT_RECEIPT, ADAPTIVE_PILOT_RECEIPT, UVH26_PILOT_RECEIPT, UVH26_QUERY_RECEIPT, UVH26_REVISED_RECEIPT)
-_UVH26_VERSIONS = {'uvh26': 3, 'uvh26_query_aware': 4, 'uvh26_revised_matching': 5}
+ZERO_SHOT_RECEIPT = 'automatic-classification-v6.json'
+_RECEIPTS = (PILOT_RECEIPT, ADAPTIVE_PILOT_RECEIPT, UVH26_PILOT_RECEIPT, UVH26_QUERY_RECEIPT, UVH26_REVISED_RECEIPT,
+             ZERO_SHOT_RECEIPT)
+_ZERO_SHOT_VERSION = 6
+_POLICY_VERSIONS = {'uvh26': 3, 'uvh26_query_aware': 4, 'uvh26_revised_matching': 5,
+                    'siglip2_zero_shot': _ZERO_SHOT_VERSION}
+_ROW_FIELDS = frozenset({'track_id', 'source_track_id', 'study_class', 'reason'})
 MAX_PILOT_TRACKS = 4096
 MAX_PILOT_BYTES = 1024 * 1024
 _CLASSES = (*STUDY_CLASSES, 'UNKNOWN')
@@ -77,6 +82,35 @@ def _read_pilot(directory, filename):
     return payload, payload_sha
 
 
+def _zero_shot_provenance(payload, cohort):
+    from study_classification import zero_shot_policy
+    from study_classification.recording_zero_shot import zero_shot_model
+
+    model, processing = payload['model'], payload['processing']
+    if (type(model) is not dict or model.get('device') not in ('cpu', 'cuda')
+            or model != zero_shot_model(model['device'])):
+        raise ValueError('Invalid zero-shot model provenance')
+    expected_policy = zero_shot_policy.policy()
+    if json.dumps(payload['policy'], sort_keys=True) != json.dumps(expected_policy, sort_keys=True):
+        raise ValueError('Invalid zero-shot policy provenance')
+    if (type(processing) is not dict or set(processing) != {'scored_views', 'model_load_ms', 'scoring_ms'}
+            or any(type(value) is not int or not 0 <= value <= 2**31 - 1 for value in processing.values())
+            or processing['scored_views'] > expected_policy['max_views_per_track'] * len(cohort)):
+        raise ValueError('Invalid zero-shot processing evidence')
+    return model['repository'], zero_shot_policy.REASONS, expected_policy['class_map']
+
+
+def _capture_class_agrees(row, class_map):
+    capture_class, study_class = row['capture_class'], row['study_class']
+    if capture_class is None:
+        return True
+    if type(capture_class) is not str or capture_class not in class_map:
+        return False
+    if study_class == 'UNKNOWN':
+        return row['reason'] == 'unmapped_vehicle_type' and class_map[capture_class] is None
+    return class_map[capture_class] == study_class
+
+
 def _classification_counts(payload, run, facts, cohort, *, version):
     fields = {'schema_version', *_RUN_FIELDS, 'observed_facts_sha256', 'scope', 'model', 'rows'}
     if version >= 2:
@@ -98,7 +132,11 @@ def _classification_counts(payload, run, facts, cohort, *, version):
         evidence = payload['evidence']
         if type(evidence) is not dict or evidence != facts.get('classification_evidence'):
             raise ValueError('Classification evidence does not bind to the observed recording')
-    if version >= 3:
+    row_fields, capture_class_map = _ROW_FIELDS, None
+    if version == _ZERO_SHOT_VERSION:
+        model_id, reasons, capture_class_map = _zero_shot_provenance(payload, cohort)
+        row_fields = _ROW_FIELDS | {'capture_class'}
+    elif version >= 3:
         from study_classification.recording_uvh26 import UVH26_MODEL, UVH26_REASONS, uvh26_policy, uvh26_review_flag
 
         if (type(model) is not dict or model.get('device') not in ('cpu', 'cuda')
@@ -138,16 +176,17 @@ def _classification_counts(payload, run, facts, cohort, *, version):
     remaining = dict(cohort)
     counts = dict.fromkeys(_CLASSES, 0)
     for row in rows:
-        if (type(row) is not dict or set(row) != {'track_id', 'source_track_id', 'study_class', 'reason'}
+        if (type(row) is not dict or set(row) != row_fields
                 or type(row['source_track_id']) is not int or type(row['track_id']) is not str
                 or row['study_class'] not in _CLASSES
-                or row['reason'] not in reasons[row['study_class']]):
+                or row['reason'] not in reasons[row['study_class']]
+                or (capture_class_map is not None and not _capture_class_agrees(row, capture_class_map))):
             raise ValueError('Invalid classification row for the observed motor cohort')
         identity = remaining.pop(row['source_track_id'], None)
         if identity is None or identity[0] != row['track_id']:
             raise ValueError('Invalid classification row for the observed motor cohort')
         study_class, reason, observed_label = row['study_class'], row['reason'], identity[1]
-        if version >= 3 and (uvh26_review_flag(observed_label, study_class)
+        if 3 <= version < _ZERO_SHOT_VERSION and (uvh26_review_flag(observed_label, study_class)
                              or (reason == 'car_to_heavy_vehicle' and observed_label != 'car')):
             raise ValueError('UVH-26 classification violates the vehicle family guard')
         counts[study_class] += 1
@@ -155,7 +194,7 @@ def _classification_counts(payload, run, facts, cohort, *, version):
               'observed_facts_sha256': facts['observed_facts_sha256']}
     if version >= 2:
         result['policy_id'] = policy['policy_id']
-    if version >= 4:
+    if 4 <= version < _ZERO_SHOT_VERSION:
         result['processing'] = processing
     return result
 
@@ -176,7 +215,7 @@ def classification_snapshot(directory, run, facts):
         if len(available) != 1:
             return unavailable
         version, filename = available[0]
-        if (version if version >= 3 else None) != _UVH26_VERSIONS.get(run.get('recording_pilot_policy')):
+        if (version if version >= 3 else None) != _POLICY_VERSIONS.get(run.get('recording_pilot_policy')):
             return unavailable
         payload, payload_sha = _read_pilot(directory, filename)
         return _classification_counts(payload, run, facts, cohort, version=version), payload_sha

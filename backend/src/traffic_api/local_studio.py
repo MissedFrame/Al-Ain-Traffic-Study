@@ -41,6 +41,7 @@ IMPORT_CAMERA = uuid5(SITE, 'recording-imports')
 LOCAL_MODEL_MANIFEST = Path('.toolchain/yolov8m-1280-local.json')
 CUDA_RUNTIME_MANIFEST = Path('.toolchain/studio-cuda-runtime.json')
 UVH26_RUNTIME_MANIFEST = Path('.toolchain/studio-uvh26-runtime.json')
+RECORDING_CLASSIFIER_SETTING = 'ALAIN_RECORDING_CLASSIFIER'
 
 
 def digest(path):
@@ -108,6 +109,38 @@ def uvh26_runtime(root):
     return interpreter, receipt['device']
 
 
+def zero_shot_runtime(root):
+    from scripts.studio_recording_pilot import ZERO_SHOT_RUNTIME, ZERO_SHOT_RUNTIME_MANIFEST
+    from study_classification.zero_shot_scorer import SIGLIP2
+
+    venv = root / ZERO_SHOT_RUNTIME
+    interpreter = environment_python(venv)
+    try:
+        receipt = json.loads((root / ZERO_SHOT_RUNTIME_MANIFEST).read_bytes())
+    except (FileNotFoundError, ValueError) as error:
+        raise RuntimeError('Run scripts/setup-crop-classifiers.py to provision the zero-shot classifier') from error
+    if (type(receipt) is not dict or receipt.keys() != {'schema_version', 'device'}
+            or type(receipt['schema_version']) is not int or receipt['schema_version'] != 1
+            or receipt['device'] not in ('cuda', 'cpu')):
+        raise RuntimeError('Zero-shot runtime receipt is invalid. Run scripts/setup-crop-classifiers.py again.')
+    required = (interpreter, venv / 'pyvenv.cfg', *(SIGLIP2.directory(root) / filename for filename in SIGLIP2.files))
+    if not all(path.is_file() for path in required):
+        raise RuntimeError('Zero-shot runtime is incomplete. Run scripts/setup-crop-classifiers.py again.')
+    return interpreter, receipt['device']
+
+
+def recording_classification_policy(root, environment):
+    """Return the classifier that newly imported recordings are sealed with: UVH-26 unless the setting opts in."""
+    from scripts.studio_recording_pilot import DEFAULT_UVH26_POLICY, ZERO_SHOT_POLICY
+
+    choice = environment.get(RECORDING_CLASSIFIER_SETTING, DEFAULT_UVH26_POLICY)
+    if choice not in (DEFAULT_UVH26_POLICY, ZERO_SHOT_POLICY):
+        raise RuntimeError(f'{RECORDING_CLASSIFIER_SETTING} must be {DEFAULT_UVH26_POLICY} or {ZERO_SHOT_POLICY}')
+    if choice == ZERO_SHOT_POLICY:
+        zero_shot_runtime(root)
+    return choice
+
+
 def _run_classification_child(argv, root, env, log_path, cancelled):
     with log_path.open('a', encoding='utf-8') as log:
         with subprocess.Popen(argv, cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=log,
@@ -146,7 +179,7 @@ def shadow_runner(root, environment):
 
 
 def pilot_runner(root, python, worker_env):
-    from scripts.studio_recording_pilot import DEFAULT_UVH26_POLICY, UVH26_POLICIES, recording_policy
+    from scripts.studio_recording_pilot import DEFAULT_UVH26_POLICY, UVH26_POLICIES, ZERO_SHOT_POLICY, recording_policy
 
     private = root / STUDIO_ROOT
     temporary = private / 'tmp'
@@ -156,10 +189,14 @@ def pilot_runner(root, python, worker_env):
                                 'HF_HUB_DISABLE_TELEMETRY': '1'}
 
     def run(run_directory, trajectory, facts, cancelled):
-        policy = recording_policy(run_directory, DEFAULT_UVH26_POLICY)
+        policy = recording_policy(run_directory, DEFAULT_UVH26_POLICY, zero_shot=True)
+        device = None
         if policy in UVH26_POLICIES:
             interpreter, device = uvh26_runtime(root)
             env = offline_env | {'ALAIN_UVH26_DEVICE': device}
+        elif policy == ZERO_SHOT_POLICY:
+            interpreter, device = zero_shot_runtime(root)
+            env = offline_env | {'ALAIN_ZERO_SHOT_DEVICE': device}
         else:
             if not ((private / 'tinyclip/model.safetensors').is_file() and
                     (root / '.toolchain/studio-pilot/transformers/__init__.py').is_file()):
@@ -173,7 +210,7 @@ def pilot_runner(root, python, worker_env):
         try:
             from study_classification.live_uvh_lock import gpu_reservation
             from contextlib import nullcontext
-            with gpu_reservation(root) if env.get('ALAIN_UVH26_DEVICE') == 'cuda' else nullcontext():
+            with gpu_reservation(root) if device == 'cuda' else nullcontext():
                 _run_classification_child(argv, root, env, run_directory / 'recording-pilot.log', cancelled)
         finally:
             request.unlink(missing_ok=True)
@@ -215,8 +252,6 @@ class RecordingExecutor:
 
 
 def create_local_studio(root):
-    from scripts.studio_recording_pilot import DEFAULT_UVH26_POLICY
-
     private = (root / STUDIO_ROOT).resolve()
     if private != root / STUDIO_ROOT:
         raise RuntimeError('Review Studio requires a private directory inside this checkout')
@@ -362,7 +397,8 @@ def create_local_studio(root):
         imported_command_factory=launch, imported_executor=executor, imported_command_validator=validate,
         imported_retention_adapter=retain, imported_model=recording_model, compress_recording_logs=True,
         imported_cpu_profile=(6, input_size, 1), imported_analysis_profile=analysis_profile,
-        import_execution_profile=execution, classification_policy=DEFAULT_UVH26_POLICY,
+        import_execution_profile=execution,
+        classification_policy=recording_classification_policy(root, os.environ),
     )
     live_id, live_weights, live_hash = live_model
     live = LiveRunController(session_factory=sessions, site_id=SITE, model_id=live_id, model_sha256=live_hash,
