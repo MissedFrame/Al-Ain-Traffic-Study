@@ -14,8 +14,9 @@ from urllib.request import urlopen
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from classifier_benchmark.crop_classifiers import ASSET_DIRECTORY, CHECKPOINTS, Checkpoint  # noqa: E402
+from classifier_benchmark.crop_classifiers import CHECKPOINTS  # noqa: E402
 from dataset_tools.validation import file_sha256  # noqa: E402
+from study_classification.zero_shot_scorer import ASSET_DIRECTORY, Checkpoint  # noqa: E402
 
 WINDOWS_PYTHON = ROOT / ".toolchain/python/cpython-3.12-windows-x86_64-none/python.exe"
 WINDOWS_UV = ROOT / ".toolchain/uv/uv.exe"

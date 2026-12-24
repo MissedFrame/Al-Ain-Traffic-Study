@@ -11,16 +11,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from classifier_benchmark import contract  # noqa: E402
-from classifier_benchmark.crop_classifiers import (  # noqa: E402
+from classifier_benchmark.crop_classifiers import encode_crops, zero_shot_predictions  # noqa: E402
+from dataset_tools.capture_classes import load_capture_taxonomy  # noqa: E402
+from study_classification.zero_shot_scorer import (  # noqa: E402
     DEFAULT_PROMPTS,
     SIGLIP_TEXT_TOKENS,
     ZERO_SHOT_SCORE_KIND,
     SiglipZeroShotScorer,
-    encode_crops,
     load_prompts,
-    zero_shot_predictions,
 )
-from dataset_tools.capture_classes import load_capture_taxonomy  # noqa: E402
 
 
 def main() -> None:
