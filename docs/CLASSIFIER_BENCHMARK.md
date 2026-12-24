@@ -41,7 +41,7 @@ Detection models run on full frames and need the UVH-26 runtime (`scripts/setup-
 | `uvh26-x` | `classifier_benchmark.detector_adapters:create_uvh26_x` |
 | `bmd45-x` | `classifier_benchmark.detector_adapters:create_bmd45_x` |
 
-Crop classifiers read the saved crops and answer in capture classes. They need `scripts/setup-crop-classifiers.py`.
+Crop classifiers read the saved crops and answer in capture classes. They need `scripts/setup-crop-classifiers.py`. The SigLIP 2 scorer and its prompt file are the product's own (`study_classification/zero_shot_scorer.py`), so a prompt change measured here is the change the `siglip2_zero_shot` recording policy would make.
 
 ```bash
 .toolchain/crop-classifiers/.venv/bin/python scripts/benchmark-run-crop-classifier.py \

@@ -13,6 +13,7 @@ The application was built on Windows. This page records what has been run on Lin
 | Offline file analysis (`vision/worker.py --input-file`) | Runs on the OpenVINO CPU environment |
 | Simulated camera with UVH-26 class estimates (`replay()` in `scripts/replay-live-analysis.py`) | Runs on a local file with CUDA; see below |
 | Classifier benchmark ([CLASSIFIER_BENCHMARK.md](CLASSIFIER_BENCHMARK.md)) | Runs: dataset build on the OpenVINO CPU environment, detectors and crop classifiers with CUDA |
+| Zero-shot recording classifier ([decision 0003](decisions/0003-zero-shot-recording-classifier.md)) | Runtime setup, model and decision run with CUDA; the sealed recording run is covered by unit tests only, because Review Studio does not start |
 | Backend, vision and tool unit tests | The suites touched so far pass; a full run has not been done |
 
 ## Prerequisites

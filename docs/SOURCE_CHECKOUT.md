@@ -108,6 +108,17 @@ review. Previously completed recordings show the original classifier and
 results. Use `--legacy-tinyclip` with setup to restore TinyCLIP assets for pending
 historical recordings. The live camera detector uses its YOLOv8n CPU profile.
 
+A second recording classifier can be chosen instead. It scores up to five crops
+of each saved track against text descriptions of the vehicle capture classes
+with SigLIP 2 and saves `automatic-classification-v6.json`, which also names
+the capture class of each track. Provision it once with
+`scripts/setup-crop-classifiers.py`, then start Review Studio with
+`ALAIN_RECORDING_CLASSIFIER=siglip2_zero_shot` in its environment. Without the
+setting new recordings keep UVH-26. A recording keeps the classifier it was
+imported with. [Decision 0003](decisions/0003-zero-shot-recording-classifier.md)
+gives the measurements and the limits; this classifier has not yet been run
+through Review Studio on Windows.
+
 ## Compare UVH-26 with saved TinyCLIP results
 
 Run **Set Up UVH-26 Benchmark** once in VS Code. It downloads and verifies the
