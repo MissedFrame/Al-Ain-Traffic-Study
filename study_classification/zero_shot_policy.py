@@ -21,6 +21,8 @@ CROP_MARGIN = 0.15
 # Chosen on the first benchmark clip only: non-vehicle tracks had a median SigLIP 2 score of at most 0.04
 # (31 of 32 below 0.005) and vehicles of at least 0.05, bar one car seen only as a roof at the picture edge.
 VEHICLE_SCORE_FLOOR = 0.02
+# A distant vehicle scores as low as road surface, so only the larger half of a track's crops says whether it is one.
+VEHICLE_FLOOR_VIEWS = 'larger_half_by_crop_area'
 REASONS = {**dict.fromkeys(CLASS_ORDER, frozenset({'highest_total_score'})),
            UNDECIDED: frozenset({'no_scored_views', 'typical_view_below_vehicle_floor', 'tied_study_classes',
                                  'unmapped_vehicle_type'})}
@@ -57,7 +59,8 @@ def policy():
             'view_score': ZERO_SHOT_SCORE_KIND, 'vote': 'sum_of_each_view_top_class_score',
             'max_views_per_track': MAX_VIEWS_PER_TRACK, 'track_span_per_view_us': TRACK_SPAN_PER_VIEW_US,
             'sufficient_short_side_px': SUFFICIENT_SHORT_SIDE_PX, 'min_edge_clearance_px': MIN_EDGE_CLEARANCE_PX,
-            'crop_margin': CROP_MARGIN, 'vehicle_score_floor': VEHICLE_SCORE_FLOOR}
+            'crop_margin': CROP_MARGIN, 'vehicle_score_floor': VEHICLE_SCORE_FLOOR,
+            'vehicle_floor_views': VEHICLE_FLOOR_VIEWS}
 
 
 class ViewChoice:
@@ -111,17 +114,25 @@ def _undecided(reason, capture_class=None):
     return {'study_class': UNDECIDED, 'capture_class': capture_class, 'reason': reason}
 
 
-def decide(view_scores):
-    """Return one track's study class, capture class and reason from its views' class scores.
+def larger_half(areas):
+    """Positions of the larger half of the views, the middle one included; equal areas keep the later views."""
+    return sorted(range(len(areas)), key=lambda position: (areas[position], position))[len(areas) // 2:]
+
+
+def decide(view_scores, view_areas):
+    """Return one track's study class, capture class and reason from its views' class scores and crop areas.
 
     Each view votes for its best class with that class's score. The scores are
     independent per class, so a track whose typical view is weak for every class
-    shows no vehicle and stays undecided.
+    shows no vehicle and stays undecided. The typical view is the median of the
+    larger half of the crops; every view still votes for the class.
     """
+    if len(view_scores) != len(view_areas):
+        raise ValueError('Every scored view needs its crop area')
     if not view_scores:
         return _undecided('no_scored_views')
     votes = [max(scores.items(), key=lambda item: item[1]) for scores in view_scores]
-    if median(score for _, score in votes) < VEHICLE_SCORE_FLOOR:
+    if median(votes[position][1] for position in larger_half(view_areas)) < VEHICLE_SCORE_FLOOR:
         return _undecided('typical_view_below_vehicle_floor')
     support = defaultdict(float)
     for capture_class, score in votes:

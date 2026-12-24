@@ -24,7 +24,7 @@ from study_classification.uvh26_detector import _merge_query_detections
 from study_classification.uvh26_matching import TrackMatch, _label_key, classify_track, match_frame, matching_policy
 from study_classification.uvh26_revised import compare_queries
 from study_classification.uvh26_shadow import QUERY_AWARE_POLICY_ID, REVISED_POLICY_ID, _decision
-from study_classification.zero_shot_policy import VEHICLE_SCORE_FLOOR
+from study_classification.zero_shot_policy import VEHICLE_SCORE_FLOOR, larger_half
 from vision.live_uvh import POLICY_ID as LIVE_POLICY_ID, _Track
 
 from .class_maps import ClassMap, resolve_candidates
@@ -272,16 +272,23 @@ def score_distribution(*, views: Sequence[ViewPrediction], class_map: ClassMap, 
     return _decide(_support(weighted_labels, class_map), 'highest_total_score_over_all_labels')
 
 
+def _box_area(box: Box | None) -> float:
+    return 0.0 if box is None else (box[2] - box[0]) * (box[3] - box[1])
+
+
 def score_weighted_with_vehicle_floor(*, views: Sequence[ViewPrediction], class_map: ClassMap, taxonomy: dict[str, Any],
                                       observed_label: str | None = None) -> Decision:
     """score_weighted, after rejecting a track whose typical view matches no class at all.
 
     It is meant for runs that score each class independently, where a view of road surface is weak for every
-    class. The median view decides, so one vehicle passing through a track of road surface does not rescue it.
+    class. The median of the larger half of the views decides, by the area of the tracked box: one vehicle passing
+    through a track of road surface does not rescue it, and a vehicle seen mostly from afar is not lost. Views
+    without a tracked box count as equally small.
     """
     if not views:
         return _abstain('no_views')
-    if median(view.score for view in views) < VEHICLE_SCORE_FLOOR:
+    areas = [_box_area(view.track_box) for view in views]
+    if median(views[position].score for position in larger_half(areas)) < VEHICLE_SCORE_FLOOR:
         return Decision(NOT_A_VEHICLE, frozenset(), 'typical_view_below_vehicle_floor')
     return score_weighted(views=views, class_map=class_map, taxonomy=taxonomy, observed_label=observed_label)
 

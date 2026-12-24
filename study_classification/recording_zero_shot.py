@@ -61,12 +61,12 @@ def _wanted_crops(trajectory, source, spans, cancelled):
 
 
 class CropVotes:
-    """Score the crops of the chosen views in batches and keep every track's view scores."""
+    """Score the crops of the chosen views in batches and keep every track's view scores and crop areas."""
 
     def __init__(self, scorer, cancelled=None):
         self.scorer, self.cancelled = scorer, cancelled
         self.label_space = list(dict.fromkeys(scorer.prompt_classes))
-        self.view_scores = defaultdict(list)
+        self.view_scores, self.view_areas = defaultdict(list), defaultdict(list)
         self.scored = 0
         self._pending = []
 
@@ -84,8 +84,9 @@ class CropVotes:
             rows = self.scorer.encode([image for _, image in self._pending])
             if len(rows) != len(self._pending):
                 raise ValueError('Scorer did not return one row per crop')
-            for (source_id, _), prompt_logits in zip(self._pending, rows, strict=True):
+            for (source_id, image), prompt_logits in zip(self._pending, rows, strict=True):
                 self.view_scores[source_id].append(class_scores(prompt_logits, self.scorer.prompt_classes, self.label_space))
+                self.view_areas[source_id].append(image.width * image.height)
             self.scored += len(self._pending)
         except InterruptedError:
             raise
@@ -97,10 +98,10 @@ class CropVotes:
             self._pending.clear()
 
 
-def track_decisions(motor, view_scores):
+def track_decisions(motor, view_scores, view_areas):
     rows = []
     for source_id, track in motor.items():
-        decision = zero_shot_policy.decide(view_scores.get(source_id, ()))
+        decision = zero_shot_policy.decide(view_scores.get(source_id, ()), view_areas.get(source_id, ()))
         rows.append({'source_track_id': source_id, 'track_id': track['track_id'], **decision})
     return rows
 
@@ -154,8 +155,8 @@ def run_observed_zero_shot(run_directory, trajectory, facts, repo_root, *, devic
     votes.flush()
     if votes.scored != chosen_views:
         raise ValueError('Native frame visitor did not score every chosen view')
-    payload = pilot._payload(run, fingerprint, scope, observed_sha, track_decisions(motor, votes.view_scores),
-                             RECEIPT_VERSION)
+    payload = pilot._payload(run, fingerprint, scope, observed_sha,
+                             track_decisions(motor, votes.view_scores, votes.view_areas), RECEIPT_VERSION)
     payload.update(model=zero_shot_model(device), policy=policy, evidence=evidence,
                    processing={'scored_views': votes.scored, 'model_load_ms': model_load_ms,
                                'scoring_ms': round((perf_counter() - started) * 1000)})

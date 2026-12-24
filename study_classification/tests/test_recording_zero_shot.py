@@ -136,6 +136,16 @@ class RecordingZeroShotTests(unittest.TestCase):
             self._run()
         self.assertEqual(json.loads(self.receipt.read_bytes()), result)
 
+    def test_the_votes_keep_the_area_of_every_scored_crop(self):
+        votes = zero_shot.CropVotes(self.scorer)
+        with self._native_frame() as image:
+            left = WIDTH // 10
+            votes.visit((7, (left, 0, left + 40, 30)), image)
+            votes.visit((7, (left, 0, left + 50, 300)), image)
+        votes.flush()
+        self.assertEqual(votes.view_areas[7], [1_200, 15_000])
+        self.assertEqual(len(votes.view_scores[7]), 2)
+
     def test_scores_five_views_spread_over_each_track(self):
         self._run()
         self.assertEqual(sorted(set(self.visited_pts)), [3864, 11520, 19200, 23040, 30720])

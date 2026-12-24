@@ -1,6 +1,7 @@
 """Each voting policy turns one track's views into a candidate set, a rejection or an abstention."""
 from __future__ import annotations
 
+from dataclasses import replace
 import random
 import unittest
 
@@ -392,16 +393,24 @@ class VehicleFloorPolicyTests(PolicyTestCase):
     def test_no_views_abstain(self):
         self.assertAbstains(self.decide('score_weighted_with_vehicle_floor', []), 'no_views')
 
+    def test_a_vehicle_seen_mostly_from_afar_keeps_its_class(self):
+        views = [replace(view, track_box=(0.5, 0.5, 0.5 + side, 0.5 + side))
+                 for view, side in zip(views_of(('CAR', 0.004), ('CAR', 0.003), ('CAR', 0.004), ('CAR', 0.8), ('CAR', 0.7)),
+                                       (0.01, 0.02, 0.03, 0.2, 0.3))]
+        self.assertClasses(self.decide('score_weighted_with_vehicle_floor', views, self.identity), {'CAR'})
+
     def test_the_product_reaches_the_same_study_class_from_the_same_view_scores(self):
         generator = random.Random(7)
         capture_codes = [item['code'] for item in self.taxonomy['classes']]
         for _ in range(500):
             view_scores = [{code: generator.choice((0.001, 0.01, 0.03, 0.2, 0.6, 0.9)) for code in capture_codes}
                            for _ in range(generator.randint(1, 6))]
+            sides = [generator.choice((0.02, 0.05, 0.1, 0.3)) for _ in view_scores]
             leaders = [max(scores.items(), key=lambda item: item[1]) for scores in view_scores]
-            decision = self.decide('score_weighted_with_vehicle_floor', views_of(*leaders), self.identity)
-            with self.subTest(leaders=leaders):
-                self.assertEqual(zero_shot_policy.decide(view_scores)['study_class'],
+            views = [replace(view, track_box=(0.5, 0.5, 0.5 + side, 0.5 + side)) for view, side in zip(views_of(*leaders), sides)]
+            decision = self.decide('score_weighted_with_vehicle_floor', views, self.identity)
+            with self.subTest(leaders=leaders, sides=sides):
+                self.assertEqual(zero_shot_policy.decide(view_scores, [side * side for side in sides])['study_class'],
                                  self.four_class(decision) or zero_shot_policy.UNDECIDED)
 
 
