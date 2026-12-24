@@ -14,12 +14,14 @@ from unittest.mock import Mock, patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from dataset_tools.capture_classes import NO_CAPTURE_CLASS, load_capture_taxonomy
 from study_tools.contracts import digest
 from traffic_api.live_frame_protocol import AnalysisBusy, AnalysisSlot
 from traffic_api.prototype_app import create_prototype_app
 from traffic_api.prototype_run_controller import PrototypeRunError
 from traffic_api.recording_classification import PILOT_RECEIPT, _PILOT_MODEL
 from traffic_api.remote_dashboard_server import DashboardIngress
+from traffic_api.reporting_schemes import reporting_schemes
 from traffic_api.studio_gateway import StudioGateway
 from traffic_api.study_store import StudyConflict
 
@@ -229,6 +231,43 @@ class RecordingReportWorkflowTests(unittest.TestCase):
         legacy_request = {key: value for key, value in request.items() if key != 'facts_mode'}
         self.assert_error(self.owner.post(REPORT_PATH + '/jobs', json=legacy_request), 409,
                           'recording_report_operation_conflict')
+
+    def test_preview_adds_client_class_lists_only_for_a_summary_with_capture_classes(self):
+        observed_route = REPORT_PATH + '?facts_mode=observed_v1'
+        unavailable = self.owner.get(observed_route).json()
+        self.assertNotIn('reporting_schemes', unavailable)
+        four_class = {'state': 'exploratory', 'model_id': 'iisc-aim/UVH-26/UVH-26-MV-RT-DETRv2-S.pth',
+                      'policy_id': 'uvh26_revised_matching_v1', 'observed_facts_sha256': 'd' * 64,
+                      'counts': {'LV': 1800, 'MV': 0, 'HV': 30, 'MC': 0, 'UNKNOWN': 7}}
+        capture_classes = [item['code'] for item in load_capture_taxonomy()['classes']]
+        zero_shot = {**four_class, 'model_id': 'google/siglip2-base-patch16-256', 'policy_id': 'zero_shot_track_v1',
+                     'capture_counts': {**dict.fromkeys(capture_classes, 0), 'CAR': 1700, 'PICKUP': 100,
+                                        'ARTICULATED_TRUCK': 30, NO_CAPTURE_CLASS: 7}}
+
+        def preview(classification):
+            with patch('traffic_api.recording_report_api.classification_snapshot',
+                       return_value=(classification, 'e' * 64)):
+                return self.owner.get(observed_route)
+
+        without_capture_classes = preview(four_class).json()
+        self.assertNotIn('reporting_schemes', without_capture_classes)
+        self.assertEqual(without_capture_classes['automatic_classification'], four_class)
+        self.assertEqual(without_capture_classes['results_sha256'], digest({
+            'schema_version': 1, 'facts_sha256': unavailable['facts_sha256'],
+            'automatic_classification': four_class, 'automatic_classification_receipt_sha256': 'e' * 64}))
+
+        with_capture_classes = preview(zero_shot).json()
+        self.assertEqual(with_capture_classes['automatic_classification'], zero_shot)
+        self.assertEqual(with_capture_classes['reporting_schemes'], reporting_schemes(zero_shot))
+        self.assertEqual(with_capture_classes['reporting_schemes']['total'],
+                         with_capture_classes['summary']['motor_vehicle_tracks'])
+        self.assertEqual(set(with_capture_classes) - set(without_capture_classes), {'reporting_schemes'})
+
+        fewer = {**zero_shot, 'counts': {**zero_shot['counts'], 'LV': 1799},
+                 'capture_counts': {**zero_shot['capture_counts'], 'CAR': 1699}}
+        self.assert_error(preview(fewer), 409, 'recording_report_reporting_classes_conflict')
+        self.assert_error(preview({**zero_shot, 'capture_counts': {**zero_shot['capture_counts'], 'CAR': 1699}}),
+                          409, 'recording_report_reporting_classes_conflict')
 
     def test_exact_results_reject_changed_pilot_receipt_with_same_totals_and_freeze_completed_job(self):
         self.run.update(session_id='c1000000-0000-4000-8000-000000000001', run_manifest_sha256='c' * 64)

@@ -22,6 +22,7 @@ from study_tools.prototype_reports import prototype_cell_encode
 from traffic_api.models import AnalysisSession, ModelVersion, OperatorReview, VehicleTrack
 from traffic_api.recording_measurements import (RecordingMeasurementCancelled, _MAX_LINE, _file_identity, _handle_signature,
     _owned_directory, _projection, _receipt, _uncancelled, _verify_closed)
+from traffic_api.reporting_schemes import reporting_schemes
 
 
 MOTOR_LABELS = ('car', 'motorcycle', 'bus', 'truck')
@@ -49,6 +50,7 @@ AUTOMATIC_CLASS_SCOPE = ('Pilot counts apply to selected motor-vehicle tracks. '
                          'Operator assignments and detector labels are reported separately.')
 AUTOMATIC_UNKNOWN = 'UNKNOWN counts tracks for which the pilot did not assign a study class.'
 AUTOMATIC_UNAVAILABLE = 'No verified pilot classification is available for this selection.'
+REPORTING_CLASS_COLUMNS = ('scheme', 'column_kind', 'code', 'label', 'count', 'question_id')
 
 
 class RecordingReportError(ValueError):
@@ -395,6 +397,12 @@ def _summary_rows(facts, source_label, provenance):
             if 'policy_id' in automatic:
                 rows.append(('Automatic classification policy', automatic['policy_id']))
             rows.extend((f'Automatic pilot class {name}', automatic['counts'][name]) for name in AUTOMATIC_CLASSES)
+            schemes = _reporting_schemes(provenance)
+            if schemes is not None:
+                rows += [('Automatic reporting classes taxonomy', schemes['taxonomy_version']),
+                         ('Automatic reporting classes taxonomy SHA-256', schemes['taxonomy_sha256'])]
+                rows.extend((f"Automatic reporting class list {scheme['scheme']}", scheme['status'])
+                            for scheme in schemes['schemes'])
         else:
             rows.append(('Automatic classification availability', AUTOMATIC_UNAVAILABLE))
     return rows
@@ -464,6 +472,11 @@ def _tables(facts, source_label, provenance, measurement, class_rows, minute_row
            _values(facts['tracks'], TRACK_COLUMNS))
     yield ('Track starts', 'track_starts.csv', INTERVAL_COLUMNS,
            _values(facts['intervals'], INTERVAL_COLUMNS))
+    schemes = _reporting_schemes(provenance)
+    if schemes is not None:
+        yield ('Automatic reporting classes', 'automatic_reporting_classes.csv', REPORTING_CLASS_COLUMNS,
+               [(scheme['scheme'], column['kind'], column['code'], column['label'], column['count'],
+                 column.get('question_id')) for scheme in schemes['schemes'] for column in scheme['columns']])
     if measurement is not None:
         summaries = measurement['summaries']
         yield ('Measured events', 'measurement_events.csv', EVENT_COLUMNS,
@@ -601,6 +614,16 @@ def _automatic(provenance):
     return provenance['automatic_classification'] if 'results_sha256' in provenance else None
 
 
+def _reporting_schemes(provenance):
+    automatic = _automatic(provenance)
+    if automatic is None:
+        return None
+    try:
+        return reporting_schemes(automatic)
+    except ValueError as error:
+        raise RecordingReportError('recording_report_reporting_classes_conflict') from error
+
+
 def _minute_counts(measurement):
     """Passages and turns per elapsed minute and study class; None where the minute was not fully observed."""
     coverage, summaries = measurement['coverage'], measurement['summaries']
@@ -671,6 +694,14 @@ def _notes(provenance, measurement):
         notes.append(f"Model estimate: exploratory automatic classification pilot ({automatic['model_id']}). "
                      f'{AUTOMATIC_CLASS_SCOPE} {AUTOMATIC_UNKNOWN}' if automatic['state'] == 'exploratory'
                      else f'Model estimate: {AUTOMATIC_UNAVAILABLE}')
+    schemes = _reporting_schemes(provenance)
+    if schemes is not None:
+        lists = ' and '.join(f"{scheme['scheme']} ({scheme['status']})" for scheme in schemes['schemes'])
+        notes.append('Model estimate in client class lists: motor-vehicle tracks from the exploratory automatic '
+                     f'classification pilot, regrouped by capture class into the draft client lists {lists}, '
+                     f"using taxonomy {schemes['taxonomy_version']}. They are not operator-reviewed and not crossings. "
+                     'A class the client has not defined is shown as awaiting client definition and is never '
+                     'assigned by guess. Never add these to operator-reviewed counts.')
     if measurement is not None:
         notes += ['Line passages count every stable crossing of a configured line, including return crossings. '
                   'They are not unique vehicles.',
@@ -748,6 +779,30 @@ def _sections(facts, provenance, measurement, class_rows, minute_rows):
                 note='Automatic classification pilot, exploratory: motor-vehicle tracks only. UNKNOWN: the pilot '
                      'assigned no study class. Never add these to operator-reviewed counts.',
                 weights=[135, 60, 60, 60, 60, 64, 60])
+            schemes = _reporting_schemes(provenance)
+            if schemes is not None:
+                tracks = schemes['total']
+                if tracks != motor:
+                    raise RecordingReportError('recording_report_reporting_classes_conflict')
+                for scheme in schemes['schemes']:
+                    awaiting = [column for column in scheme['columns'] if column['kind'] == 'awaiting_definition']
+                    rows = [(column['code'] if column['kind'] == 'code' else '',
+                             ('Awaiting client definition: ' if column['kind'] == 'awaiting_definition' else '')
+                             + column['label'], column['count'], _share(column['count'], tracks))
+                            for column in scheme['columns']]
+                    rows.append(('Total', '', tracks, _share(tracks, tracks)))
+                    add('counts', f"Model estimate, {scheme['status']} client list: {scheme['name']}",
+                        ('Code', 'Client class', 'Tracks', 'Share'), rows, bold=(len(rows) - 1,), numeric_from=2,
+                        weights=[1.5, 3.5, .9, .9],
+                        note=['Model estimate, not validated: automatic classification pilot, exploratory. Counts are '
+                              'motor-vehicle tracks, not operator-reviewed and not crossings. Never add these to '
+                              'operator-reviewed counts.',
+                              f"Client list {scheme['scheme']} is a draft with status {scheme['status']}: the client "
+                              'has not confirmed the list or said which list applies.',
+                              *(f"Awaiting client definition: {column['label']}. Open question "
+                                f"{column['question_id']}: {column['question']}" for column in awaiting),
+                              'No capture class: the pilot named no single vehicle type for the track '
+                              '(not a vehicle, undecided or tied).'])
 
     if measurement is not None:
         summaries = measurement['summaries']
@@ -938,6 +993,10 @@ def _pdf(destination, facts, source_label, provenance, measurement, header, sect
                ('Classification receipt SHA-256', provenance.get('automatic_classification_receipt_sha256'))]
     if automatic is not None and automatic['state'] == 'exploratory':
         entries += [('Pilot model', automatic['model_id']), ('Pilot policy', automatic.get('policy_id'))]
+        schemes = _reporting_schemes(provenance)
+        if schemes is not None:
+            entries += [('Reporting classes taxonomy', schemes['taxonomy_version']),
+                        ('Reporting classes taxonomy SHA-256', schemes['taxonomy_sha256'])]
     if measurement is not None:
         entries.append(('Measurement SHA-256', provenance['measurement_sha256']))
     if isinstance(provenance.get('refresh_source'), dict):

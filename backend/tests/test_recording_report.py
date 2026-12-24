@@ -18,6 +18,7 @@ from reportlab import rl_config
 from sqlalchemy import Column, MetaData, Table, create_engine, update
 from sqlalchemy.orm import sessionmaker
 
+from dataset_tools.capture_classes import DEFAULT_CAPTURE_TAXONOMY, NO_CAPTURE_CLASS, load_capture_taxonomy
 from test_recording_measurements import Fixture as TrajectoryFixture
 from traffic_api.models import AnalysisSession, ModelVersion, OperatorReview, VehicleTrack
 from traffic_api.recording_report import (OBSERVED_FACTS_MODE, ObservedRecordingFacts,
@@ -524,6 +525,129 @@ class RecordingReportTests(unittest.TestCase):
                         self.assertNotIn(b'Model estimate, not validated', pdf)
                         self.assertNotIn('Automatic pilot class UNKNOWN', csv_summary)
                         self.assertNotIn('Automatic pilot class UNKNOWN', xlsx_summary)
+
+    @patch.object(rl_config, 'pageCompression', 0)
+    def test_capture_classes_add_client_list_estimates_and_four_class_summaries_keep_the_package(self):
+        facts = recording_facts(self.sessions, self.run)
+        observed_hash = 'd' * 64
+        facts = {**facts, 'facts_mode': OBSERVED_FACTS_MODE, 'observed_facts_sha256': observed_hash,
+                 'summary': {**facts['summary'], 'observed_frames': 100}, 'results_sha256': 'a' * 64,
+                 'automatic_classification_receipt_sha256': 'c' * 64}
+        taxonomy = load_capture_taxonomy()
+        taxonomy_sha256 = hashlib.sha256(DEFAULT_CAPTURE_TAXONOMY.read_bytes()).hexdigest()
+        four_class = {'state': 'exploratory', 'model_id': 'iisc-aim/UVH-26/UVH-26-MV-RT-DETRv2-S.pth',
+                      'policy_id': 'uvh26_revised_matching_v1', 'observed_facts_sha256': observed_hash,
+                      'counts': {'LV': 1, 'MV': 0, 'HV': 1, 'MC': 0, 'UNKNOWN': 1},
+                      'processing': {'first_frames': 20, 'recovery_frames': 2, 'recovery_tracks': 1,
+                                     'model_load_ms': 100, 'first_ms': 120, 'recovery_ms': 30}}
+        capture_counts = {**dict.fromkeys((item['code'] for item in taxonomy['classes']), 0),
+                          'PICKUP': 1, 'ARTICULATED_TRUCK': 1, NO_CAPTURE_CLASS: 1}
+        zero_shot = {'state': 'exploratory', 'model_id': 'google/siglip2-base-patch16-256',
+                     'policy_id': 'zero_shot_track_v1', 'observed_facts_sha256': observed_hash,
+                     'counts': four_class['counts'], 'capture_counts': capture_counts}
+        four_class_files = {'report.pdf', 'study.xlsx', 'recording_summary.csv', 'tracks.csv', 'track_starts.csv',
+                            'notes.csv'}
+
+        def package(path, automatic):
+            manifest = write_recording_package(path, {**facts, 'automatic_classification': automatic},
+                                               source_label='Example recording', run=self.run)
+            with (path / 'recording_summary.csv').open(encoding='utf-8-sig', newline='') as handle:
+                summary = dict(list(csv.reader(handle))[1:])
+            with (path / 'notes.csv').open(encoding='utf-8-sig', newline='') as handle:
+                notes = [row['note'] for row in csv.DictReader(handle)]
+            book = load_workbook(path / 'study.xlsx', read_only=True)
+            try:
+                sheets = book.sheetnames
+                counts_sheet = [row for row in book['Counts'].values if any(cell is not None for cell in row)]
+            finally:
+                book.close()
+            return ({row['name'] for row in manifest['files']}, summary, notes, sheets, counts_sheet,
+                    (path / 'report.pdf').read_bytes())
+
+        with TemporaryDirectory() as work:
+            files, summary, notes, sheets, counts_sheet, pdf = package(Path(work) / 'four-class', four_class)
+            self.assertEqual(files, four_class_files)
+            self.assertFalse([metric for metric in summary if 'reporting' in metric.lower()])
+            self.assertFalse([note for note in notes if 'client' in note.lower()])
+            self.assertEqual(sheets, ['Summary', 'Counts', 'Tracks', 'Track starts', 'Notes', 'Provenance'])
+            self.assertEqual([row[0] for row in counts_sheet if isinstance(row[0], str)
+                              and row[0].startswith('Model estimate (')], ['Model estimate (not validated)'])
+            self.assertFalse([row for row in counts_sheet if 'client' in str(row[0]).lower()])
+            self.assertNotIn(b'Awaiting client definition', pdf)
+            self.assertNotIn(b'client list', pdf)
+            self.assertNotIn(b'Reporting classes taxonomy', pdf)
+
+            path = Path(work) / 'zero-shot'
+            files, summary, notes, sheets, counts_sheet, pdf = package(path, zero_shot)
+            self.assertEqual(files, four_class_files | {'automatic_reporting_classes.csv'})
+            self.assertEqual(sheets, ['Summary', 'Counts', 'Tracks', 'Track starts', 'Automatic reporting classes',
+                                      'Notes', 'Provenance'])
+            self.assertEqual(summary['Automatic reporting classes taxonomy'], taxonomy['version'])
+            self.assertEqual(summary['Automatic reporting classes taxonomy SHA-256'], taxonomy_sha256)
+            self.assertEqual(summary['Automatic reporting class list itc-7-class-v1-draft'], 'unverified')
+            self.assertEqual(summary['Automatic reporting class list itc-6-group-v1-draft'], 'unverified')
+            self.assertEqual(summary['Automatic pilot class LV'], '1')
+            client_notes = [note for note in notes if 'client' in note.lower()]
+            self.assertEqual(len(client_notes), 1)
+            for phrase in ('Model estimate', 'motor-vehicle tracks', 'draft', 'unverified',
+                           'Never add these to operator-reviewed counts', taxonomy['version']):
+                self.assertIn(phrase, client_notes[0])
+
+            with (path / 'automatic_reporting_classes.csv').open(encoding='utf-8-sig', newline='') as handle:
+                rows = list(csv.reader(handle))
+            self.assertEqual(rows[0], ['scheme', 'column_kind', 'code', 'label', 'count', 'question_id'])
+            motor_tracks = facts['summary']['motor_vehicle_tracks']
+            for scheme in ('itc-7-class-v1-draft', 'itc-6-group-v1-draft'):
+                columns = [row for row in rows[1:] if row[0] == scheme]
+                definition = taxonomy['reporting_schemes'][scheme]
+                self.assertEqual(sum(int(row[4]) for row in columns), motor_tracks)
+                self.assertEqual([row[2] for row in columns if row[1] == 'code'], list(definition['codes']))
+                self.assertIn([scheme, 'awaiting_definition', 'PICKUP', 'Pickup', '1', 'pickup_class'], columns)
+                self.assertEqual(columns[-1], [scheme, 'no_capture_class', '', 'No capture class', '1', ''])
+            self.assertEqual({row[0] for row in rows[1:]}, {'itc-7-class-v1-draft', 'itc-6-group-v1-draft'})
+            self.assertIn(['itc-7-class-v1-draft', 'code', '7', 'Articulated, three or more axles', '1', ''], rows)
+            self.assertIn(['itc-6-group-v1-draft', 'code', 'HGV', 'Heavy goods vehicles', '1', ''], rows)
+
+            headings = [row[0] for row in counts_sheet if isinstance(row[0], str)
+                        and row[0].startswith(('Model estimate (', 'Model estimate, unverified client list:'))]
+            self.assertEqual(headings, [
+                'Model estimate (not validated)',
+                'Model estimate, unverified client list: Seven classes reported for automatic counts',
+                'Model estimate, unverified client list: Six default groups unless otherwise agreed'])
+            first_cells = [row[0] for row in counts_sheet]
+            seven_class = counts_sheet[first_cells.index(headings[1]) + 1:first_cells.index(headings[2])]
+            self.assertEqual(seven_class[0][:4], ('Code', 'Client class', 'Tracks', 'Share'))
+            total = seven_class.index(next(row for row in seven_class if row[0] == 'Total'))
+            self.assertEqual(seven_class[total][2:4], (motor_tracks, 1))
+            self.assertEqual(sum(row[2] for row in seven_class[1:total]), motor_tracks)
+            self.assertEqual([row[:3] for row in seven_class[1:total] if row[2]],
+                             [('7', 'Articulated, three or more axles', 1), (None, 'Awaiting client definition: Pickup', 1),
+                              (None, 'No capture class', 1)])
+            sheet_notes = [row[0] for row in seven_class[total + 1:]]
+            self.assertTrue(sheet_notes[0].startswith('Model estimate, not validated'))
+            self.assertIn('Never add these to operator-reviewed counts', sheet_notes[0])
+            self.assertIn('itc-7-class-v1-draft is a draft with status unverified', sheet_notes[1])
+            self.assertEqual([note.split(':')[1].strip() for note in sheet_notes[2:5]],
+                             ['Pickup. Open question pickup_class',
+                              'Rigid truck, axle count not visible. Open question axles_not_visible',
+                              'Other motor vehicle. Open question other_vehicles'])
+            self.assertTrue(sheet_notes[5].startswith('No capture class:'))
+            for phrase in (b'(Model estimate, unverified client list: Seven classes reported for automatic counts)',
+                           b'(Model estimate, unverified client list: Six default groups unless otherwise agreed)',
+                           b'(Awaiting client definition: Pickup)', b'(No capture class)',
+                           b'(Model estimate, not validated: automatic classification pilot, exploratory.',
+                           b'Open question pickup_class'):
+                self.assertIn(phrase, pdf)
+            provenance_page = next(stream for stream in pdf.split(b'endstream')
+                                   if b'Data quality and provenance' in stream)
+            self.assertIn(b'(Reporting classes taxonomy SHA-256)', provenance_page)
+            self.assertIn(taxonomy_sha256.encode('ascii'), provenance_page)
+
+            uncovered = {**zero_shot, 'counts': {**zero_shot['counts'], 'LV': 0},
+                         'capture_counts': {**capture_counts, 'PICKUP': 0}}
+            with self.assertRaisesRegex(RecordingReportError, 'reporting_classes_conflict'):
+                write_recording_package(Path(work) / 'uncovered', {**facts, 'automatic_classification': uncovered},
+                                        source_label='Example recording', run=self.run)
 
     def test_measurement_class_counts_preserve_partial_coverage_and_valid_speed_samples(self):
         facts = recording_facts(self.sessions, self.run)

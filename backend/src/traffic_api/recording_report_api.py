@@ -30,6 +30,7 @@ from traffic_api.recording_measurements import _digest as _geometry_digest
 from traffic_api.recording_measurements import measure_recording, validate_measurement_config
 from traffic_api.recording_report import (COVERAGE_COLUMNS, EVENT_COLUMNS, OBSERVED_FACTS_MODE,
     ObservedRecordingFacts, RecordingReportError, recording_facts, write_recording_package)
+from traffic_api.reporting_schemes import reporting_schemes
 from traffic_api.study_package_jobs import PackageLease
 
 
@@ -136,6 +137,16 @@ def _results_digest(facts_sha, classification, receipt_sha):
     return digest({'schema_version': 1, 'facts_sha256': facts_sha,
                    'automatic_classification': classification,
                    'automatic_classification_receipt_sha256': receipt_sha})
+
+
+def _preview_reporting_schemes(classification, summary):
+    try:
+        schemes = reporting_schemes(classification)
+        if schemes is not None and schemes['total'] != summary['motor_vehicle_tracks']:
+            raise ValueError('Client class columns do not cover the motor-vehicle tracks')
+    except ValueError:
+        raise PrototypeRunError(409, 'recording_report_reporting_classes_conflict') from None
+    return schemes
 
 
 def _validate_result_manifest(job, manifest):
@@ -379,6 +390,9 @@ class RecordingReportJobs:
             result.update(facts_mode=mode, observed_facts_sha256=facts['observed_facts_sha256'],
                           intervals=facts['intervals'], results_sha256=results['results_sha256'],
                           automatic_classification=results['automatic_classification'])
+            schemes = _preview_reporting_schemes(results['automatic_classification'], facts['summary'])
+            if schemes is not None:
+                result['reporting_schemes'] = schemes
         return result
 
     def _results(self, run, facts):
