@@ -2,6 +2,8 @@
 
 Status: accepted as an opt-in, 24 December 2026. It is off by default. The accuracy figures below are scored against a second labeller that is an AI and not the owner; they are provisional until the owner's label sheet is scored.
 
+The two benchmark clips were tracked with the live-camera settings (YOLOv8n at 640 input), not with the YOLOv8m at 1280 input that a fully set-up Review Studio uses for imported recordings. Every figure below is on those tracks and has to be measured again on the recording configuration.
+
 ## Decision
 
 A recording can be sealed with a new classification policy, `siglip2_zero_shot`. For that policy the recording classifier does not run a second detector. It cuts up to five crops of each saved motor track from the retained video, scores every crop against text descriptions of the eleven capture classes with a frozen SigLIP 2 model, and decides the track from those scores. The result is published as `automatic-classification-v6.json`, with the capture class of every track beside its study class.

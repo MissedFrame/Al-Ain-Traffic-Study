@@ -14,7 +14,9 @@ The product's own path from a recording to classified tracks runs through Review
 
 Storing raw labels separates three questions that are otherwise tangled: whether the model sees the right thing, whether the class map reads its labels correctly, and whether the voting rule combines views well. A class map or a voting policy can be changed and rescored in seconds on a stored run. The first dataset showed why this matters: production leaves the label `MUV` unmapped and abstains on every track it dominates, which is a mapping fault and not a model fault.
 
-Tracks come from the product's detector and tracker with its default settings, so the benchmark measures the classifier on the tracks the product would really hand it, including tracks that are not vehicles and vehicles split across several tracks.
+Tracks come from the product's detector and tracker, so the benchmark measures the classifier on tracks of the kind the product hands it, including tracks that are not vehicles and vehicles split across several tracks.
+
+Correction, 24 December 2026: the first datasets were built with the live-camera settings (YOLOv8n at 640 input, tracker profile `standard`). A fully set-up Review Studio tracks an imported recording with YOLOv8m at 1280 input and the tracker profile `confirmed-relative-center`. Figures from those datasets therefore describe the live configuration, and the recording configuration has not been measured yet.
 
 ## What it fixes in place
 
