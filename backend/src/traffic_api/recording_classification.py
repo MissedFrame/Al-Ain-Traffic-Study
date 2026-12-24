@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 
+from dataset_tools.capture_classes import NO_CAPTURE_CLASS
 from dataset_tools.paths import safe_file
 from traffic_api.recording_measurements import _file_identity, _handle_signature
 from traffic_api.recording_report import MOTOR_LABELS, STUDY_CLASSES
@@ -132,10 +133,11 @@ def _classification_counts(payload, run, facts, cohort, *, version):
         evidence = payload['evidence']
         if type(evidence) is not dict or evidence != facts.get('classification_evidence'):
             raise ValueError('Classification evidence does not bind to the observed recording')
-    row_fields, capture_class_map = _ROW_FIELDS, None
+    row_fields, capture_class_map, capture_counts = _ROW_FIELDS, None, None
     if version == _ZERO_SHOT_VERSION:
         model_id, reasons, capture_class_map = _zero_shot_provenance(payload, cohort)
         row_fields = _ROW_FIELDS | {'capture_class'}
+        capture_counts = dict.fromkeys((*capture_class_map, NO_CAPTURE_CLASS), 0)
     elif version >= 3:
         from study_classification.recording_uvh26 import UVH26_MODEL, UVH26_REASONS, uvh26_policy, uvh26_review_flag
 
@@ -190,12 +192,16 @@ def _classification_counts(payload, run, facts, cohort, *, version):
                              or (reason == 'car_to_heavy_vehicle' and observed_label != 'car')):
             raise ValueError('UVH-26 classification violates the vehicle family guard')
         counts[study_class] += 1
+        if capture_counts is not None:
+            capture_counts[NO_CAPTURE_CLASS if row['capture_class'] is None else row['capture_class']] += 1
     result = {'state': 'exploratory', 'model_id': model_id, 'counts': counts,
               'observed_facts_sha256': facts['observed_facts_sha256']}
     if version >= 2:
         result['policy_id'] = policy['policy_id']
     if 4 <= version < _ZERO_SHOT_VERSION:
         result['processing'] = processing
+    if capture_counts is not None:
+        result['capture_counts'] = capture_counts
     return result
 
 

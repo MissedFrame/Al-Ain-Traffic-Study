@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from dataset_tools.capture_classes import (
-    DEFAULT_CAPTURE_TAXONOMY, load_capture_taxonomy, reporting_code,
+    DEFAULT_CAPTURE_TAXONOMY, NO_CAPTURE_CLASS, load_capture_taxonomy, reporting_code, scheme_counts,
 )
 
 ITC_SEVEN_CLASS = 'itc-7-class-v1-draft'
@@ -86,6 +86,80 @@ class CaptureTaxonomyValidationTests(unittest.TestCase):
         self.taxonomy['classes'].append(copy.deepcopy(self.taxonomy['classes'][0]))
         with self.rejected('Duplicate capture class'):
             load_capture_taxonomy(self.path)
+
+    def test_rejects_a_capture_code_reserved_for_tracks_without_a_capture_class(self):
+        self.taxonomy['classes'][0]['code'] = NO_CAPTURE_CLASS
+        with self.rejected('reserved'):
+            load_capture_taxonomy(self.path)
+
+
+class SchemeCountTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.taxonomy = load_capture_taxonomy()
+
+    def setUp(self):
+        self.capture_counts = {'MOTORCYCLE': 3, 'CAR': 40, 'PICKUP': 7, 'VAN': 5, 'MINIBUS': 2, 'BUS': 1,
+                               'RIGID_TRUCK_2_AXLE': 4, 'RIGID_TRUCK_3_PLUS_AXLE': 6,
+                               'RIGID_TRUCK_AXLES_NOT_VISIBLE': 8, 'ARTICULATED_TRUCK': 9, 'OTHER': 10,
+                               NO_CAPTURE_CLASS: 11}
+
+    def columns_total(self, counts):
+        return (sum(counts['codes'].values()) + sum(entry['count'] for entry in counts['awaiting_definition'])
+                + counts['no_capture_class'])
+
+    def test_every_scheme_keeps_the_total_and_drops_no_track(self):
+        for scheme in self.taxonomy['reporting_schemes']:
+            with self.subTest(scheme=scheme):
+                counts = scheme_counts(self.taxonomy, scheme=scheme, capture_counts=self.capture_counts)
+                self.assertEqual(counts['total'], 106)
+                self.assertEqual(self.columns_total(counts), 106)
+                self.assertEqual(counts['no_capture_class'], 11)
+                self.assertEqual(list(counts['codes']), list(self.taxonomy['reporting_schemes'][scheme]['codes']))
+
+    def test_seven_class_list_groups_buses_and_leaves_open_classes_out_of_every_code(self):
+        counts = scheme_counts(self.taxonomy, scheme=ITC_SEVEN_CLASS, capture_counts=self.capture_counts)
+        self.assertEqual(counts['codes'], {'1': 3, '2': 40, '3': 5, '4': 3, '5': 4, '6': 6, '7': 9})
+        self.assertEqual([(entry['capture_class'], entry['count'], entry['question_id'])
+                          for entry in counts['awaiting_definition']],
+                         [('PICKUP', 7, 'pickup_class'), ('RIGID_TRUCK_AXLES_NOT_VISIBLE', 8, 'axles_not_visible'),
+                          ('OTHER', 10, 'other_vehicles')])
+
+    def test_pickup_awaits_its_open_question_in_both_client_lists(self):
+        question = next(item['question'] for item in self.taxonomy['open_questions'] if item['id'] == 'pickup_class')
+        for scheme in (ITC_SEVEN_CLASS, ITC_SIX_GROUP):
+            with self.subTest(scheme=scheme):
+                counts = scheme_counts(self.taxonomy, scheme=scheme, capture_counts=self.capture_counts)
+                self.assertEqual(counts['awaiting_definition'][0],
+                                 {'capture_class': 'PICKUP', 'name': 'Pickup', 'count': 7,
+                                  'question_id': 'pickup_class', 'question': question})
+
+    def test_awaiting_columns_stay_present_at_zero_and_missing_classes_count_as_zero(self):
+        counts = scheme_counts(self.taxonomy, scheme=ITC_SIX_GROUP, capture_counts={'CAR': 2})
+        self.assertEqual(counts['codes'], {'MOTORCYCLES': 0, 'PASSENGER_CARS': 2, 'BUSES': 0, 'HGV': 0, 'LGV': 0,
+                                           'OTHER': 0})
+        self.assertEqual([(entry['capture_class'], entry['count'], entry['question_id'])
+                          for entry in counts['awaiting_definition']],
+                         [('PICKUP', 0, 'pickup_class'), ('RIGID_TRUCK_2_AXLE', 0, 'two_axle_rigid_group'),
+                          ('RIGID_TRUCK_AXLES_NOT_VISIBLE', 0, 'two_axle_rigid_group')])
+        self.assertEqual((counts['no_capture_class'], counts['total']), (0, 2))
+
+    def test_four_class_scheme_reproduces_the_study_class_counts_of_mapped_classes(self):
+        counts = scheme_counts(self.taxonomy, scheme=LEGACY_FOUR_CLASS, capture_counts=self.capture_counts)
+        self.assertEqual(counts['codes'], {'LV': 47, 'MV': 7, 'HV': 28, 'MC': 3})
+        self.assertEqual([(entry['capture_class'], entry['count']) for entry in counts['awaiting_definition']],
+                         [('OTHER', 10)])
+
+    def test_rejects_unknown_keys_schemes_and_counts_that_are_not_whole_numbers(self):
+        for scheme, capture_counts, pattern in (
+                (ITC_SEVEN_CLASS, {**self.capture_counts, 'SEDAN': 1}, 'Unknown capture class'),
+                (ITC_SEVEN_CLASS, {**self.capture_counts, 'LV': 1}, 'Unknown capture class'),
+                ('itc-9-class', self.capture_counts, 'Unknown reporting scheme'),
+                (ITC_SEVEN_CLASS, {**self.capture_counts, 'CAR': -1}, 'whole number'),
+                (ITC_SEVEN_CLASS, {**self.capture_counts, 'CAR': 1.0}, 'whole number'),
+                (ITC_SEVEN_CLASS, {**self.capture_counts, 'CAR': True}, 'whole number')):
+            with self.subTest(scheme=scheme, pattern=pattern), self.assertRaisesRegex(ValueError, pattern):
+                scheme_counts(self.taxonomy, scheme=scheme, capture_counts=capture_counts)
 
 
 if __name__ == '__main__':

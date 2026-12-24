@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+from dataset_tools.capture_classes import NO_CAPTURE_CLASS, load_capture_taxonomy
 from traffic_api.recording_classification import (
     ADAPTIVE_PILOT_RECEIPT, PILOT_RECEIPT, UVH26_PILOT_RECEIPT, UVH26_QUERY_RECEIPT, UVH26_REVISED_RECEIPT,
     ZERO_SHOT_RECEIPT,
@@ -76,6 +77,10 @@ class RecordingClassificationTests(unittest.TestCase):
                          {**self.payload['rows'][1], 'study_class': 'UNKNOWN', 'capture_class': None,
                           'reason': 'typical_view_below_vehicle_floor'}]}
 
+    def capture_counts(self, **counted):
+        capture_classes = [item['code'] for item in load_capture_taxonomy()['classes']]
+        return {**dict.fromkeys((*capture_classes, NO_CAPTURE_CLASS), 0), **counted}
+
     def test_verified_zero_shot_summary_names_its_model_and_policy(self):
         zero_shot = self.zero_shot_payload()
         saved = deepcopy(self.facts)
@@ -83,8 +88,25 @@ class RecordingClassificationTests(unittest.TestCase):
         self.assertEqual(classification_snapshot(self.root, self.run, self.facts), (
             {'state': 'exploratory', 'model_id': 'google/siglip2-base-patch16-256',
              'policy_id': 'zero_shot_track_v1', 'observed_facts_sha256': 'd' * 64,
-             'counts': {'LV': 0, 'MV': 1, 'HV': 0, 'MC': 0, 'UNKNOWN': 1}}, digest))
+             'counts': {'LV': 0, 'MV': 1, 'HV': 0, 'MC': 0, 'UNKNOWN': 1},
+             'capture_counts': self.capture_counts(VAN=1, NO_CAPTURE_CLASS=1)}, digest))
         self.assertEqual(self.facts, saved)
+
+    def test_zero_shot_capture_counts_name_every_capture_class_and_cover_the_cohort(self):
+        self.write(self.zero_shot_payload(), filename=ZERO_SHOT_RECEIPT)
+        capture_counts = automatic_classification(self.root, self.run, self.facts)['capture_counts']
+        self.assertEqual(list(capture_counts),
+                         [*(item['code'] for item in load_capture_taxonomy()['classes']), NO_CAPTURE_CLASS])
+        self.assertEqual(sum(capture_counts.values()), self.facts['summary']['motor_vehicle_tracks'])
+
+    def test_zero_shot_counts_a_tie_without_a_capture_class_and_keeps_an_unmapped_vehicle_as_other(self):
+        zero_shot = self.zero_shot_payload()
+        zero_shot['rows'] = [{**zero_shot['rows'][0], 'study_class': 'LV', 'capture_class': None},
+                             {**zero_shot['rows'][1], 'capture_class': 'OTHER', 'reason': 'unmapped_vehicle_type'}]
+        self.write(zero_shot, filename=ZERO_SHOT_RECEIPT)
+        summary = automatic_classification(self.root, self.run, self.facts)
+        self.assertEqual(summary['counts'], {'LV': 1, 'MV': 0, 'HV': 0, 'MC': 0, 'UNKNOWN': 1})
+        self.assertEqual(summary['capture_counts'], self.capture_counts(OTHER=1, NO_CAPTURE_CLASS=1))
 
     def test_zero_shot_accepts_an_open_capture_class_and_a_tie_inside_one_study_class(self):
         zero_shot = self.zero_shot_payload()
@@ -201,6 +223,7 @@ class RecordingClassificationTests(unittest.TestCase):
         result = automatic_classification(self.root, self.run, self.facts)
         self.assertEqual(result['policy_id'], 'uvh26_query_aware_v1')
         self.assertEqual(result['processing'], processing)
+        self.assertEqual(set(result), {'state', 'model_id', 'policy_id', 'observed_facts_sha256', 'counts', 'processing'})
         self.assertEqual(automatic_classification(self.root, {**self.run, 'recording_pilot_policy': 'uvh26'},
                                                   self.facts), self.unavailable)
         for changes in ({'first_frames': 39}, {'recovery_tracks': 0}, {'recovery_ms': -1}, {'model_load_ms': True}):
@@ -235,6 +258,7 @@ class RecordingClassificationTests(unittest.TestCase):
         self.assertEqual(result['policy_id'], 'uvh26_revised_matching_v1')
         self.assertEqual(result['processing'], processing)
         self.assertEqual(result['counts']['UNKNOWN'], 1)
+        self.assertEqual(set(result), {'state', 'model_id', 'policy_id', 'observed_facts_sha256', 'counts', 'processing'})
         for sealed in ('uvh26', 'uvh26_query_aware'):
             run = {**self.run, 'recording_pilot_policy': sealed}
             self.assertEqual(automatic_classification(self.root, run, self.facts), self.unavailable)
