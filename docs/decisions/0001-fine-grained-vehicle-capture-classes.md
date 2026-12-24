@@ -28,7 +28,7 @@ Axle count is often unreadable from an elevated or head-on view. `RIGID_TRUCK_AX
 
 Rigid trucks with three axles and with four or more share one capture class. If the client assigns four-axle rigid trucks elsewhere, that class must be split and its examples relabelled. The question is listed in the taxonomy so the risk is visible.
 
-The client lists come from search excerpts of unofficial copies of ADG 39/2024; the official text was not retrievable. Both schemes are marked `unverified`, and six of their mappings are `null`. Reports in those schemes stay blocked until the definitions are confirmed, which is the intended behaviour.
+The client lists come from search excerpts of unofficial copies of ADG 39/2024; the official text was not retrievable. Both schemes are marked `unverified`, and six of their mappings are `null`. A submission in those schemes stays blocked until the definitions are confirmed, which is the intended behaviour. Record 0004 later allowed the recording report to show both lists as draft model estimates, with every undefined class in a row of its own.
 
 The existing code still assumes four classes: `training_tools.CLASS_ORDER`, the UVH-26 class map in `study_classification/uvh26_matching.py`, the classification bundle check in `study_classification/bundle.py`, the CVAT label template in `dataset_tools/annotation.py`, and `mapping.video_classes` in the survey plan. This record changes none of them. Each is migrated when the step that needs it is built, with the four-class scheme kept as a supported output throughout.
 
