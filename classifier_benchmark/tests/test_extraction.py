@@ -1,12 +1,15 @@
 """The dataset builder turns stage-one observations into a manifest the same way every time."""
 from __future__ import annotations
 
+from fractions import Fraction
 import hashlib
 import json
 from pathlib import Path
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from classifier_benchmark import contract, extraction
 from study_classification.uvh26_matching import matching_policy
@@ -17,6 +20,16 @@ FRAME_RATE = 30
 TICKS_PER_FRAME = 512
 LONG_CAR, SHORT_CAR, PERSON, TENTATIVE_CAR, FLICKERING_TRUCK = 1, 2, 3, 4, 5
 FLICKERING_FRAMES = (4, 10, 16, 22)
+LIVE_ARGUMENTS = {
+    'engine': 'openvino', 'device': 'cpu', 'cpu_threads': 4, 'cpu_core_type': 'any', 'input_size': 640,
+    'tracker_type': 'motion', 'tracker_profile': 'standard', 'detection_profile': 'standard',
+    'inference_requests': 1,
+}
+RECORDING_ARGUMENTS = {
+    'engine': 'openvino', 'device': 'cpu', 'cpu_threads': 6, 'cpu_core_type': 'performance', 'input_size': 1280,
+    'tracker_type': 'motion', 'tracker_profile': 'confirmed-relative-center', 'detection_profile': 'standard',
+    'inference_requests': 1,
+}
 
 
 def header(frame_count, sha256='a' * 64):
@@ -49,6 +62,80 @@ def example_run(frame_count=60):
 def build(run=None):
     return extraction.build_manifest(run or example_run(), dataset_id='example-clip', source_license='CC-BY',
                                      source_attribution='Example author')
+
+
+class RecordingWorker:
+    """Stands in for vision/worker.py: remembers how it was called and emits one empty frame."""
+    CLASSES = ('person', 'car')
+
+    def _load_otvision(self, weights, **arguments):
+        self.load_arguments = arguments
+        settings = SimpleNamespace(conf=0.25, iou=0.45, img_size=arguments['input_size'])
+        detector = SimpleNamespace(config=SimpleNamespace(yolo_config=settings))
+        trackers = SimpleNamespace(config={'algorithm': 'fixture'})
+        return detector, trackers, {'model': 'fixture detector', 'tracker': 'fixture tracker', 'device': 'cpu'}
+
+    def run_worker(self, source, *, emit, session_id, **arguments):
+        self.run_arguments = arguments
+        emit({'type': 'ready', 'session_id': session_id})
+        emit({'type': 'frame', 'frame_id': 1, 'width': WIDTH, 'height': HEIGHT, 'objects': [],
+              'source_time': {'pts': 0, 'time_base_num': 1, 'time_base_den': FRAME_RATE * TICKS_PER_FRAME}})
+        return 0
+
+
+def stage_one(**options):
+    """Run stage one against the stand-in worker; returns the worker and the run."""
+    worker = RecordingWorker()
+    decoder = MagicMock()
+    decoder.open.return_value.__enter__.return_value.streams.video = [SimpleNamespace(average_rate=Fraction(FRAME_RATE))]
+    with tempfile.TemporaryDirectory() as directory:
+        video, weights = Path(directory) / 'example.mp4', Path(directory) / 'example.onnx'
+        video.write_bytes(b'not really a video')
+        weights.write_bytes(b'not really a model')
+        with patch.dict(sys.modules, {'av': decoder, 'worker': worker}):
+            return worker, extraction.run_stage_one(video, weights, **options)
+
+
+class StageOneProfileTests(unittest.TestCase):
+    def test_the_live_profile_is_the_default_and_keeps_the_product_defaults(self):
+        worker, run = stage_one()
+        self.assertEqual(extraction.STAGE_ONE_PROFILES['live']['arguments'], LIVE_ARGUMENTS)
+        self.assertEqual(extraction.STAGE_ONE_PROFILES['live']['weights'], 'models/weights/yolov8n.onnx')
+        self.assertEqual(worker.load_arguments, LIVE_ARGUMENTS)
+        self.assertEqual({key: worker.run_arguments[key] for key in LIVE_ARGUMENTS}, LIVE_ARGUMENTS)
+        self.assertIsNone(worker.run_arguments['recording_model_sha256'])
+        self.assertEqual(run.header['stage_one']['profile'], 'live')
+        self.assertEqual(run.header['stage_one']['arguments'], {**LIVE_ARGUMENTS, 'opencv_threads': 1})
+
+    def test_the_recording_profile_runs_what_review_studio_runs_on_an_imported_recording(self):
+        digest = 'c' * 64
+        worker, run = stage_one(profile='recording', recording_model_sha256=digest)
+        self.assertEqual(extraction.STAGE_ONE_PROFILES['recording']['weights'], 'models/weights/candidates/yolov8m-1280.onnx')
+        self.assertEqual(worker.load_arguments, RECORDING_ARGUMENTS)
+        self.assertEqual({key: worker.run_arguments[key] for key in RECORDING_ARGUMENTS}, RECORDING_ARGUMENTS)
+        self.assertEqual(worker.run_arguments['recording_model_sha256'], digest)
+        self.assertEqual(run.header['stage_one']['profile'], 'recording')
+        self.assertEqual(run.header['stage_one']['arguments'], {**RECORDING_ARGUMENTS, 'opencv_threads': 1})
+        self.assertEqual(run.header['stage_one']['detector']['input_size'], 1280)
+
+    def test_both_profiles_analyse_every_frame_offline_in_this_process(self):
+        for profile in extraction.STAGE_ONE_PROFILES:
+            worker, run = stage_one(profile=profile)
+            self.assertTrue(worker.run_arguments['offline'])
+            self.assertIsNone(worker.run_arguments['max_frames'])
+            self.assertEqual(len(run.frames), 1)
+
+    def test_rejects_an_unknown_profile(self):
+        with self.assertRaisesRegex(ValueError, 'Unknown stage-one profile'):
+            stage_one(profile='tiled')
+
+    def test_the_manifest_names_the_profile_its_tracks_came_from(self):
+        _, run = stage_one(profile='recording')
+        frames = example_run().frames
+        source = {**run.header['source'], 'frames': len(frames)}
+        manifest = build(extraction.StageOneRun({**run.header, 'source': source}, frames))
+        self.assertEqual(manifest['tracker']['profile'], 'recording')
+        self.assertEqual(manifest['tracker']['arguments'], {**RECORDING_ARGUMENTS, 'opencv_threads': 1})
 
 
 class WorkerMessageTests(unittest.TestCase):
@@ -206,6 +293,42 @@ class BuildDatasetTests(unittest.TestCase):
             self.assertEqual(contract.load_manifest(dataset), manifest)
             self.assertEqual(write_crops.call_args.args[:3], (video, dataset, manifest))
             self.assertEqual(write_crops.call_args.args[3][3], 3 * TICKS_PER_FRAME)
+
+    def test_runs_stage_one_with_the_chosen_profile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dataset, video, weights = (Path(directory) / name for name in ('example-clip', 'example.mp4', 'example.onnx'))
+            run = example_run()
+            with patch.object(extraction, 'run_stage_one', return_value=run) as run_stage_one, \
+                    patch.object(extraction, 'write_crops', return_value=14):
+                extraction.build_dataset(video, dataset, weights=weights, dataset_id='example-clip',
+                                         source_license='CC-BY', source_attribution='Example author',
+                                         profile='recording', recording_model_sha256='c' * 64)
+                self.assertEqual(run_stage_one.call_args.args, (video, weights))
+                self.assertEqual(run_stage_one.call_args.kwargs,
+                                 {'profile': 'recording', 'recording_model_sha256': 'c' * 64, 'progress': None})
+                extraction.build_dataset(video, dataset, weights=weights, dataset_id='example-clip',
+                                         source_license='CC-BY', source_attribution='Example author')
+                self.assertEqual(run_stage_one.call_args.kwargs,
+                                 {'profile': 'live', 'recording_model_sha256': None, 'progress': None})
+
+    def test_refuses_to_reuse_observations_of_another_profile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dataset = Path(directory) / 'example-clip'
+            video = Path(directory) / 'example.mp4'
+            video.write_bytes(b'not really a video')
+            run = example_run()
+            saved = header(len(run.frames), hashlib.sha256(video.read_bytes()).hexdigest())
+            saved['stage_one']['profile'] = 'recording'
+            extraction.write_observations(dataset, extraction.StageOneRun(saved, run.frames))
+            with self.assertRaisesRegex(ValueError, 'recording profile'):
+                extraction.build_dataset(video, dataset, weights=Path('unused.onnx'), dataset_id='example-clip',
+                                         source_license='CC-BY', source_attribution='Example author',
+                                         reuse_observations=True)
+            with patch.object(extraction, 'write_crops', return_value=14):
+                manifest = extraction.build_dataset(video, dataset, weights=Path('unused.onnx'), dataset_id='example-clip',
+                                                    source_license='CC-BY', source_attribution='Example author',
+                                                    reuse_observations=True, profile='recording')
+            self.assertEqual(manifest['tracker']['profile'], 'recording')
 
     def test_refuses_observations_of_another_video(self):
         with tempfile.TemporaryDirectory() as directory:

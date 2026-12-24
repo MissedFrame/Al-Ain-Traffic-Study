@@ -20,12 +20,18 @@ def main() -> int:
     parser.add_argument('--dataset-id')
     parser.add_argument('--license', required=True, help='Licence of the source video, for example CC-BY')
     parser.add_argument('--attribution', required=True, help='Credit the source video requires')
-    parser.add_argument('--weights', type=Path, default=ROOT / 'models/weights/yolov8n.onnx')
+    parser.add_argument('--stage-one', choices=sorted(extraction.STAGE_ONE_PROFILES), default=extraction.LIVE_PROFILE,
+                        help='live: the camera configuration. recording: the configuration Review Studio uses '
+                             'for an imported recording')
+    parser.add_argument('--weights', type=Path, help='Detector weights; the default is the model of the chosen profile')
+    parser.add_argument('--recording-model-sha256',
+                        help='SHA-256 of a locally exported recording model, from the receipt its export wrote')
     parser.add_argument('--reuse-observations', action='store_true',
                         help='Skip stage one and rebuild views and crops from the saved observations')
     arguments = parser.parse_args()
 
     dataset_directory = arguments.dataset.resolve()
+    weights = arguments.weights or ROOT / extraction.STAGE_ONE_PROFILES[arguments.stage_one]['weights']
     for stale in (contract.PREDICTIONS_DIRECTORY, contract.LABELS_DIRECTORY):
         existing = sorted(path.name for path in (dataset_directory / stale).glob('*') if path.is_file())
         if existing:
@@ -38,9 +44,10 @@ def main() -> int:
 
     started = perf_counter()
     manifest = extraction.build_dataset(
-        arguments.video, dataset_directory, weights=arguments.weights,
+        arguments.video, dataset_directory, weights=weights,
         dataset_id=arguments.dataset_id or dataset_directory.name, source_license=arguments.license,
-        source_attribution=arguments.attribution, reuse_observations=arguments.reuse_observations, progress=progress)
+        source_attribution=arguments.attribution, reuse_observations=arguments.reuse_observations,
+        profile=arguments.stage_one, recording_model_sha256=arguments.recording_model_sha256, progress=progress)
     views = [len(track['views']) for track in manifest['tracks']]
     passage = manifest['tracker']['passage_rule']
     print(f"Wrote {dataset_directory / contract.MANIFEST_NAME} in {perf_counter() - started:.0f} s: "

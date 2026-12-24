@@ -40,11 +40,26 @@ CROPS_DIRECTORY = 'crops'
 JPEG_QUALITY = 95
 VIEW_SELECTION_RULE = 'vision.uvh_view_selection.select_views'
 PASSAGE_RULE = 'confirmed_motor_track_with_minimum_classifier_evidence'
-# The product defaults: settings.py for the runtime, docs/LINUX_DEVELOPMENT.md for the engine on this host.
-STAGE_ONE_ARGUMENTS = {
-    'engine': 'openvino', 'device': 'cpu', 'cpu_threads': 4, 'cpu_core_type': 'any', 'input_size': 640,
-    'tracker_type': 'motion', 'tracker_profile': 'standard', 'detection_profile': 'standard',
-    'inference_requests': 1,
+LIVE_PROFILE = 'live'
+# live: the product defaults (settings.py for the runtime, docs/LINUX_DEVELOPMENT.md for the engine on this host).
+# recording: what create_local_studio passes for an imported recording with YOLOv8m provisioned and no CUDA runtime.
+STAGE_ONE_PROFILES = {
+    LIVE_PROFILE: {
+        'weights': 'models/weights/yolov8n.onnx',
+        'arguments': {
+            'engine': 'openvino', 'device': 'cpu', 'cpu_threads': 4, 'cpu_core_type': 'any', 'input_size': 640,
+            'tracker_type': 'motion', 'tracker_profile': 'standard', 'detection_profile': 'standard',
+            'inference_requests': 1,
+        },
+    },
+    'recording': {
+        'weights': 'models/weights/candidates/yolov8m-1280.onnx',
+        'arguments': {
+            'engine': 'openvino', 'device': 'cpu', 'cpu_threads': 6, 'cpu_core_type': 'performance', 'input_size': 1280,
+            'tracker_type': 'motion', 'tracker_profile': 'confirmed-relative-center', 'detection_profile': 'standard',
+            'inference_requests': 1,
+        },
+    },
 }
 OPENCV_THREADS = 1
 # A declared test clock: the worker refuses to guess a recording date, and only time differences reach the tracker.
@@ -97,8 +112,16 @@ def tracked_frame(message: dict[str, Any], session_id: str) -> TrackedFrame:
     return TrackedFrame(message['frame_id'] - 1, message['source_time']['pts'], tuple(objects))
 
 
-def run_stage_one(video: Path, weights: Path, *, progress: Callable[[int], None] | None = None) -> StageOneRun:
-    """Run the product's detector and tracker over every frame of the video, in this process."""
+def run_stage_one(video: Path, weights: Path, *, profile: str = LIVE_PROFILE, recording_model_sha256: str | None = None,
+                  progress: Callable[[int], None] | None = None) -> StageOneRun:
+    """Run the product's detector and tracker over every frame of the video, in this process.
+
+    ``recording_model_sha256`` is the digest of a locally exported recording model, which the worker checks the
+    weights against in place of the published one, as Review Studio's ``--recording-model-sha256`` does.
+    """
+    if profile not in STAGE_ONE_PROFILES:
+        raise ValueError(f'Unknown stage-one profile: {profile}')
+    arguments = STAGE_ONE_PROFILES[profile]['arguments']
     # The worker imports its sibling modules by bare name, as it does when the product starts it as a script.
     vision_directory = str(REPOSITORY_ROOT / 'vision')
     if vision_directory not in sys.path:
@@ -113,7 +136,7 @@ def run_stage_one(video: Path, weights: Path, *, progress: Callable[[int], None]
     with av.open(str(video), mode='r', options=_DECODE_OPTIONS) as container:
         stream = container.streams.video[0]
         frame_rate = float(stream.average_rate)
-    detector, trackers, runtime = worker._load_otvision(weights, **STAGE_ONE_ARGUMENTS)
+    detector, trackers, runtime = worker._load_otvision(weights, **arguments)
     detector_settings = detector.config.yolo_config
     frames: list[TrackedFrame] = []
     dimensions: set[tuple[int, int]] = set()
@@ -134,7 +157,7 @@ def run_stage_one(video: Path, weights: Path, *, progress: Callable[[int], None]
     status = worker.run_worker(
         str(video), offline=True, offline_origin=OFFLINE_ORIGIN, offline_origin_kind='test', weights=weights,
         session_id=session_id, max_fps=1000, max_frames=None, opencv_threads=OPENCV_THREADS,
-        detector=detector, trackers=trackers, emit=collect, **STAGE_ONE_ARGUMENTS)
+        detector=detector, trackers=trackers, emit=collect, recording_model_sha256=recording_model_sha256, **arguments)
     if status != 0 or not frames or len(dimensions) != 1 or len(time_bases) != 1:
         raise RuntimeError('Stage one did not finish with one consistent picture size and time base')
     (width, height), (time_base_numerator, time_base_denominator) = dimensions.pop(), time_bases.pop()
@@ -144,8 +167,9 @@ def run_stage_one(video: Path, weights: Path, *, progress: Callable[[int], None]
                    'width': width, 'height': height, 'frames': len(frames),
                    'time_base_numerator': time_base_numerator, 'time_base_denominator': time_base_denominator},
         'stage_one': {
+            'profile': profile,
             'composition': 'vision.worker._load_otvision and vision.worker.run_worker, in-process, offline, every frame',
-            'arguments': {**STAGE_ONE_ARGUMENTS, 'opencv_threads': OPENCV_THREADS},
+            'arguments': {**arguments, 'opencv_threads': OPENCV_THREADS},
             'detector': {'model': runtime['model'], 'weights': repository_relative(weights),
                          'weights_sha256': file_sha256(weights), 'confidence': detector_settings.conf,
                          'nms_iou': detector_settings.iou, 'input_size': detector_settings.img_size,
@@ -409,7 +433,8 @@ def write_crops(video: Path, dataset_directory: Path, manifest: dict[str, Any], 
 
 
 def build_dataset(video: Path, dataset_directory: Path, *, weights: Path, dataset_id: str, source_license: str,
-                  source_attribution: str, reuse_observations: bool = False,
+                  source_attribution: str, reuse_observations: bool = False, profile: str = LIVE_PROFILE,
+                  recording_model_sha256: str | None = None,
                   progress: Callable[[int], None] | None = None) -> dict[str, Any]:
     """Run stage one (or reuse its saved observations), then write the crops and the manifest."""
     video, dataset_directory = Path(video), Path(dataset_directory)
@@ -417,8 +442,13 @@ def build_dataset(video: Path, dataset_directory: Path, *, weights: Path, datase
         run = read_observations(dataset_directory)
         if run.header['source']['sha256'] != file_sha256(video):
             raise ValueError('Saved stage-one observations belong to a different video')
+        # Observations saved before profiles existed carry no name; all of them came from the live profile.
+        saved_profile = run.header['stage_one'].get('profile', LIVE_PROFILE)
+        if saved_profile != profile:
+            raise ValueError(f'Saved stage-one observations were made with the {saved_profile} profile')
     else:
-        run = run_stage_one(video, weights, progress=progress)
+        run = run_stage_one(video, weights, profile=profile, recording_model_sha256=recording_model_sha256,
+                            progress=progress)
         write_observations(dataset_directory, run)
     manifest = contract.validate_manifest(build_manifest(
         run, dataset_id=dataset_id, source_license=source_license, source_attribution=source_attribution))
