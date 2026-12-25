@@ -75,7 +75,78 @@ class PromptFileTests(unittest.TestCase):
         self.rejected('different taxonomy')
 
 
+class ContestFileTests(unittest.TestCase):
+    def setUp(self):
+        self.document = json.loads(zero_shot_scorer.DEFAULT_CONTESTS.read_text(encoding='utf-8'))
+
+    def loaded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'contests.json'
+            path.write_text(json.dumps(self.document), encoding='utf-8')
+            return zero_shot_scorer.load_contests(path, TAXONOMY)
+
+    def rejected(self, pattern):
+        with self.assertRaisesRegex(ValueError, pattern):
+            self.loaded()
+
+    def test_the_shipped_contests_name_background_and_the_truck_type_answers(self):
+        contests = zero_shot_scorer.load_contests(zero_shot_scorer.DEFAULT_CONTESTS, TAXONOMY)
+        self.assertEqual(contests['sha256'], hashlib.sha256(zero_shot_scorer.DEFAULT_CONTESTS.read_bytes()).hexdigest())
+        self.assertEqual(list(contests['truck_type']), ['ARTICULATED_TRUCK', 'RIGID_TRUCK_AXLES_NOT_VISIBLE', 'VAN', 'BUS'])
+        prompts = zero_shot_scorer.load_prompts(zero_shot_scorer.DEFAULT_PROMPTS, TAXONOMY)
+        self.assertEqual(contests['templates'], prompts['templates'])
+        for texts in (contests['background'], *contests['truck_type'].values()):
+            self.assertGreaterEqual(len(texts), 6)
+            self.assertTrue(all('{}' not in text and text == text.lower() for text in texts))
+
+    def test_every_template_is_combined_with_every_description(self):
+        self.document['templates'] = ['a photo of {}.', 'a view from above of {}.']
+        self.document['background'] = ['an empty road', 'a kerb']
+        self.document['truck_type']['BUS'] = ['a long bus', 'a coach']
+        loaded = self.loaded()
+        self.assertEqual(loaded['background'], ['a photo of an empty road.', 'a view from above of an empty road.',
+                                                'a photo of a kerb.', 'a view from above of a kerb.'])
+        self.assertEqual(loaded['truck_type']['BUS'], ['a photo of a long bus.', 'a view from above of a long bus.',
+                                                       'a photo of a coach.', 'a view from above of a coach.'])
+
+    def test_rejects_an_answer_that_is_not_a_capture_class_and_a_contest_with_one_answer(self):
+        self.document['truck_type']['TRAM'] = ['a tram on rails', 'a street car']
+        self.rejected('each a capture class')
+        self.document['truck_type'] = {'VAN': ['a van', 'a panel van']}
+        self.rejected('at least two answers')
+
+    def test_rejects_too_few_descriptions(self):
+        self.document['background'] = ['an empty road']
+        self.rejected('background descriptions must list at least 2')
+        self.document['background'] = ['an empty road', 'a kerb']
+        self.document['truck_type']['VAN'] = ['a van']
+        self.rejected('VAN descriptions must list at least 2')
+
+    def test_rejects_one_description_shared_by_two_answers_or_by_an_answer_and_the_background(self):
+        shared = copy.deepcopy(self.document)
+        self.document['truck_type']['VAN'][0] = self.document['truck_type']['BUS'][0]
+        self.rejected('share a description')
+        self.document = shared
+        self.document['truck_type']['VAN'][0] = self.document['background'][0]
+        self.rejected('VAN and background share a description')
+
+    def test_rejects_a_bad_template_text_in_capitals_and_another_taxonomy(self):
+        for change, pattern in (({'templates': ['a photo of a vehicle.']}, 'placeholder'),
+                                ({'background': ['An empty road', 'a kerb']}, 'lower case'),
+                                ({'taxonomy_version': 'alain-lvmvhv-mc-v1-draft'}, 'different taxonomy'),
+                                ({'schema_version': 2}, 'schema_version')):
+            saved = copy.deepcopy(self.document)
+            self.document.update(change)
+            with self.subTest(change=change):
+                self.rejected(pattern)
+            self.document = saved
+
+
 class ScoreTests(unittest.TestCase):
+    def test_a_class_logit_is_the_mean_of_its_prompt_logits_in_label_order(self):
+        logits = zero_shot_scorer.class_logits([2.0, 4.0, -3.0, -5.0], ['BUS', 'BUS', 'CAR', 'CAR'], ['CAR', 'BUS'])
+        self.assertEqual(logits, {'CAR': -4.0, 'BUS': 3.0})
+
     def test_a_class_score_is_the_sigmoid_of_its_mean_prompt_logit(self):
         scores = zero_shot_scorer.class_scores([2.0, 4.0, -3.0, -5.0], ['BUS', 'BUS', 'CAR', 'CAR'], ['CAR', 'BUS'])
         self.assertEqual(list(scores), ['CAR', 'BUS'])

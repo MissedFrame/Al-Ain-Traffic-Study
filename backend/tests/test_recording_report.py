@@ -543,7 +543,7 @@ class RecordingReportTests(unittest.TestCase):
         capture_counts = {**dict.fromkeys((item['code'] for item in taxonomy['classes']), 0),
                           'PICKUP': 1, 'ARTICULATED_TRUCK': 1, NO_CAPTURE_CLASS: 1}
         zero_shot = {'state': 'exploratory', 'model_id': 'google/siglip2-base-patch16-256',
-                     'policy_id': 'zero_shot_track_v1', 'observed_facts_sha256': observed_hash,
+                     'policy_id': 'zero_shot_track_v2', 'observed_facts_sha256': observed_hash,
                      'counts': four_class['counts'], 'capture_counts': capture_counts}
         four_class_files = {'report.pdf', 'study.xlsx', 'recording_summary.csv', 'tracks.csv', 'track_starts.csv',
                             'notes.csv'}

@@ -1,4 +1,6 @@
 """Tests for the view choice and the track decision of the zero-shot recording classifier."""
+import math
+import random
 import unittest
 
 from dataset_tools.capture_classes import load_capture_taxonomy
@@ -6,77 +8,205 @@ from study_classification import CLASS_ORDER, zero_shot_policy as policy
 
 WIDTH, HEIGHT = 1920, 1080
 CAPTURE_CODES = [item['code'] for item in load_capture_taxonomy()['classes']]
+ARTICULATED, RIGID = 'ARTICULATED_TRUCK', 'RIGID_TRUCK_AXLES_NOT_VISIBLE'
+TRUCK_ANSWERS = (ARTICULATED, RIGID, 'VAN', 'BUS')
+READABLE, TOO_SMALL = (120, 60), (40, 30)
 
 
 def scores(**given):
     return {code: given.get(code, 0.001) for code in CAPTURE_CODES}
 
 
+def logit(probability):
+    return math.log(probability / (1 - probability))
+
+
+def view(*, crop_area=10_000, box=READABLE, background=-9.0, truck_type=None, **given):
+    class_scores = scores(**given)
+    answers = {answer: (truck_type or {}).get(answer, -5.0) for answer in TRUCK_ANSWERS}
+    return policy.View(class_scores=class_scores, vehicle_logit=logit(max(class_scores.values())), background_logit=background,
+                       truck_type_logits=answers, crop_area=crop_area, box_width=box[0], box_height=box[1])
+
+
 def observation(stamp, *, left=0.4, top=0.4, width=0.1, height=0.1):
     return (stamp // 1000, stamp, (left, top, left + width, top + height))
 
 
-def decide(view_scores, view_areas=None):
-    return policy.decide(view_scores, view_areas or [10_000] * len(view_scores))
-
-
-class DecisionTests(unittest.TestCase):
+class VoteTests(unittest.TestCase):
     def test_the_class_with_the_highest_total_of_view_scores_wins(self):
-        decision = decide([scores(CAR=0.9), scores(VAN=0.5), scores(VAN=0.6)])
+        decision = policy.decide([view(CAR=0.9), view(VAN=0.5), view(VAN=0.6)])
         self.assertEqual(decision, {'study_class': 'MV', 'capture_class': 'VAN', 'reason': 'highest_total_score'})
 
     def test_one_confident_view_outweighs_two_weak_ones(self):
-        decision = decide([scores(BUS=0.9), scores(CAR=0.3), scores(CAR=0.3)])
+        decision = policy.decide([view(BUS=0.9), view(CAR=0.3), view(CAR=0.3)])
         self.assertEqual((decision['study_class'], decision['capture_class']), ('HV', 'BUS'))
 
-    def test_a_track_whose_typical_view_matches_no_class_is_not_classified(self):
-        decision = decide([scores(CAR=0.9), scores(CAR=0.004), scores(BUS=0.003)])
-        self.assertEqual(decision, {'study_class': 'UNKNOWN', 'capture_class': None,
-                                    'reason': 'typical_view_below_vehicle_floor'})
+    def test_a_track_without_scored_views_is_not_classified(self):
+        self.assertEqual(policy.decide([]), {'study_class': 'UNKNOWN', 'capture_class': None, 'reason': 'no_scored_views'})
 
-    def test_a_typical_view_exactly_on_the_floor_is_a_vehicle(self):
-        floor = policy.VEHICLE_SCORE_FLOOR
-        self.assertEqual(decide([scores(CAR=floor)])['study_class'], 'LV')
+    def test_capture_classes_tied_inside_one_study_class_still_decide_it(self):
+        decision = policy.decide([view(CAR=0.5), view(PICKUP=0.5)])
+        self.assertEqual(decision, {'study_class': 'LV', 'capture_class': None, 'reason': 'highest_total_score'})
 
-    def test_distant_views_do_not_hide_a_vehicle_seen_clearly_up_close(self):
-        distant, near = scores(CAR=0.004), scores(PICKUP=0.8)
-        decision = decide([distant, distant, distant, near, near], [900, 1_600, 2_500, 40_000, 90_000])
-        self.assertEqual(decision, {'study_class': 'LV', 'capture_class': 'PICKUP', 'reason': 'highest_total_score'})
+    def test_capture_classes_tied_across_study_classes_are_not_decided(self):
+        decision = policy.decide([view(CAR=0.5), view(VAN=0.5)])
+        self.assertEqual(decision, {'study_class': 'UNKNOWN', 'capture_class': None, 'reason': 'tied_study_classes'})
 
-    def test_the_larger_views_decide_whether_there_is_a_vehicle_wherever_they_fall_in_the_track(self):
-        decision = decide([scores(CAR=0.9), scores(CAR=0.004), scores(CAR=0.9), scores(CAR=0.003), scores(CAR=0.002)],
-                          [900, 40_000, 1_600, 90_000, 60_000])
-        self.assertEqual(decision['reason'], 'typical_view_below_vehicle_floor')
+    def test_a_class_the_scheme_leaves_open_keeps_its_capture_class(self):
+        decision = policy.decide([view(OTHER=0.8), view(OTHER=0.7)])
+        self.assertEqual(decision, {'study_class': 'UNKNOWN', 'capture_class': 'OTHER', 'reason': 'unmapped_vehicle_type'})
 
     def test_the_larger_half_keeps_the_middle_view_and_the_later_of_equal_views(self):
         self.assertEqual(policy.larger_half([5, 1, 9, 3, 7]), [0, 4, 2])
         self.assertEqual(policy.larger_half([4, 4, 4, 4]), [2, 3])
         self.assertEqual(policy.larger_half([4]), [0])
 
-    def test_every_view_needs_its_crop_area(self):
-        with self.assertRaisesRegex(ValueError, 'crop area'):
-            policy.decide([scores(CAR=0.9), scores(CAR=0.9)], [10_000])
 
-    def test_a_track_without_scored_views_is_not_classified(self):
-        self.assertEqual(decide([]), {'study_class': 'UNKNOWN', 'capture_class': None, 'reason': 'no_scored_views'})
+class NotAVehicleTests(unittest.TestCase):
+    def test_a_track_whose_typical_view_looks_more_like_background_than_any_class_is_not_classified(self):
+        road = dict(CAR=0.004, background=-2.0)
+        decision = policy.decide([view(CAR=0.9), view(**road), view(**road)])
+        self.assertEqual(decision, {'study_class': 'UNKNOWN', 'capture_class': None, 'reason': 'background_beats_vehicle'})
 
-    def test_capture_classes_tied_inside_one_study_class_still_decide_it(self):
-        decision = decide([scores(CAR=0.5), scores(PICKUP=0.5)])
-        self.assertEqual(decision, {'study_class': 'LV', 'capture_class': None, 'reason': 'highest_total_score'})
+    def test_a_weakly_scored_vehicle_is_kept_when_background_scores_weaker_still(self):
+        faint = dict(CAR=0.004, background=logit(0.004) - 0.5)
+        decision = policy.decide([view(**faint), view(**faint), view(**faint)])
+        self.assertEqual(decision, {'study_class': 'LV', 'capture_class': 'CAR', 'reason': 'highest_total_score'})
 
-    def test_capture_classes_tied_across_study_classes_are_not_decided(self):
-        decision = decide([scores(CAR=0.5), scores(VAN=0.5)])
-        self.assertEqual(decision, {'study_class': 'UNKNOWN', 'capture_class': None, 'reason': 'tied_study_classes'})
+    def test_a_class_level_with_the_best_background_description_is_a_vehicle(self):
+        self.assertEqual(policy.decide([view(CAR=0.3, background=logit(0.3))])['study_class'], 'LV')
 
-    def test_a_class_the_scheme_leaves_open_keeps_its_capture_class(self):
-        decision = decide([scores(OTHER=0.8), scores(OTHER=0.7)])
-        self.assertEqual(decision, {'study_class': 'UNKNOWN', 'capture_class': 'OTHER', 'reason': 'unmapped_vehicle_type'})
+    def test_distant_views_do_not_hide_a_vehicle_seen_clearly_up_close(self):
+        distant, near = dict(CAR=0.004, background=0.0), dict(PICKUP=0.8)
+        decision = policy.decide([view(crop_area=area, **seen) for area, seen in
+                                  ((900, distant), (1_600, distant), (2_500, distant), (40_000, near), (90_000, near))])
+        self.assertEqual(decision, {'study_class': 'LV', 'capture_class': 'PICKUP', 'reason': 'highest_total_score'})
 
+    def test_the_larger_views_decide_whether_there_is_a_vehicle_wherever_they_fall_in_the_track(self):
+        vehicle, road = dict(CAR=0.9), dict(CAR=0.004, background=0.0)
+        decision = policy.decide([view(crop_area=area, **seen) for area, seen in
+                                  ((900, vehicle), (40_000, road), (1_600, vehicle), (90_000, road), (60_000, road))])
+        self.assertEqual(decision['reason'], 'background_beats_vehicle')
+
+
+class TruckTypeTests(unittest.TestCase):
+    def truck(self, answer, *, voted='RIGID_TRUCK_2_AXLE', **changes):
+        return view(**{voted: 0.9}, truck_type={answer: 3.0}, **changes)
+
+    def test_a_truck_the_articulated_descriptions_fit_best_is_articulated_whatever_truck_class_the_vote_named(self):
+        decision = policy.decide([self.truck(ARTICULATED), self.truck(ARTICULATED), self.truck(RIGID)])
+        self.assertEqual(decision, {'study_class': 'HV', 'capture_class': ARTICULATED, 'reason': 'truck_type_contest'})
+
+    def test_a_rigid_truck_never_gets_an_axle_count(self):
+        for voted in policy.TRUCK_CLASSES:
+            with self.subTest(voted=voted):
+                decision = policy.decide([self.truck(RIGID, voted=voted), self.truck(RIGID, voted=voted)])
+                self.assertEqual(decision, {'study_class': 'HV', 'capture_class': RIGID, 'reason': 'truck_type_contest'})
+
+    def test_a_van_or_a_bus_the_vote_took_for_a_truck_leaves_the_trucks(self):
+        self.assertEqual(policy.decide([self.truck('VAN'), self.truck('VAN')]),
+                         {'study_class': 'MV', 'capture_class': 'VAN', 'reason': 'truck_type_contest'})
+        self.assertEqual(policy.decide([self.truck('BUS')]),
+                         {'study_class': 'HV', 'capture_class': 'BUS', 'reason': 'truck_type_contest'})
+
+    def test_without_a_readable_view_the_truck_type_is_not_named(self):
+        decision = policy.decide([self.truck(ARTICULATED, box=TOO_SMALL), self.truck(ARTICULATED, box=(200, 47.9))])
+        self.assertEqual(decision, {'study_class': 'HV', 'capture_class': RIGID, 'reason': 'no_readable_truck_view'})
+
+    def test_a_view_exactly_at_the_readable_size_is_read(self):
+        side = policy.SUFFICIENT_SHORT_SIDE_PX
+        self.assertEqual(policy.decide([self.truck(ARTICULATED, box=(side, side))])['capture_class'], ARTICULATED)
+
+    def test_a_way_out_of_the_trucks_does_not_need_a_readable_view(self):
+        decision = policy.decide([self.truck('VAN', box=TOO_SMALL), self.truck('VAN', box=TOO_SMALL)])
+        self.assertEqual(decision, {'study_class': 'MV', 'capture_class': 'VAN', 'reason': 'truck_type_contest'})
+
+    def test_views_too_small_to_read_stay_out_when_a_readable_view_exists(self):
+        small = [self.truck(RIGID, box=TOO_SMALL) for _ in range(4)]
+        self.assertEqual(policy.decide([*small, self.truck(ARTICULATED)])['capture_class'], ARTICULATED)
+
+    def test_the_larger_half_of_the_readable_views_by_box_area_answers(self):
+        boxes_and_answers = (((60, 50), RIGID), ((70, 50), RIGID), ((300, 100), ARTICULATED), ((400, 150), ARTICULATED),
+                             ((80, 50), RIGID))
+        decision = policy.decide([self.truck(answer, box=box) for box, answer in boxes_and_answers])
+        self.assertEqual(decision['capture_class'], ARTICULATED)
+
+    def test_answers_are_averaged_over_the_views_that_answer(self):
+        strongly_rigid = view(RIGID_TRUCK_2_AXLE=0.9, truck_type={RIGID: 9.0, ARTICULATED: -5.0})
+        mildly_articulated = view(RIGID_TRUCK_2_AXLE=0.9, truck_type={ARTICULATED: -4.0, RIGID: -5.0})
+        self.assertEqual(policy.decide([mildly_articulated, mildly_articulated, strongly_rigid])['capture_class'], RIGID)
+
+    def test_a_vehicle_the_vote_did_not_call_a_truck_is_not_asked(self):
+        decision = policy.decide([view(VAN=0.9, truck_type={ARTICULATED: 9.0}), view(VAN=0.8, truck_type={ARTICULATED: 9.0})])
+        self.assertEqual(decision, {'study_class': 'MV', 'capture_class': 'VAN', 'reason': 'highest_total_score'})
+
+    def test_background_is_asked_before_the_truck_type(self):
+        decision = policy.decide([self.truck(ARTICULATED, background=9.0)])
+        self.assertEqual(decision['reason'], 'background_beats_vehicle')
+
+
+class ReasonTests(unittest.TestCase):
     def test_every_reason_is_listed_for_the_class_it_can_accompany(self):
-        for study_class in CLASS_ORDER:
-            self.assertEqual(policy.REASONS[study_class], frozenset({'highest_total_score'}))
+        self.assertEqual(policy.REASONS['LV'], frozenset({'highest_total_score'}))
+        self.assertEqual(policy.REASONS['MC'], frozenset({'highest_total_score'}))
+        self.assertEqual(policy.REASONS['MV'], frozenset({'highest_total_score', 'truck_type_contest'}))
+        self.assertEqual(policy.REASONS['HV'], frozenset({'highest_total_score', 'truck_type_contest', 'no_readable_truck_view'}))
         self.assertEqual(policy.REASONS['UNKNOWN'], frozenset({
-            'no_scored_views', 'typical_view_below_vehicle_floor', 'tied_study_classes', 'unmapped_vehicle_type'}))
+            'no_scored_views', 'background_beats_vehicle', 'tied_study_classes', 'unmapped_vehicle_type'}))
+        self.assertEqual(set(policy.REASONS), {*CLASS_ORDER, 'UNKNOWN'})
+
+    def test_every_decision_carries_a_listed_reason_and_a_capture_class_of_its_study_class(self):
+        generator = random.Random(11)
+        for _ in range(2_000):
+            views = [view(crop_area=generator.choice((900, 10_000, 90_000)), box=generator.choice((READABLE, TOO_SMALL)),
+                          background=generator.choice((-9.0, -1.0, 2.0)),
+                          truck_type={answer: generator.uniform(-6, 6) for answer in TRUCK_ANSWERS},
+                          **{generator.choice(CAPTURE_CODES): generator.choice((0.01, 0.3, 0.9))})
+                     for _ in range(generator.randint(0, 5))]
+            decision = policy.decide(views)
+            with self.subTest(decision=decision):
+                self.assertIn(decision['reason'], policy.REASONS[decision['study_class']])
+                if decision['capture_class'] is not None and decision['study_class'] != 'UNKNOWN':
+                    self.assertEqual(policy.class_map()[decision['capture_class']], decision['study_class'])
+                self.assertNotIn(decision['capture_class'], ('RIGID_TRUCK_2_AXLE', 'RIGID_TRUCK_3_PLUS_AXLE'))
+
+
+class ReadViewTests(unittest.TestCase):
+    PROMPT_CLASSES = [code for code in CAPTURE_CODES for _ in range(2)]
+    FURTHER = [(policy.BACKGROUND, policy.BACKGROUND)] * 3 + [(policy.TRUCK_TYPE, ARTICULATED)] * 2 + [(policy.TRUCK_TYPE, RIGID)] * 2
+
+    def read(self, further_logits, **class_logits):
+        prompt_logits = [class_logits.get(code, -8.0) for code in self.PROMPT_CLASSES] + list(further_logits)
+        return policy.read_view(prompt_logits, self.PROMPT_CLASSES, self.FURTHER, crop_area=1_200, box_width=40, box_height=30)
+
+    def test_a_view_keeps_its_class_scores_its_best_class_logit_and_its_sizes(self):
+        seen = self.read([-3.0, -1.0, -2.0, 0.0, 0.0, 0.0, 0.0], CAR=2.0, VAN=-1.0)
+        self.assertEqual(list(seen.class_scores), CAPTURE_CODES)
+        self.assertAlmostEqual(seen.class_scores['CAR'], 1 / (1 + math.exp(-2.0)))
+        self.assertEqual(seen.vehicle_logit, 2.0)
+        self.assertEqual((seen.crop_area, seen.box_width, seen.box_height), (1_200, 40, 30))
+
+    def test_background_is_its_best_matching_description(self):
+        self.assertEqual(self.read([-3.0, -1.0, -2.0, 0.0, 0.0, 0.0, 0.0]).background_logit, -1.0)
+
+    def test_a_truck_type_answer_pools_its_prompts_so_that_the_best_carry_it(self):
+        seen = self.read([0.0, 0.0, 0.0, 4.0, -4.0, 1.0, 1.0])
+        self.assertEqual(list(seen.truck_type_logits), [ARTICULATED, RIGID])
+        self.assertAlmostEqual(seen.truck_type_logits[ARTICULATED], math.log((math.exp(4.0) + math.exp(-4.0)) / 2))
+        self.assertAlmostEqual(seen.truck_type_logits[RIGID], 1.0)
+        self.assertGreater(seen.truck_type_logits[ARTICULATED], seen.truck_type_logits[RIGID])
+
+    def test_pooling_survives_extreme_logits(self):
+        self.assertAlmostEqual(policy.log_mean_exponential([2000.0, 2000.0]), 2000.0)
+        self.assertAlmostEqual(policy.log_mean_exponential([-2000.0, 0.0]), -math.log(2))
+
+    def test_rejects_a_row_of_the_wrong_length_or_without_the_further_prompts(self):
+        with self.assertRaisesRegex(ValueError, 'one logit'):
+            policy.read_view([0.0] * len(self.PROMPT_CLASSES), self.PROMPT_CLASSES, self.FURTHER, crop_area=1, box_width=1, box_height=1)
+        with self.assertRaisesRegex(ValueError, 'background logits and truck-type logits'):
+            policy.read_view([0.0] * len(self.PROMPT_CLASSES), self.PROMPT_CLASSES, [], crop_area=1, box_width=1, box_height=1)
+        with self.assertRaisesRegex(ValueError, 'not finite'):
+            self.read([float('nan'), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
 
 
 class ViewChoiceTests(unittest.TestCase):
@@ -128,13 +258,25 @@ class CropTests(unittest.TestCase):
 class PolicyDescriptionTests(unittest.TestCase):
     def test_the_description_records_every_setting_that_changes_a_decision(self):
         description = policy.policy()
-        self.assertEqual(description['policy_id'], 'zero_shot_track_v1')
+        self.assertEqual(description['policy_id'], 'zero_shot_track_v2')
         self.assertEqual(description['max_views_per_track'], 5)
-        self.assertEqual(description['vehicle_score_floor'], 0.02)
-        self.assertEqual(description['vehicle_floor_views'], 'larger_half_by_crop_area')
+        self.assertNotIn('vehicle_score_floor', description)
+        self.assertEqual(description['not_a_vehicle_views'], 'median_over_larger_half_by_crop_area')
+        self.assertEqual(description['truck_type_classes'], list(policy.TRUCK_CLASSES))
+        self.assertEqual(description['truck_type_answers'], list(TRUCK_ANSWERS))
+        self.assertEqual(description['truck_type_readable_short_side_px'], 48)
+        self.assertEqual(description['truck_type_rigid_class'], RIGID)
+        self.assertEqual(description['truck_type_unreadable_class'], RIGID)
         self.assertEqual(description['class_map']['VAN'], 'MV')
         self.assertIsNone(description['class_map']['OTHER'])
         self.assertRegex(description['prompts_sha256'], r'^[0-9a-f]{64}$')
+        self.assertRegex(description['contests_sha256'], r'^[0-9a-f]{64}$')
+        self.assertEqual(description['contests_version'], 'zero-shot-contests-v1-draft')
+
+    def test_the_scorer_is_given_the_background_and_every_truck_type_answer(self):
+        further = policy.further_prompts()
+        self.assertEqual(list(further), [(policy.BACKGROUND, policy.BACKGROUND), *((policy.TRUCK_TYPE, answer) for answer in TRUCK_ANSWERS)])
+        self.assertTrue(all(len(texts) >= 6 for texts in further.values()))
 
     def test_every_mapped_class_is_a_study_class(self):
         self.assertLessEqual({code for code in policy.class_map().values() if code is not None}, set(CLASS_ORDER))

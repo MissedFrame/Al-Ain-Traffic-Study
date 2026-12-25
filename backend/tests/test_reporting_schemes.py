@@ -17,7 +17,7 @@ class ReportingSchemeTests(unittest.TestCase):
         capture_counts = {**dict.fromkeys(capture_classes, 0), 'CAR': 5, 'PICKUP': 2, 'MINIBUS': 1, 'BUS': 1,
                           'RIGID_TRUCK_2_AXLE': 3, 'OTHER': 1, NO_CAPTURE_CLASS: 4}
         self.classification = {'state': 'exploratory', 'model_id': 'google/siglip2-base-patch16-256',
-                               'policy_id': 'zero_shot_track_v1', 'observed_facts_sha256': 'd' * 64,
+                               'policy_id': 'zero_shot_track_v2', 'observed_facts_sha256': 'd' * 64,
                                'counts': {'LV': 8, 'MV': 1, 'HV': 4, 'MC': 0, 'UNKNOWN': 4},
                                'capture_counts': capture_counts}
 

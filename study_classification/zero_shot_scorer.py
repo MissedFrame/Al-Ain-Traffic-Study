@@ -5,7 +5,7 @@ question, so a crop of road surface can score low for every class.
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Hashable, Mapping, Sequence
 from dataclasses import dataclass
 import math
 from pathlib import Path
@@ -16,7 +16,10 @@ from dataset_tools.validation import file_sha256, strict_json_object
 ROOT = Path(__file__).resolve().parents[1]
 ASSET_DIRECTORY = Path('.toolchain/crop-classifiers')
 DEFAULT_PROMPTS = ROOT / 'config/classification/zero-shot-prompts-v1-draft.json'
+DEFAULT_CONTESTS = ROOT / 'config/classification/zero-shot-contests-v1-draft.json'
 PROMPTS_SCHEMA_VERSION = 1
+CONTESTS_SCHEMA_VERSION = 1
+TEXT_BATCH = 64
 WEIGHTS = 'model.safetensors'
 PREPROCESSOR = 'preprocessor_config.json'
 SIGLIP_TEXT_TOKENS = 64
@@ -111,11 +114,51 @@ def load_prompts(path: Path, taxonomy: dict[str, Any]) -> dict[str, Any]:
                         for code in capture_codes}}
 
 
+def load_contests(path: Path, taxonomy: dict[str, Any]) -> dict[str, Any]:
+    """Read the background descriptions and the truck-type answers, each already filled into every template."""
+    path = Path(path)
+    document = strict_json_object(path)
+    _require(document.get('schema_version') == CONTESTS_SCHEMA_VERSION, 'Unsupported contests schema_version')
+    _require(isinstance(document.get('version'), str) and document['version'] != '', 'Contests need a version')
+    _require(document.get('taxonomy_version') == taxonomy['version'], 'Contests were written for a different taxonomy')
+    templates = _texts(document.get('templates'), 'templates', 1)
+    _require(all(template.count('{}') == 1 for template in templates), 'Every template needs exactly one {} placeholder')
+    capture_codes = [item['code'] for item in taxonomy['classes']]
+    answers = document.get('truck_type')
+    _require(isinstance(answers, dict) and len(answers) >= 2 and set(answers) <= set(capture_codes),
+             'The truck-type contest needs at least two answers, each a capture class')
+    seen = dict.fromkeys(_texts(document.get('background'), 'background descriptions', 2), 'background')
+    for answer, descriptions in answers.items():
+        for description in _texts(descriptions, f'{answer} descriptions', 2):
+            _require(description not in seen, f'{answer} and {seen.get(description)} share a description')
+            seen[description] = answer
+
+    def filled(descriptions: list[str]) -> list[str]:
+        return [template.format(description) for description in descriptions for template in templates]
+
+    return {'version': document['version'], 'sha256': file_sha256(path), 'templates': templates,
+            'background': filled(document['background']),
+            'truck_type': {answer: filled(descriptions) for answer, descriptions in answers.items()}}
+
+
 def _sigmoid(logit: float) -> float:
     if logit >= 0:
         return 1 / (1 + math.exp(-logit))
     exponential = math.exp(logit)
     return exponential / (1 + exponential)
+
+
+def class_logits(prompt_logits: Sequence[float], prompt_classes: Sequence[str], label_space: Sequence[str]) -> dict[str, float]:
+    """Average one crop's pairwise prompt logits per class, in the order of the label space."""
+    _require(len(prompt_logits) == len(prompt_classes) and set(prompt_classes) == set(label_space),
+             'Every class needs at least one prompt logit and every logit a class')
+    totals = {label: [0.0, 0] for label in label_space}
+    for logit, label in zip(prompt_logits, prompt_classes, strict=True):
+        logit = float(logit)
+        _require(math.isfinite(logit), 'The model returned a prompt logit that is not finite')
+        totals[label][0] += logit
+        totals[label][1] += 1
+    return {label: total / count for label, (total, count) in totals.items()}
 
 
 def class_scores(prompt_logits: Sequence[float], prompt_classes: Sequence[str], label_space: Sequence[str]) -> dict[str, float]:
@@ -125,15 +168,7 @@ def class_scores(prompt_logits: Sequence[float], prompt_classes: Sequence[str], 
     probability of a class is the sigmoid of its logit and the classes do not
     share a total of one. A softmax would hide a crop that matches no class.
     """
-    _require(len(prompt_logits) == len(prompt_classes) and set(prompt_classes) == set(label_space),
-             'Every class needs at least one prompt logit and every logit a class')
-    totals = {label: [0.0, 0] for label in label_space}
-    for logit, label in zip(prompt_logits, prompt_classes, strict=True):
-        logit = float(logit)
-        _require(math.isfinite(logit), 'The model returned a prompt logit that is not finite')
-        totals[label][0] += logit
-        totals[label][1] += 1
-    return {label: _sigmoid(total / count) for label, (total, count) in totals.items()}
+    return {label: _sigmoid(logit) for label, logit in class_logits(prompt_logits, prompt_classes, label_space).items()}
 
 
 def letterbox(image: Any, side: int, fill: tuple[int, int, int]) -> Any:
@@ -199,15 +234,20 @@ class SiglipZeroShotScorer(CropEncoder):
 
     The text tower holds three quarters of the weights and is needed once, so it
     encodes the prompts on the CPU and only the image tower moves to the device.
+    A row holds the class prompts first, as prompt_classes names them, and then
+    the further prompts, as further_labels names them.
     """
 
-    def __init__(self, prompts: dict[str, list[str]], *, device: str, root: Path = ROOT):
+    def __init__(self, prompts: dict[str, list[str]], *, device: str, root: Path = ROOT,
+                 further_prompts: Mapping[Hashable, Sequence[str]] | None = None):
         from transformers import AutoTokenizer, SiglipModel
 
         super().__init__(SIGLIP2, device=device, root=root)
         torch = self.torch
+        further_prompts = further_prompts or {}
         self.prompt_classes = [code for code, texts in prompts.items() for _ in texts]
-        texts = [text.lower() for class_texts in prompts.values() for text in class_texts]
+        self.further_labels = [label for label, texts in further_prompts.items() for _ in texts]
+        texts = [text.lower() for group in (prompts, further_prompts) for group_texts in group.values() for text in group_texts]
         tokenizer = AutoTokenizer.from_pretrained(str(self.directory), local_files_only=True, trust_remote_code=False)
         too_long = [text for text, tokens in zip(texts, tokenizer(texts)['input_ids'], strict=True)
                     if len(tokens) > SIGLIP_TEXT_TOKENS]
@@ -217,7 +257,9 @@ class SiglipZeroShotScorer(CropEncoder):
         model = SiglipModel.from_pretrained(str(self.directory), local_files_only=True, trust_remote_code=False,
                                             use_safetensors=True).eval()
         with torch.inference_mode():
-            text_embeddings = torch.nn.functional.normalize(model.get_text_features(input_ids=token_ids), dim=-1)
+            text_features = torch.cat([model.get_text_features(input_ids=token_ids[start:start + TEXT_BATCH])
+                                       for start in range(0, len(texts), TEXT_BATCH)])
+            text_embeddings = torch.nn.functional.normalize(text_features, dim=-1)
         self.text_embeddings = text_embeddings.to(self.device)
         self.logit_scale = model.logit_scale.detach().exp().to(self.device)
         self.logit_bias = model.logit_bias.detach().to(self.device)

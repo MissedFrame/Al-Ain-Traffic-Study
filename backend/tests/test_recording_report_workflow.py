@@ -240,7 +240,7 @@ class RecordingReportWorkflowTests(unittest.TestCase):
                       'policy_id': 'uvh26_revised_matching_v1', 'observed_facts_sha256': 'd' * 64,
                       'counts': {'LV': 1800, 'MV': 0, 'HV': 30, 'MC': 0, 'UNKNOWN': 7}}
         capture_classes = [item['code'] for item in load_capture_taxonomy()['classes']]
-        zero_shot = {**four_class, 'model_id': 'google/siglip2-base-patch16-256', 'policy_id': 'zero_shot_track_v1',
+        zero_shot = {**four_class, 'model_id': 'google/siglip2-base-patch16-256', 'policy_id': 'zero_shot_track_v2',
                      'capture_counts': {**dict.fromkeys(capture_classes, 0), 'CAR': 1700, 'PICKUP': 100,
                                         'ARTICULATED_TRUCK': 30, NO_CAPTURE_CLASS: 7}}
 

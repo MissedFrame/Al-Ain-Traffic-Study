@@ -1,15 +1,17 @@
 """Choose a saved track's views and turn their zero-shot scores into one study class."""
 from collections import defaultdict
+from dataclasses import dataclass
 from functools import cache
 import math
-from statistics import median
+from statistics import fmean, median
 
 from dataset_tools.capture_classes import load_capture_taxonomy
 
 from . import CLASS_ORDER
-from .zero_shot_scorer import DEFAULT_PROMPTS, ZERO_SHOT_SCORE_KIND, load_prompts
+from .zero_shot_scorer import (
+    DEFAULT_CONTESTS, DEFAULT_PROMPTS, ZERO_SHOT_SCORE_KIND, class_logits, class_scores, load_contests, load_prompts)
 
-POLICY_ID = 'zero_shot_track_v1'
+POLICY_ID = 'zero_shot_track_v2'
 REPORTING_SCHEME = 'alain-lvmvhv-mc-v1-draft'
 UNDECIDED = 'UNKNOWN'
 # Five views scored the same as every view on both benchmark clips, at a fifth of the work.
@@ -18,13 +20,17 @@ TRACK_SPAN_PER_VIEW_US = 200_000
 SUFFICIENT_SHORT_SIDE_PX = 48
 MIN_EDGE_CLEARANCE_PX = 2
 CROP_MARGIN = 0.15
-# Chosen on the first benchmark clip only: non-vehicle tracks had a median SigLIP 2 score of at most 0.04
-# (31 of 32 below 0.005) and vehicles of at least 0.05, bar one car seen only as a roof at the picture edge.
-VEHICLE_SCORE_FLOOR = 0.02
-# A distant vehicle scores as low as road surface, so only the larger half of a track's crops says whether it is one.
-VEHICLE_FLOOR_VIEWS = 'larger_half_by_crop_area'
-REASONS = {**dict.fromkeys(CLASS_ORDER, frozenset({'highest_total_score'})),
-           UNDECIDED: frozenset({'no_scored_views', 'typical_view_below_vehicle_floor', 'tied_study_classes',
+BACKGROUND = 'background'
+TRUCK_TYPE = 'truck_type'
+TRUCK_CLASSES = ('RIGID_TRUCK_2_AXLE', 'RIGID_TRUCK_3_PLUS_AXLE', 'RIGID_TRUCK_AXLES_NOT_VISIBLE', 'ARTICULATED_TRUCK')
+ARTICULATED_CLASS = 'ARTICULATED_TRUCK'
+# The contest tells rigid from articulated and never counts axles, so every rigid truck gets the class that says so.
+RIGID_CLASS = 'RIGID_TRUCK_AXLES_NOT_VISIBLE'
+VOTE_REASON, CONTEST_REASON, UNREADABLE_REASON = 'highest_total_score', 'truck_type_contest', 'no_readable_truck_view'
+REASONS = {**dict.fromkeys(CLASS_ORDER, frozenset({VOTE_REASON})),
+           'MV': frozenset({VOTE_REASON, CONTEST_REASON}),
+           'HV': frozenset({VOTE_REASON, CONTEST_REASON, UNREADABLE_REASON}),
+           UNDECIDED: frozenset({'no_scored_views', 'background_beats_vehicle', 'tied_study_classes',
                                  'unmapped_vehicle_type'})}
 _TIE_TOLERANCE = 1e-9
 
@@ -52,15 +58,43 @@ def prompts():
     return load_prompts(DEFAULT_PROMPTS, _capture_taxonomy())
 
 
+@cache
+def contests():
+    """The background descriptions and the truck-type answers, checked against what the decision can publish."""
+    loaded = load_contests(DEFAULT_CONTESTS, _capture_taxonomy())
+    answers = loaded[TRUCK_TYPE]
+    if loaded['templates'] != prompts()['templates']:
+        raise ValueError('Contests and class prompts must use the same templates')
+    if not {ARTICULATED_CLASS, RIGID_CLASS} <= set(answers) or set(answers) & set(TRUCK_CLASSES) != {ARTICULATED_CLASS, RIGID_CLASS}:
+        raise ValueError('The truck-type contest must answer articulated, rigid without an axle count, and no other truck class')
+    if (any(CONTEST_REASON not in REASONS.get(class_map()[answer], ()) for answer in answers)
+            or UNREADABLE_REASON not in REASONS.get(class_map()[RIGID_CLASS], ())):
+        raise ValueError('A truck-type answer maps to a study class that cannot carry the contest as its reason')
+    return loaded
+
+
+def further_prompts():
+    """Texts the scorer reads beside the class prompts, keyed by the contest and the answer they speak for."""
+    return {(BACKGROUND, BACKGROUND): contests()[BACKGROUND],
+            **{(TRUCK_TYPE, answer): texts for answer, texts in contests()[TRUCK_TYPE].items()}}
+
+
 def policy():
     """Describe every setting that changes a decision, for the classification receipt."""
     return {'policy_id': POLICY_ID, 'reporting_scheme': REPORTING_SCHEME, 'class_map': class_map(),
             'prompts_version': prompts()['version'], 'prompts_sha256': prompts()['sha256'],
+            'contests_version': contests()['version'], 'contests_sha256': contests()['sha256'],
             'view_score': ZERO_SHOT_SCORE_KIND, 'vote': 'sum_of_each_view_top_class_score',
             'max_views_per_track': MAX_VIEWS_PER_TRACK, 'track_span_per_view_us': TRACK_SPAN_PER_VIEW_US,
             'sufficient_short_side_px': SUFFICIENT_SHORT_SIDE_PX, 'min_edge_clearance_px': MIN_EDGE_CLEARANCE_PX,
-            'crop_margin': CROP_MARGIN, 'vehicle_score_floor': VEHICLE_SCORE_FLOOR,
-            'vehicle_floor_views': VEHICLE_FLOOR_VIEWS}
+            'crop_margin': CROP_MARGIN,
+            'not_a_vehicle': 'best_class_mean_prompt_logit_below_highest_background_prompt_logit',
+            'not_a_vehicle_views': 'median_over_larger_half_by_crop_area',
+            'truck_type_classes': list(TRUCK_CLASSES), 'truck_type_answers': list(contests()[TRUCK_TYPE]),
+            'truck_type_answer_score': 'log_of_mean_exponential_of_prompt_logits',
+            'truck_type_views': 'mean_over_larger_half_by_box_area_of_readable_views_else_of_all_views',
+            'truck_type_readable_short_side_px': SUFFICIENT_SHORT_SIDE_PX,
+            'truck_type_rigid_class': RIGID_CLASS, 'truck_type_unreadable_class': RIGID_CLASS}
 
 
 class ViewChoice:
@@ -119,31 +153,97 @@ def larger_half(areas):
     return sorted(range(len(areas)), key=lambda position: (areas[position], position))[len(areas) // 2:]
 
 
-def decide(view_scores, view_areas):
-    """Return one track's study class, capture class and reason from its views' class scores and crop areas.
+@dataclass(frozen=True)
+class View:
+    """What one scored crop tells the decision: sizes in source pixels, logits as the model gave them."""
+    class_scores: dict
+    vehicle_logit: float
+    background_logit: float
+    truck_type_logits: dict
+    crop_area: float
+    box_width: float
+    box_height: float
 
-    Each view votes for its best class with that class's score. The scores are
-    independent per class, so a track whose typical view is weak for every class
-    shows no vehicle and stays undecided. The typical view is the median of the
-    larger half of the crops; every view still votes for the class.
+
+def log_mean_exponential(logits):
+    """Pool the prompt logits of one answer so that its best-matching descriptions carry it."""
+    highest = max(logits)
+    return highest + math.log(fmean(math.exp(logit - highest) for logit in logits))
+
+
+def read_view(prompt_logits, prompt_classes, further_labels, *, crop_area, box_width, box_height):
+    """Turn one crop's prompt logits, class prompts first and further prompts after, into a View."""
+    if len(prompt_logits) != len(prompt_classes) + len(further_labels):
+        raise ValueError('Every prompt needs one logit')
+    class_part, label_space = prompt_logits[:len(prompt_classes)], list(dict.fromkeys(prompt_classes))
+    further = defaultdict(list)
+    for label, logit in zip(further_labels, prompt_logits[len(prompt_classes):], strict=True):
+        if not math.isfinite(logit):
+            raise ValueError('The model returned a prompt logit that is not finite')
+        further[label].append(float(logit))
+    truck_type = {answer: log_mean_exponential(values) for (contest, answer), values in further.items() if contest == TRUCK_TYPE}
+    if (BACKGROUND, BACKGROUND) not in further or not truck_type:
+        raise ValueError('Every view needs background logits and truck-type logits')
+    return View(class_scores=class_scores(class_part, prompt_classes, label_space),
+                vehicle_logit=max(class_logits(class_part, prompt_classes, label_space).values()),
+                background_logit=max(further[BACKGROUND, BACKGROUND]), truck_type_logits=truck_type,
+                crop_area=crop_area, box_width=box_width, box_height=box_height)
+
+
+def shows_a_vehicle(views):
+    """Whether the best class describes the track's typical crop at least as well as the best background description.
+
+    The typical crop is the median of the larger half: a distant vehicle looks like road surface, so only the
+    larger crops say whether there is one. Both sides are logits of the same crop, so the comparison holds at
+    any camera height, which an absolute score did not.
     """
-    if len(view_scores) != len(view_areas):
-        raise ValueError('Every scored view needs its crop area')
-    if not view_scores:
+    typical = larger_half([view.crop_area for view in views])
+    return median(views[position].vehicle_logit - views[position].background_logit for position in typical) >= 0
+
+
+def truck_type(views):
+    """Return the capture class and the reason of a track the class vote placed in a truck class.
+
+    Only views large enough to read take part, when there are any; of those the larger half by tracked box
+    are averaged per answer. An answer that is not a truck class takes the vehicle back out of the trucks.
+    Without a readable view the truck type is not named and the track gets the rigid class that claims no axle count.
+    """
+    readable = [view for view in views if min(view.box_width, view.box_height) >= SUFFICIENT_SHORT_SIDE_PX]
+    asked = readable or list(views)
+    largest = [asked[position] for position in larger_half([view.box_width * view.box_height for view in asked])]
+    totals = {answer: fmean(view.truck_type_logits[answer] for view in largest) for answer in asked[0].truck_type_logits}
+    answer = max(totals, key=totals.get)
+    if answer in TRUCK_CLASSES and not readable:
+        return RIGID_CLASS, UNREADABLE_REASON
+    return answer, CONTEST_REASON
+
+
+def decide(views):
+    """Return one track's study class, capture class and reason from its scored views.
+
+    A track whose typical crop a background description fits better than any class shows no vehicle and stays
+    undecided. Otherwise each view votes for its best class with that class's score, which is independent per
+    class. A track the vote places in a truck class then has its type settled by the truck-type contest.
+    """
+    if not views:
         return _undecided('no_scored_views')
-    votes = [max(scores.items(), key=lambda item: item[1]) for scores in view_scores]
-    if median(votes[position][1] for position in larger_half(view_areas)) < VEHICLE_SCORE_FLOOR:
-        return _undecided('typical_view_below_vehicle_floor')
+    if not shows_a_vehicle(views):
+        return _undecided('background_beats_vehicle')
+    votes = [max(view.class_scores.items(), key=lambda item: item[1]) for view in views]
     support = defaultdict(float)
     for capture_class, score in votes:
         support[capture_class] += score
     highest = max(support.values())
     leaders = [capture_class for capture_class, total in support.items() if highest - total <= _TIE_TOLERANCE]
     capture_class = leaders[0] if len(leaders) == 1 else None
+    reason = VOTE_REASON
+    if capture_class in TRUCK_CLASSES:
+        capture_class, reason = truck_type(views)
+        leaders = [capture_class]
     study_classes = {class_map()[leader] for leader in leaders}
     if len(study_classes) > 1:
         return _undecided('tied_study_classes')
     study_class = study_classes.pop()
     if study_class is None:
         return _undecided('unmapped_vehicle_type', capture_class)
-    return {'study_class': study_class, 'capture_class': capture_class, 'reason': 'highest_total_score'}
+    return {'study_class': study_class, 'capture_class': capture_class, 'reason': reason}

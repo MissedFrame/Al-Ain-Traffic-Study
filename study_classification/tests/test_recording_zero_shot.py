@@ -15,7 +15,7 @@ from study_classification import recording_zero_shot as zero_shot, zero_shot_pol
 from study_classification.zero_shot_scorer import SIGLIP2
 
 WIDTH, HEIGHT = 640, 360
-MATCH, NO_MATCH = 4.0, -8.0
+MATCH, NO_MATCH, BACKGROUND_LOGIT = 4.0, -8.0, -6.0
 # Each track's crop is painted with its own red level, which the stand-in scorer reads back.
 RED_STEP = 20
 SEEN_AS = {1: 'CAR', 2: 'VAN', 3: 'MOTORCYCLE', 4: 'BUS', 5: 'ARTICULATED_TRUCK', 6: None, 7: 'OTHER'}
@@ -72,7 +72,9 @@ class RecordingZeroShotTests(unittest.TestCase):
         self.import_runtime = self.enterContext(patch.object(zero_shot, 'import_module', return_value=None))
         capture_codes = list(zero_shot_policy.class_map())
         self.scorer = Mock(checkpoint=SIGLIP2, device=SimpleNamespace(type='cuda'),
-                           prompt_classes=[code for code in capture_codes for _ in range(2)])
+                           prompt_classes=[code for code in capture_codes for _ in range(2)],
+                           further_labels=[label for label in zero_shot_policy.further_prompts() for _ in range(2)])
+        self.truck_type_answer = 'ARTICULATED_TRUCK'
         self.scorer.encode.side_effect = self._encode
         self.factory = Mock(return_value=self.scorer)
         self.batch_sizes = []
@@ -101,7 +103,10 @@ class RecordingZeroShotTests(unittest.TestCase):
         rows = []
         for image in images:
             seen = SEEN_AS[round(image.getpixel((image.width // 2, image.height // 2))[0] / RED_STEP)]
-            rows.append([MATCH if code == seen else NO_MATCH for code in self.scorer.prompt_classes])
+            rows.append([MATCH if code == seen else NO_MATCH for code in self.scorer.prompt_classes]
+                        + [BACKGROUND_LOGIT if contest == zero_shot_policy.BACKGROUND
+                           else MATCH if answer == self.truck_type_answer else NO_MATCH
+                           for contest, answer in self.scorer.further_labels])
         return rows
 
     def _run(self, **kwargs):
@@ -122,8 +127,8 @@ class RecordingZeroShotTests(unittest.TestCase):
         self.assertEqual(rows, {
             1: ('LV', 'CAR', 'highest_total_score'), 2: ('MV', 'VAN', 'highest_total_score'),
             3: ('MC', 'MOTORCYCLE', 'highest_total_score'), 4: ('HV', 'BUS', 'highest_total_score'),
-            5: ('HV', 'ARTICULATED_TRUCK', 'highest_total_score'),
-            6: ('UNKNOWN', None, 'typical_view_below_vehicle_floor'),
+            5: ('HV', 'ARTICULATED_TRUCK', 'truck_type_contest'),
+            6: ('UNKNOWN', None, 'background_beats_vehicle'),
             8: ('UNKNOWN', 'OTHER', 'unmapped_vehicle_type'), 9: ('UNKNOWN', None, 'no_scored_views')})
         for row in payload['rows']:
             self.assertEqual(row['track_id'], self.tracks[row['source_track_id']]['track_id'])
@@ -136,15 +141,44 @@ class RecordingZeroShotTests(unittest.TestCase):
             self._run()
         self.assertEqual(json.loads(self.receipt.read_bytes()), result)
 
-    def test_the_votes_keep_the_area_of_every_scored_crop(self):
+    def test_the_truck_type_contest_settles_a_track_the_vote_called_a_truck(self):
+        for answer, expected in (('RIGID_TRUCK_AXLES_NOT_VISIBLE', ('HV', 'RIGID_TRUCK_AXLES_NOT_VISIBLE', 'truck_type_contest')),
+                                 ('VAN', ('MV', 'VAN', 'truck_type_contest'))):
+            with self.subTest(answer=answer):
+                self.truck_type_answer = answer
+                self.receipt.unlink(missing_ok=True)
+                rows = {row['source_track_id']: (row['study_class'], row['capture_class'], row['reason'])
+                        for row in self._run()['payload']['rows']}
+                self.assertEqual(rows[5], expected)
+                self.assertEqual(rows[2], ('MV', 'VAN', 'highest_total_score'))
+
+    def test_every_row_carries_a_reason_listed_for_its_study_class(self):
+        for row in self._run()['payload']['rows']:
+            self.assertIn(row['reason'], zero_shot_policy.REASONS[row['study_class']])
+
+    def test_the_votes_keep_the_sizes_and_the_logits_of_every_scored_crop(self):
         votes = zero_shot.CropVotes(self.scorer)
         with self._native_frame() as image:
             left = WIDTH // 10
-            votes.visit((7, (left, 0, left + 40, 30)), image)
-            votes.visit((7, (left, 0, left + 50, 300)), image)
+            votes.visit((7, (left, 0, left + 40, 30), (30.5, 22.0)), image)
+            votes.visit((7, (left, 0, left + 50, 300), (40.0, 250.0)), image)
         votes.flush()
-        self.assertEqual(votes.view_areas[7], [1_200, 15_000])
-        self.assertEqual(len(votes.view_scores[7]), 2)
+        first, second = votes.views[7]
+        self.assertEqual((first.crop_area, first.box_width, first.box_height), (1_200, 30.5, 22.0))
+        self.assertEqual((second.crop_area, second.box_width, second.box_height), (15_000, 40.0, 250.0))
+        self.assertEqual((first.vehicle_logit, first.background_logit), (MATCH, BACKGROUND_LOGIT))
+        self.assertEqual(list(first.truck_type_logits), ['ARTICULATED_TRUCK', 'RIGID_TRUCK_AXLES_NOT_VISIBLE', 'VAN', 'BUS'])
+        self.assertAlmostEqual(first.truck_type_logits['ARTICULATED_TRUCK'], MATCH)
+        self.assertGreater(first.class_scores['CAR'], 0.9)
+
+    def test_the_decision_reads_the_tracked_box_of_every_view_in_source_pixels(self):
+        with patch.object(zero_shot_policy, 'decide', wraps=zero_shot_policy.decide) as decide:
+            self._run()
+        views = next(call.args[0] for call in decide.call_args_list if call.args[0])
+        self.assertEqual(len(views), 5)
+        for view in views:
+            self.assertAlmostEqual(view.box_width, 0.08 * WIDTH)
+            self.assertAlmostEqual(view.box_height, 0.4 * HEIGHT)
 
     def test_scores_five_views_spread_over_each_track(self):
         self._run()
@@ -167,6 +201,10 @@ class RecordingZeroShotTests(unittest.TestCase):
             self._run()
         self.scorer.device = SimpleNamespace(type='cuda')
         self.scorer.prompt_classes = ['CAR', 'BUS']
+        with self.assertRaisesRegex(zero_shot.pilot.PilotModelError, 'could not start'):
+            self._run()
+        self.scorer.prompt_classes = list(zero_shot_policy.class_map())
+        self.scorer.further_labels = [(zero_shot_policy.BACKGROUND, zero_shot_policy.BACKGROUND)]
         with self.assertRaisesRegex(zero_shot.pilot.PilotModelError, 'could not start'):
             self._run()
         self.scorer.encode.assert_not_called()

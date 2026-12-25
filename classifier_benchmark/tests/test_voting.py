@@ -2,12 +2,10 @@
 from __future__ import annotations
 
 from dataclasses import replace
-import random
 import unittest
 
 from classifier_benchmark import class_maps, voting
 from dataset_tools.capture_classes import load_capture_taxonomy
-from study_classification import zero_shot_policy
 from study_classification.uvh26_matching import TrackMatch, classify_track
 
 TRUCKS = {'RIGID_TRUCK_2_AXLE', 'RIGID_TRUCK_3_PLUS_AXLE', 'RIGID_TRUCK_AXLES_NOT_VISIBLE', 'ARTICULATED_TRUCK'}
@@ -399,19 +397,15 @@ class VehicleFloorPolicyTests(PolicyTestCase):
                                        (0.01, 0.02, 0.03, 0.2, 0.3))]
         self.assertClasses(self.decide('score_weighted_with_vehicle_floor', views, self.identity), {'CAR'})
 
-    def test_the_product_reaches_the_same_study_class_from_the_same_view_scores(self):
-        generator = random.Random(7)
-        capture_codes = [item['code'] for item in self.taxonomy['classes']]
-        for _ in range(500):
-            view_scores = [{code: generator.choice((0.001, 0.01, 0.03, 0.2, 0.6, 0.9)) for code in capture_codes}
-                           for _ in range(generator.randint(1, 6))]
-            sides = [generator.choice((0.02, 0.05, 0.1, 0.3)) for _ in view_scores]
-            leaders = [max(scores.items(), key=lambda item: item[1]) for scores in view_scores]
-            views = [replace(view, track_box=(0.5, 0.5, 0.5 + side, 0.5 + side)) for view, side in zip(views_of(*leaders), sides)]
-            decision = self.decide('score_weighted_with_vehicle_floor', views, self.identity)
-            with self.subTest(leaders=leaders, sides=sides):
-                self.assertEqual(zero_shot_policy.decide(view_scores, [side * side for side in sides])['study_class'],
-                                 self.four_class(decision) or zero_shot_policy.UNDECIDED)
+    def test_the_larger_views_decide_wherever_they_fall_in_the_track(self):
+        views = [replace(view, track_box=(0.5, 0.5, 0.5 + side, 0.5 + side))
+                 for view, side in zip(views_of(('CAR', 0.9), ('CAR', 0.004), ('CAR', 0.9), ('CAR', 0.003), ('CAR', 0.002)),
+                                       (0.01, 0.2, 0.02, 0.3, 0.25))]
+        decision = self.decide('score_weighted_with_vehicle_floor', views, self.identity)
+        self.assertEqual((decision.outcome, decision.reason), (voting.NOT_A_VEHICLE, 'typical_view_below_vehicle_floor'))
+
+    def test_the_floor_is_the_first_recording_policy_value(self):
+        self.assertEqual(voting.VEHICLE_SCORE_FLOOR, 0.02)
 
 
 class RegistryTests(unittest.TestCase):

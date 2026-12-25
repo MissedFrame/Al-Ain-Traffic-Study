@@ -9,7 +9,7 @@ from time import perf_counter
 from . import recording_visual_classification as pilot, visual_pilot_crops as crops, zero_shot_policy
 from .recording_uvh26 import _has_area, _is_observed
 from .visual_pilot_crops import ZERO_SHOT_RECORDING_POLICY
-from .zero_shot_scorer import SIGLIP2, class_scores
+from .zero_shot_scorer import SIGLIP2
 
 ZERO_SHOT_RECEIPT_NAME = pilot.ZERO_SHOT_RECEIPT_NAME
 RECEIPT_VERSION = 6
@@ -23,7 +23,8 @@ def zero_shot_model(device):
 def create_scorer(repo_root, device):
     from .zero_shot_scorer import SiglipZeroShotScorer
 
-    return SiglipZeroShotScorer(zero_shot_policy.prompts()['classes'], device=device, root=repo_root)
+    return SiglipZeroShotScorer(zero_shot_policy.prompts()['classes'], device=device, root=repo_root,
+                                further_prompts=zero_shot_policy.further_prompts())
 
 
 def _track_spans(trajectory, source, references, motor, cancelled):
@@ -44,7 +45,7 @@ def _track_spans(trajectory, source, references, motor, cancelled):
 
 
 def _wanted_crops(trajectory, source, spans, cancelled):
-    """Map each native frame PTS to the (track, pixel bounds) crops chosen from it."""
+    """Map each native frame PTS to the (track, pixel bounds, tracked box size in pixels) crops chosen from it."""
     width, height = source['source_width'], source['source_height']
     choices = {key: zero_shot_policy.ViewChoice(start, end, width=width, height=height)
                for key, (start, end) in spans.items()}
@@ -56,23 +57,23 @@ def _wanted_crops(trajectory, source, spans, cancelled):
     for key, choice in sorted(choices.items()):
         for pts, _, (left, top, right, bottom) in choice.views():
             pixel_box = (left * width, top * height, right * width, bottom * height)
-            wanted[pts].append((key, zero_shot_policy.crop_bounds(pixel_box, width, height)))
+            wanted[pts].append((key, zero_shot_policy.crop_bounds(pixel_box, width, height),
+                                (pixel_box[2] - pixel_box[0], pixel_box[3] - pixel_box[1])))
     return dict(wanted)
 
 
 class CropVotes:
-    """Score the crops of the chosen views in batches and keep every track's view scores and crop areas."""
+    """Score the crops of the chosen views in batches and keep what the decision reads of every view of every track."""
 
     def __init__(self, scorer, cancelled=None):
         self.scorer, self.cancelled = scorer, cancelled
-        self.label_space = list(dict.fromkeys(scorer.prompt_classes))
-        self.view_scores, self.view_areas = defaultdict(list), defaultdict(list)
+        self.views = defaultdict(list)
         self.scored = 0
         self._pending = []
 
     def visit(self, item, native_image):
-        source_id, bounds = item
-        self._pending.append((source_id, native_image.crop(bounds)))
+        source_id, bounds, box_size = item
+        self._pending.append((source_id, native_image.crop(bounds), box_size))
         if len(self._pending) == SCORE_BATCH_CROPS:
             self.flush()
 
@@ -81,28 +82,29 @@ class CropVotes:
             return
         crops._check_cancelled(self.cancelled)
         try:
-            rows = self.scorer.encode([image for _, image in self._pending])
+            rows = self.scorer.encode([image for _, image, _ in self._pending])
             if len(rows) != len(self._pending):
                 raise ValueError('Scorer did not return one row per crop')
-            for (source_id, image), prompt_logits in zip(self._pending, rows, strict=True):
-                self.view_scores[source_id].append(class_scores(prompt_logits, self.scorer.prompt_classes, self.label_space))
-                self.view_areas[source_id].append(image.width * image.height)
+            for (source_id, image, (box_width, box_height)), prompt_logits in zip(self._pending, rows, strict=True):
+                self.views[source_id].append(zero_shot_policy.read_view(
+                    prompt_logits, self.scorer.prompt_classes, self.scorer.further_labels,
+                    crop_area=image.width * image.height, box_width=box_width, box_height=box_height))
             self.scored += len(self._pending)
         except InterruptedError:
             raise
         except Exception as error:
             raise pilot.PilotModelError('Zero-shot scoring did not complete') from error
         finally:
-            for _, image in self._pending:
+            for _, image, _ in self._pending:
                 image.close()
             self._pending.clear()
 
 
-def track_decisions(motor, view_scores, view_areas):
+def track_decisions(motor, views):
     rows = []
     for source_id, track in motor.items():
-        decision = zero_shot_policy.decide(view_scores.get(source_id, ()), view_areas.get(source_id, ()))
-        rows.append({'source_track_id': source_id, 'track_id': track['track_id'], **decision})
+        rows.append({'source_track_id': source_id, 'track_id': track['track_id'],
+                     **zero_shot_policy.decide(views.get(source_id, ()))})
     return rows
 
 
@@ -112,7 +114,8 @@ def _scorer(repo_root, device, factory):
         import_module('av')
         scorer = (factory or create_scorer)(repo_root, device)
         if (scorer.checkpoint.provenance() != SIGLIP2.provenance() or scorer.device.type != device
-                or set(scorer.prompt_classes) != set(zero_shot_policy.class_map())):
+                or set(scorer.prompt_classes) != set(zero_shot_policy.class_map())
+                or set(scorer.further_labels) != set(zero_shot_policy.further_prompts())):
             raise ValueError('Loaded scorer differs from the pinned SigLIP 2 model, its prompts or the requested device')
     except InterruptedError:
         raise
@@ -156,7 +159,7 @@ def run_observed_zero_shot(run_directory, trajectory, facts, repo_root, *, devic
     if votes.scored != chosen_views:
         raise ValueError('Native frame visitor did not score every chosen view')
     payload = pilot._payload(run, fingerprint, scope, observed_sha,
-                             track_decisions(motor, votes.view_scores, votes.view_areas), RECEIPT_VERSION)
+                             track_decisions(motor, votes.views), RECEIPT_VERSION)
     payload.update(model=zero_shot_model(device), policy=policy, evidence=evidence,
                    processing={'scored_views': votes.scored, 'model_load_ms': model_load_ms,
                                'scoring_ms': round((perf_counter() - started) * 1000)})

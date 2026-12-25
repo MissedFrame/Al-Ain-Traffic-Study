@@ -75,7 +75,7 @@ class RecordingClassificationTests(unittest.TestCase):
                 'rows': [{**self.payload['rows'][0], 'study_class': 'MV', 'capture_class': 'VAN',
                           'reason': 'highest_total_score'},
                          {**self.payload['rows'][1], 'study_class': 'UNKNOWN', 'capture_class': None,
-                          'reason': 'typical_view_below_vehicle_floor'}]}
+                          'reason': 'background_beats_vehicle'}]}
 
     def capture_counts(self, **counted):
         capture_classes = [item['code'] for item in load_capture_taxonomy()['classes']]
@@ -87,7 +87,7 @@ class RecordingClassificationTests(unittest.TestCase):
         digest = self.write(zero_shot, filename=ZERO_SHOT_RECEIPT)
         self.assertEqual(classification_snapshot(self.root, self.run, self.facts), (
             {'state': 'exploratory', 'model_id': 'google/siglip2-base-patch16-256',
-             'policy_id': 'zero_shot_track_v1', 'observed_facts_sha256': 'd' * 64,
+             'policy_id': 'zero_shot_track_v2', 'observed_facts_sha256': 'd' * 64,
              'counts': {'LV': 0, 'MV': 1, 'HV': 0, 'MC': 0, 'UNKNOWN': 1},
              'capture_counts': self.capture_counts(VAN=1, NO_CAPTURE_CLASS=1)}, digest))
         self.assertEqual(self.facts, saved)
@@ -121,7 +121,7 @@ class RecordingClassificationTests(unittest.TestCase):
         first, second = zero_shot['rows']
         for changes in ({'model': {**zero_shot['model'], 'revision': 'b' * 40}},
                         {'model': {**zero_shot['model'], 'device': 'mps'}},
-                        {'policy': {**zero_shot['policy'], 'vehicle_score_floor': 0.5}},
+                        {'policy': {**zero_shot['policy'], 'crop_margin': 0.5}},
                         {'policy': {**zero_shot['policy'], 'prompts_sha256': 'b' * 64}},
                         {'evidence': {**zero_shot['evidence'], 'raw_log_sha256': 'b' * 64}},
                         {'processing': {**zero_shot['processing'], 'scored_views': 11}},

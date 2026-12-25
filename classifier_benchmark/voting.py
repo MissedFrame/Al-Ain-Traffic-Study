@@ -24,7 +24,7 @@ from study_classification.uvh26_detector import _merge_query_detections
 from study_classification.uvh26_matching import TrackMatch, _label_key, classify_track, match_frame, matching_policy
 from study_classification.uvh26_revised import compare_queries
 from study_classification.uvh26_shadow import QUERY_AWARE_POLICY_ID, REVISED_POLICY_ID, _decision
-from study_classification.zero_shot_policy import VEHICLE_SCORE_FLOOR, larger_half
+from study_classification.zero_shot_policy import larger_half
 from vision.live_uvh import POLICY_ID as LIVE_POLICY_ID, _Track
 
 from .class_maps import ClassMap, resolve_candidates
@@ -38,6 +38,8 @@ NOT_A_VEHICLE = 'not_a_vehicle'
 ABSTAINED = 'abstained'
 PRODUCTION_SCHEME = 'alain-lvmvhv-mc-v1-draft'
 UNDECIDED_STUDY_CLASS = 'UNKNOWN'
+# The floor of the first zero-shot recording policy; stored predictions hold class scores only, so its successor cannot be replayed here.
+VEHICLE_SCORE_FLOOR = 0.02
 
 _PRODUCTION = matching_policy()
 _TIE_TOLERANCE = 1e-9
@@ -280,10 +282,11 @@ def score_weighted_with_vehicle_floor(*, views: Sequence[ViewPrediction], class_
                                       observed_label: str | None = None) -> Decision:
     """score_weighted, after rejecting a track whose typical view matches no class at all.
 
-    It is meant for runs that score each class independently, where a view of road surface is weak for every
-    class. The median of the larger half of the views decides, by the area of the tracked box: one vehicle passing
-    through a track of road surface does not rescue it, and a vehicle seen mostly from afar is not lost. Views
-    without a tracked box count as equally small.
+    This is the rule of the first zero-shot recording policy, kept as a replay on stored class scores. The product
+    now asks whether a background description fits the crop better than any class, which needs logits that stored
+    predictions do not hold. The median of the larger half of the views decides, by the area of the tracked box:
+    one vehicle passing through a track of road surface does not rescue it, and a vehicle seen mostly from afar
+    is not lost. Views without a tracked box count as equally small.
     """
     if not views:
         return _abstain('no_views')

@@ -100,7 +100,7 @@ test('pilot classes require the same observed motor cohort and preserve genuine 
 })
 
 test('client class lists are shown only when every column is accounted for and sums to the motor cohort', () => {
-  const automatic = {state: 'exploratory', model_id: 'google/siglip2-base-patch16-256', policy_id: 'zero_shot_track_v1',
+  const automatic = {state: 'exploratory', model_id: 'google/siglip2-base-patch16-256', policy_id: 'zero_shot_track_v2',
     observed_facts_sha256: preview.observed_facts_sha256, counts: {LV: 1498, MV: 0, HV: 35, MC: 0, UNKNOWN: 35}}
   const pickup = {kind: 'awaiting_definition', code: 'PICKUP', label: 'Pickup', count: 98, question_id: 'pickup_class',
     question: 'Is a pickup reported with cars or with light goods vehicles, and does cab type change the answer?'}

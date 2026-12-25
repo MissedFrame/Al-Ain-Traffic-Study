@@ -448,7 +448,7 @@ class StudioProcessPolicyTests(unittest.TestCase):
             self.assertEqual(trajectory.stem, 'a' * 64)
             self.assertEqual(facts, {'fixture': True})
             self.assertEqual(PILOT['os'].environ['CUDA_VISIBLE_DEVICES'], '0')
-            return {'payload': {'rows': [{'study_class': 'HV'}], 'policy': {'policy_id': 'zero_shot_track_v1'},
+            return {'payload': {'rows': [{'study_class': 'HV'}], 'policy': {'policy_id': 'zero_shot_track_v2'},
                                 'processing': {'scored_views': 5}}}
 
         entry = PILOT['main']
