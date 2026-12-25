@@ -2,7 +2,7 @@
 
 Status: accepted as an opt-in, 24 December 2026. It is off by default. The accuracy figures below are scored against a second labeller that is an AI and not the owner; they are provisional until the owner's label sheet is scored.
 
-The figures under "Why" and "Trade-offs" are on tracks cut with the live-camera settings (YOLOv8n at 640 input), which is how the two benchmark clips were first built. A fully set-up Review Studio tracks an imported recording with YOLOv8m at 1280 input, and "Measured on recording tracks" gives the figures for that configuration.
+The figures under "Why" and "Trade-offs" are on tracks cut with the live-camera settings (YOLOv8n at 640 input), which is how the two benchmark clips were first built. A fully set-up Review Studio tracks an imported recording with YOLOv8m at 1280 input, and "Measured on recording tracks" gives the figures for that configuration. "Second version of the rule" describes the rule as it now stands, policy `zero_shot_track_v2`, and its figures in capture classes and in the client's lists on three clips.
 
 ## Decision
 
@@ -24,7 +24,11 @@ It also answers in capture classes, which [decision 0001](0001-fine-grained-vehi
 
 A track is split into one part for every 200 ms of its life, five at most. In each part the best observation is kept: one clear of the picture edge first, then a larger one until its short side reaches 48 pixels, then the earlier one. Class never enters the choice. Each kept box is cropped with a 15% margin and letterboxed to the model's input.
 
-The model scores a crop against each class independently, so the scores of one crop do not add up to one and a crop of road surface is weak for every class. Each view votes for its best class with that class's score. If the median of those best scores over the larger half of the crops, by pixel area, is below 0.02 the track shows no vehicle and stays `UNKNOWN` with the reason `typical_view_below_vehicle_floor`. Every view still votes, and the class with the highest total wins and maps to a study class through the `alain-lvmvhv-mc-v1-draft` scheme.
+The model scores a crop against each class independently, so the scores of one crop do not add up to one and a crop of road surface is weak for every class. Each view votes for its best class with that class's score, and the class with the highest total wins and maps to a study class through the `alain-lvmvhv-mc-v1-draft` scheme.
+
+Before the vote the track must show a vehicle. Each crop is also scored against eighteen descriptions of things that are not vehicles (road surface, kerb, foliage, buildings, signs, barriers), listed in `config/classification/zero-shot-contests-v1-draft.json`. On the typical crop, the median over the larger half of the crops by pixel area, the best class must match at least as well as the best of those descriptions; otherwise the track stays `UNKNOWN` with the reason `background_beats_vehicle`. Both sides are logits of the same crop, so no threshold is set.
+
+A track the vote places in any truck class has its type settled by a second question, because the class descriptions of rigid and articulated trucks both fit an articulated truck. The views whose tracked box is at least 48 pixels on its short side, or all views when none is, are asked which fits better: descriptions of tractor and trailer combinations, of rigid truck bodies, of vans or of buses. The answer is the mean over the larger half of those views. Articulated gives `ARTICULATED_TRUCK`; rigid gives `RIGID_TRUCK_AXLES_NOT_VISIBLE`, because nothing here counts axles; van or bus takes the vehicle back out of the trucks. When no view is readable the track gets `RIGID_TRUCK_AXLES_NOT_VISIBLE` with the reason `no_readable_truck_view` unless the answer was van or bus. The two axle-count classes are never published.
 
 The stage-one label does not veto the answer. The UVH-26 policy rejects a motorcycle answer on a track stage one called a car, and the reverse. On the first benchmark clip most tracks stage one called a bus were cars, so its label is not reliable enough to overrule a classifier that is right 95% of the time.
 
@@ -38,11 +42,25 @@ The longer tracks exposed a fault in the first version of the floor, which took 
 
 On the street 6 of the 15 tracks that show no vehicle are rejected. They are a patch of kerb under trees that scores between 0.02 and 0.19, above the floor. Raising the floor to reject them rejects real vehicles on the highway, so it stays at 0.02.
 
+## Second version of the rule
+
+The owner decided that the client's class lists are the target, so the rule is now judged on the capture class and on both lists. A third clip was added: a Bangkok road in daylight filmed from kerb height, with 557 labelled vehicles of which 160 are motorcycles and 73 pickups, labelled like the others by the AI second labeller.
+
+The first version, measured that way through this decision's own code, got the capture class right for 406 of 443 tracks on the street (91.6%), 214 of 296 on the highway (72.3%) and 389 of 557 in Bangkok (69.8%). Two faults account for most of it. Articulated trucks were named 0 of 8 times on the street and 27 of 87 on the highway, because an articulated truck scores about as high on the rigid descriptions as on its own. And in Bangkok the floor of 0.02 rejected 73 real vehicles, 62 of them cars in large, sharp views: seen from kerb height the right class still ranks first, but its score is 0.002 to 0.05 where the same class scores 0.6 to 0.9 from above. An absolute score does not carry across camera heights.
+
+The second version, described under "How a track is decided", gets 418 of 443 (94.4%), 264 of 296 (89.2%) and 436 of 557 (78.3%). In the client's seven-class list that is 416 of 427 (97.4%), 202 of 230 (87.8%) and 384 of 475 (80.8%), against 94.4%, 67.8% and 71.4% before; at light, medium and heavy it is 421 of 441, 283 of 296 and 474 of 549. Articulated trucks are named 8 of 8 and 77 of 87 times, and of the 24 rigid trucks on the first two clips one is called articulated. Real vehicles left without a class are 2, 3 and 8, and tracks that show no vehicle and still get a class are 0 of 15, 0 of 3 and 2 of 11. The product code reproduced the research decisions track for track on all three clips.
+
+What was fitted where: the background descriptions and the choice between 72 ways of reading them were made on the first two videos, and Bangkok was scored afterwards without change. The truck-type descriptions were fixed before measuring, and the way of reading them was checked across the first two clips in both directions; no reading was worse than the first version on either clip. Neither step has a tuned number. A threshold tuned on one clip sat 0.5 to 1.5 logits from the other clip's best value, which is why none is used.
+
+What stays wrong: in Bangkok 27 cars, 10 vans and 6 pickups are called motorcycles because a motorcycle rides inside the same box, 11 of 32 passenger vans are called minibuses, and 6 of 8 three-wheeled taxis are called motorcycles. Rigid trucks the vote calls a van or a pickup, 9 on the first two clips, never reach the truck question. The margin between vehicle and background is thinner at kerb height (scenery sits 0.95 logits below zero in Bangkok against 4.6 and 4.9 on the first two clips), so the rule needs more ground-level footage before it is trusted there.
+
+Three other routes were measured on the same crops with the same scorer and not taken. Larger SigLIP 2 models with the first version's prompts and rule: the best, so400m at 256 pixels, got 406, 244 and 341 capture classes right, 991 of 1,296 against the base model's 1,009, at a fifth to a tenth of the speed; a larger model reads the overlapping truck descriptions more literally. A logistic head on the image embeddings, trained on public truck pictures only and used only for the truck type: 412 and 264 on the first two clips, close to the truck question above, but where it draws the line moves with the training data and it needs attribution for that data. Naming two or three-plus axles from the body type, and a separate pickup-or-van question, were measured and left out: the first guesses a count the model cannot see, and the second made 95 of 144 alternative readings worse on the highway.
+
 ## Trade-offs
 
 Five views were chosen because scoring more did not help. On the stored benchmark scores, five evenly spread views per track gave 95.4% and 97.9%, and every stored view (22 per track on the street, 11 on the highway) gave 95.0% and 97.9%. Five views cost a fifth of the work: 145 seconds for the 306-second street clip on a GTX 1650 Ti, video decoding included. The number was read off the same two clips it is reported on.
 
-The floor of 0.02 was set on the first clip and carried to the second without change. Taken over all five views, as first built, it rejected 31 of 32 tracks that show no vehicle on the first clip and 46 of 56 on the second, and one real car on the first.
+The first version had a floor of 0.02, since replaced by the comparison with background descriptions. It was set on the first clip and carried to the second without change. Taken over all five views, as first built, it rejected 31 of 32 tracks that show no vehicle on the first clip and 46 of 56 on the second, and one real car on the first.
 
 A track the tracker moved from one vehicle to another gets one answer for both. This policy names whichever vehicle scored more, where a vote that needs agreement between views can abstain instead. The second labeller marked 40 of 677 tracks on the first clip and 21 of 315 on the second as showing two vehicles.
 
@@ -68,6 +86,8 @@ Whether a track the classifier calls not a vehicle should leave the counts, and 
 
 Whether the owner's labels confirm the second labeller's. The model and that labeller could share blind spots.
 
-Whether the policy ID should change when the decision rule does. The floor now reads the larger half of the crops under the same ID, `zero_shot_track_v1`, because no receipt had been published with the first rule; the policy block gained `vehicle_floor_views`, so a receipt written with the first rule would no longer verify.
+Whether a rigid truck should be given a two-axle or three-plus-axle class inferred from its body type. Today every rigid truck is published as axles not visible, which the client's seven-class list has no code for, so those trucks appear as awaiting a definition. The inference agreed with the counted axles on 17 trucks; it is the owner's decision.
 
-How the policy does on Gulf traffic, at dusk and at night, and on buses, minibuses and motorcycles, which the two clips barely contain.
+The policy ID changed to `zero_shot_track_v2` with the second version of the rule. The receipt stays version 6 with the same row fields, because no receipt had been published; one written under the first ID would no longer verify.
+
+How the policy does on Gulf traffic, at dusk and at night, and on buses and minibuses, which the three clips barely contain. Motorcycles are now covered by the Bangkok clip, where 159 of 160 are right.
