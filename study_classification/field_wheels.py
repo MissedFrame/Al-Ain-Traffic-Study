@@ -49,12 +49,13 @@ def load_network(path):
 
 
 class WheelScorer:
-    def __init__(self, weights, threads=5):
+    def __init__(self, weights, threads=5, *, device="cpu"):
         import torch
         import cv2
         torch.set_num_threads(threads)
         cv2.setNumThreads(1)
-        self.net = load_network(weights)
+        self.device = device
+        self.net = load_network(weights).to(device)
 
     def score(self, directory, views, *, lower=False):
         import cv2
@@ -80,7 +81,9 @@ class WheelScorer:
             batch[i,t:t+height,l:l+width] = cv2.resize(image,(width,height))[:,:,::-1]
             transforms.append((l,t,width,height,offset/full_height))
         with torch.inference_mode():
-            output = self.net(torch.from_numpy(batch).permute(0,3,1,2).float()/255.)[0]
+            pixels = torch.from_numpy(batch).to(self.device).permute(0,3,1,2)
+            # Transfer one batch back for deterministic CPU NMS and geometry.
+            output = self.net(pixels.float()/255.)[0].cpu()
             for data, (l,t,width,height,cut) in zip(output, transforms, strict=True):
                 # Use only the Tire plane. The Truck plane is not a study-class vote.
                 xywh = data[:4, data[5] >= .35].T
@@ -97,10 +100,12 @@ class WheelScorer:
                         tires.append([round(val,5) for val in (x,y,w/width,size,float(conf[j]))])
                 yield tires
 
-    def run(self, directory, target, batch_size=12, *, recovery=False, overhead=False):
+    def run(self, directory, target, batch_size=12, *, recovery=False, overhead=False, names=None):
         directory = Path(directory)
         meta = json.loads((directory/"views.json").read_text(encoding="utf8"))
         views = meta["views"]
+        if names is not None:
+            views = [v for v in views if v["name"] in names]
         data = {v["name"]: [] for v in views}
         if recovery:
             views = [v for v in views if not overhead and v["width"] >= 70 and v["height"] >= 45]
@@ -113,7 +118,7 @@ class WheelScorer:
                     key = v["name"]
                     data[key] = merge_tires(data[key], extra)
         report = dict(source=meta["source"], session=meta["session"], model=MODEL, revision=REVISION,
-                      weights=WEIGHTS, index=digest(directory/"views.json"), scores=data)
+                      weights=WEIGHTS, index=digest(directory/"views.json"), scores=data, device=self.device)
         if recovery:
             report["mode"] = "overhead_disabled" if overhead else "full_and_lower"
         with Path(target).open("x", encoding="utf8") as f:

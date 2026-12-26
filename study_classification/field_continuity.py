@@ -322,6 +322,61 @@ def identity_jump(path, us):
     return b.frame - a.frame >= 2 and max(a.h / b.h, b.h / a.h) > 3 and max(a.w / b.w, b.w / a.w) > 1.4
 
 
+def lateral_jump(path, us):
+    """Reject a long cross-lane ID switch only when both observed runs contradict it."""
+    j = bisect_left(path, (us,))
+    if j < 3 or j + 1 >= len(path):
+        return False
+    a, b = path[j - 1:j + 1]
+    dt = b.us - a.us
+    dx, dy = b.x - a.x, b.box[3] - a.box[3]
+    if (dt < 200000 or b.frame - a.frame < 4
+            or abs(dx) < 1.75 * max(a.w, b.w) or abs(dy) < 0.6 * max(a.h, b.h)
+            or max(a.h, b.h) < 1.5 * min(a.h, b.h)):
+        return False
+    motion = []
+    for u, v in ((path[j - 3], a), (b, path[min(j + 2, len(path) - 1)])):
+        if v.us - u.us > 150000:
+            return False
+        factor = dt / (v.us - u.us)
+        horizontal = (v.x - u.x) * factor / dx
+        vertical = (v.box[3] - u.box[3]) * factor / dy
+        # Either run projecting through the gap is enough to retain it.
+        if horizontal > 0.5 and vertical > 0.5:
+            return False
+        motion.append(horizontal)
+    return min(motion) <= 0
+
+
+def alternating_cab(gate, cab, body, ta, tb):
+    """Require alternating large-vehicle boxes with one moving ground contact."""
+    if gate["start"][1] != gate["end"][1] or abs(ta - tb) > 25000:
+        return False
+    start, stop = min(ta, tb) - 300000, max(ta, tb) + 300000
+    runs = [p[bisect_left(p, (start,)):bisect_left(p, (stop,))] for p in (cab, body)]
+    if any(len(run) < 3 for run in runs):
+        return False
+    if {p.frame for p in runs[0]}.intersection(p.frame for p in runs[1]):
+        return False
+    # A cab and its load alternate in the detector. Two vehicles passing
+    # beside each other can both be visible, or have different bottom edges.
+    shared = []
+    for t in sorted(p.us for run in runs for p in run):
+        a, b = at(cab, t), at(body, t)
+        if a is None or b is None:
+            continue
+        x, y, w, h = a
+        X, Y, W, H = b
+        if not (1.2 <= W / w <= 2.25 and 1.2 <= H / h <= 2.1
+                and abs(X - x) + w / 2 <= 0.54 * W
+                and abs(Y + H / 2 - y - h / 2) <= 0.06 * h):
+            return False
+        shared.append((t, y + h / 2, h))
+    return (len(shared) >= 5 and shared[0][0] < min(ta, tb) and shared[-1][0] > max(ta, tb)
+            and shared[-1][0] - shared[0][0] >= 100000
+            and abs(shared[-1][1] - shared[0][1]) > 0.15 * shared[0][2])
+
+
 def deduplicate(gate, paths, events):
     """Suppress only the weaker crossing, never all events of a reused ID."""
 
@@ -339,6 +394,9 @@ def deduplicate(gate, paths, events):
         if identity_jump(paths[k], e["elapsed_us"]):
             rejected.append(dict(e, reason="scale_jump"))
             continue
+        if gate["start"][0] == gate["end"][0] and lateral_jump(paths[k], e["elapsed_us"]):
+            rejected.append(dict(e, reason="lateral_jump"))
+            continue
         second = e["elapsed_us"] // 1000000
         nearby = (other for bucket in (second - 1, second, second + 1) for other in by_second.get(bucket, ()))
         for other in nearby:
@@ -349,6 +407,14 @@ def deduplicate(gate, paths, events):
                 or len({other["trial"], e["trial"]} - {"UNKNOWN"}) > 1
             ):
                 continue
+            if {e["trial"], other["trial"]} in ({"UNKNOWN", "MV"}, {"UNKNOWN", "HV"}):
+                truck, unknown = (other, e) if e["trial"] == "UNKNOWN" else (e, other)
+                if alternating_cab(gate, paths[truck["track_id"]], paths[unknown["track_id"]],
+                                   truck["elapsed_us"], unknown["elapsed_us"]):
+                    if other["trial"] == "UNKNOWN":
+                        other.update(trial=truck["trial"], class_source_id=truck.get("source_id", k))
+                    rejected.append(dict(e, reason="alternating_cab", kept_id=m))
+                    break
             if same_passage(gate, paths[k], paths[m], e["elapsed_us"], other["elapsed_us"]):
                 # Keep the better timestamp. Retain an existing class only
                 # for a nearly simultaneous, independently established duplicate.

@@ -35,6 +35,31 @@ def check(label, rows, overhead=False, stable=True):
 
 
 class PassageReviewTests(unittest.TestCase):
+    def test_distant_cars_require_both_detectors_and_no_competing_body(self):
+        rows = views("other", "Sedan", "car")
+        for row in rows:
+            row["uvh"]["confidence"] = 0.62
+        self.assertEqual(check("car", rows), "LV")
+        self.assertIsNone(check("car", rows, stable=False))
+        rows[1]["body"] = "van"
+        self.assertIsNone(check("car", rows))
+        rows[1]["body"] = "other"
+        for row in rows[1:]:
+            row["local"] = None
+        self.assertIsNone(check("car", rows))
+
+    def test_cropped_exit_needs_consistent_height_and_visible_crossing(self):
+        rows = views("car", "Sedan", "car")
+        for i, v in enumerate(rows):
+            v.update(height=180, width=510 if i < 3 else 190, edge=i >= 3)
+        self.assertEqual(review.decide(dict(label="car", label_consistent=True), rows, 600000, False),
+                         ("LV", "edge_car_agreement"))
+        rows[2]["edge"] = True
+        self.assertIsNone(check("car", rows))
+        rows[2]["edge"] = False
+        rows[3]["height"] = 50
+        self.assertIsNone(check("car", rows))
+
     def test_distinct_frames_and_near_line_required(self):
         data = views("car", "Sedan", "car")
         self.assertEqual(check("car", data), "LV")

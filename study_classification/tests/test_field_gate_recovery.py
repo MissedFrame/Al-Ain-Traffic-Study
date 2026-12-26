@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from dataclasses import replace
+from unittest.mock import patch
 
 from study_classification import field_gate_detection as detector
 from study_classification import field_gate_recovery as gate
@@ -36,6 +37,49 @@ def tracked(label="LV"):
 
 
 class GateTests(unittest.TestCase):
+    def test_approach_requires_small_consistent_traffic_and_horizontal_line(self):
+        old, paths = tracked()
+        control = dict(events=[dict(old["events"][0], reason="original", track_id=i) for i in range(8)])
+        result = dict(line=LINE)
+        with patch("study_classification.field_continuity.load_paths",
+                   return_value=({i: paths[7] for i in range(8)}, {}, {})):
+            self.assertEqual(gate.approach_direction(result, {}, control, None), "negative_to_positive")
+            self.assertIsNone(gate.approach_direction(result, {}, control, None, elevated=True))
+            reversed_line = LINE[2:] + LINE[:2]
+            self.assertIsNone(gate.approach_direction(dict(line=reversed_line), {}, control, None))
+            for i in range(3):
+                control["events"][i]["direction"] = "positive_to_negative"
+            self.assertIsNone(gate.approach_direction(result, {}, control, None))
+
+    def test_elevated_view_needs_a_car_majority_and_small_roofs(self):
+        old, paths = tracked()
+        events = [dict(old["events"][0], reason="original", track_id=i) for i in range(8)]
+        roofs = [p._replace(w=0.08, h=0.04) for p in paths[7]]
+        with patch("study_classification.field_continuity.load_paths",
+                   return_value=({i: roofs for i in range(8)}, {}, {})):
+            def direction():
+                return gate.approach_direction(dict(line=LINE), {}, dict(events=events), None, elevated=True)
+
+            self.assertEqual(direction(), "negative_to_positive")
+            for e in events[:4]:
+                e["trial"] = "MC"
+            self.assertIsNone(direction())
+
+    def test_approach_needs_corroboration_before_and_after(self):
+        hit, = find(lane())
+        self.assertTrue(gate.supported_approach(hit, hit.direction))
+        self.assertFalse(gate.supported_approach(hit, "positive_to_negative"))
+        self.assertFalse(gate.supported_approach(replace(hit, points=hit.points[:4]), hit.direction))
+        hit.points[0] = replace(hit.points[0], label="LV")
+        self.assertFalse(gate.supported_approach(hit, hit.direction))
+
+    def test_repeated_and_protected_ids_keep_their_class(self):
+        old, paths = tracked("UNKNOWN")
+        hits = find(lane())
+        self.assertEqual(gate.fuse(old, paths, hits, False, protected={7})["counts"], {"UNKNOWN": 1})
+        old["events"].append(dict(old["events"][0], elapsed_us=500000))
+        self.assertEqual(gate.fuse(old, paths, hits, False)["counts"], {"UNKNOWN": 2})
+
     def test_time_lapse_rider_only_visible_twice(self):
         rows = [(1, 0, [row(0.57, 0.56)]), (2, 32000, [row(0.46, 0.64)])]
         self.assertEqual(find(rows), [])

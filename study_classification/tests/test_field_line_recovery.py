@@ -150,6 +150,25 @@ class AerialTests(unittest.TestCase):
         self.assertEqual([v["trial"] for v in events], ["LV"])
         self.assertEqual(records[0]["action"], "added")
 
+    def test_elevated_traffic_requires_correct_direction_and_defers_truck_size(self):
+        base = dict(policy="field_continuity_v1", events=[])
+        self.assertEqual(review.aerial_review(LINE, {}, base, self.rows, approach="positive_to_negative"),
+                         ([], []))
+        for _, _, boxes in self.rows:
+            boxes[0][0] = "truck"
+        events, _ = review.aerial_review(LINE, {}, base, self.rows, approach="negative_to_positive")
+        self.assertEqual([e["trial"] for e in events], ["UNKNOWN"])
+
+    def test_no_side_pairs_does_not_start_detector(self):
+        control = dict(policy="field_continuity_v1", source="A", session="B", frames=8, trace="C",
+                       line=ROAD, events=[], links=[], counts={})
+        result = dict(source_info={"sha256": "A"}, session_id="B", frames=8, line=ROAD,
+                      counter_replay={"observations_sha256": "C"})
+        with patch.object(review, "load_paths", return_value=({}, {}, {})):
+            out = review.review(result, {}, control, None, None, "side", detect_side=self.fail)
+        self.assertEqual(out["skip_reason"], "no_side_pairs")
+        self.assertEqual(out["events"], [])
+
     def test_existing_unknown_needs_repeated_evidence(self):
         paths = {3: list(map(primary, self.track))}
         e = dict(track_id=3, elapsed_us=260000, direction="negative_to_positive", trial="UNKNOWN")

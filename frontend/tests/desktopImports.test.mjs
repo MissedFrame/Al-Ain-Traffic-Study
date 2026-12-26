@@ -10,7 +10,7 @@ const js = ts.transpileModule(readFileSync(new URL('../src/DesktopImports.tsx', 
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
 }).outputText
 
-async function display(permissions, { current = true, empty = false, simulation = false, pending = 0, failed = 0, frames = 0, online = false, canReturn = false, confirm = () => true } = {}) {
+async function display(permissions, { current = true, empty = false, simulation = false, pending = 0, failed = 0, frames = 0, online = false, canReturn = false, confirm = () => true, automatic = false } = {}) {
   const state = [], effects = [], requests = [], timers = []
   let index = 0, finished = 0
   const hooks = {
@@ -29,11 +29,14 @@ async function display(permissions, { current = true, empty = false, simulation 
     id: 'd6515975-6f21-4da4-a127-e693a0c68586', current, name: 'Site & survey.mp4',
     width: 640, height: 360, fps: 25, frames: 2251, seconds: 90.04, created_utc: '2026-12-20T12:00:00Z',
     sha256: 'a'.repeat(64),
+    analysis_mode: automatic ? 'dense' : undefined,
   }
   const api = '/api/desktop/imports'
   const data = {
     [api]: { entries: [recording], can_open: true, skipped: 0 },
-    '/api/field': { online, cameras: [{ analysis: { enabled: online, failed, pending, frames } }] },
+    '/api/field': { online, cameras: [{ analysis: { enabled: online, failed, pending, frames,
+      automatic_review: automatic ? {before: 32, after: 45, unknown: 1, primary_seconds: 6.2, review_seconds: 14.4} : undefined,
+    } }] },
   }
   const fetch = async (url, options) => {
     requests.push([url, options])
@@ -143,4 +146,11 @@ test('Repeated completion polls open review only once', async () => {
   assert.match(html, /Stop idle worker/)
   assert.doesNotMatch(html, /Analyze video|Retry analysis/)
   assert.equal(finished, 1)
+})
+
+test('Completed automatic recording displays the profile, crossings and separate stage times', async () => {
+  const { html } = await display(['view'], { frames: 2251, automatic: true })
+  assert.match(html, /Automatic · Dense traffic/)
+  assert.match(html, /Crossings 32 → 45 · 1 unidentified · First pass 6.2 s · Review 14.4 s/)
+  assert.doesNotMatch(html, /Analyze video/)
 })

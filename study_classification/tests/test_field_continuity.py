@@ -28,6 +28,23 @@ def event(k, t=325000, label="LV", dr="negative_to_positive"):
 
 
 class FieldContinuityTests(unittest.TestCase):
+    def test_alternating_cab_requires_single_moving_contact(self):
+        cab = [point(n, 0.425 + n * 0.01, w=0.08) for n in (3, 4, 5, 6, 10, 11, 12)]
+        load = [point(n, 0.425 + n * 0.01, x=0.51, w=0.13, h=0.17) for n in (7, 8, 9, 12, 13)]
+        # Together in frame 12, so they might be two different vehicles.
+        self.assertFalse(c.alternating_cab(GATE, cab, load, 325000, 330000))
+        load.pop(3)
+        self.assertTrue(c.alternating_cab(GATE, cab, load, 325000, 330000))
+        self.assertFalse(c.alternating_cab(GATE, cab, load, 325000, 400000))
+        self.assertFalse(c.alternating_cab(GATE, cab, [p._replace(x=0.6) for p in load], 325000, 330000))
+        self.assertFalse(c.alternating_cab(GATE, cab, [p._replace(y=p.y+0.03) for p in load], 325000, 330000))
+        events = [event(1, label="MV"), event(2, 330000, label="UNKNOWN")]
+        kept, removed = c.deduplicate(GATE, {1: cab, 2: load}, events)
+        self.assertEqual(kept, events[:1])
+        self.assertEqual(removed[0]["reason"], "alternating_cab")
+        events[1]["trial"] = "LV"
+        self.assertEqual(c.deduplicate(GATE, {1: cab, 2: load}, events)[0], events)
+
     def test_alternating_tracks_but_keep_genuine_return(self):
         path = lane()
         a, b = path[::2], path[1::2]
@@ -56,6 +73,18 @@ class FieldContinuityTests(unittest.TestCase):
         path = [point(1, 0.41, h=0.045, w=0.05), point(4, 0.69, h=0.25, w=0.13)]
         self.assertTrue(c.identity_jump(path, 90000))
         self.assertFalse(c.identity_jump(lane(), 325000))
+
+    def test_vertical_line_does_not_join_two_stopped_vehicles_after_dropout(self):
+        gate = c.counting_line([0.5, 0.2, 0.5, 0.8])
+        before = [point(i, 0.55, x=0.36) for i in (1, 2, 3)]
+        after = [point(i, 0.38, x=0.64, h=0.05) for i in (10, 11, 12)]
+        hit = event(1, t=275000, dr="positive_to_negative")
+        kept, removed = c.deduplicate(gate, {1: before+after}, [hit])
+        self.assertFalse(kept)
+        self.assertEqual(removed[0]["reason"], "lateral_jump")
+        moving = [point(i, 0.55 + (3-i)*0.024, x=0.36 - (3-i)*0.04) for i in (1, 2, 3)]
+        self.assertFalse(c.lateral_jump(moving + after, 275000))
+        self.assertFalse(c.lateral_jump(before + [point(i, 0.54, x=0.64) for i in (10, 11)], 275000))
 
     def test_reject_ambiguous_or_conflicting_successors(self):
         paths = {1: lane()[:6], 2: lane()[7:]}

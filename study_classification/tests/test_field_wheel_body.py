@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from study_classification.field_vehicle_views import choose, digest, observations
-from study_classification.field_wheel_body import classify, decide, wheel_pattern, consistent_pattern
+from study_classification.field_wheel_body import classify, decide, wheel_pattern, consistent_pattern, scoring_views
 
 
 def track(**kwargs):
@@ -20,6 +20,13 @@ def views(body="car", n=5, pattern=None):
 
 
 class FieldWheelBody(unittest.TestCase):
+    def test_only_score_eligible_unresolved_tracks(self):
+        result = dict(tracks_detail=[track(), track(track_id=13, study_class="LV"), track(track_id=14)])
+        crops = [dict(v, name=f"{k}-{i}", track=k) for k in (12, 13, 14)
+                 for i, v in enumerate(views(n=2 if k==14 else 4))]
+        crops[0]["cover"] = 0.6
+        self.assertEqual(scoring_views(result, crops), {"12-1", "12-2", "12-3"})
+
     def test_trace_requires_matching_hash_and_unique_integer_ids(self):
         with TemporaryDirectory() as folder:
             trace = Path(folder)/"trace.gz"

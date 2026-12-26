@@ -10,10 +10,8 @@ sys.path.insert(0, str(ROOT))
 
 
 def main():
-    from study_classification import field_passage_review as review
-    from study_classification.field_body import BodyScorer
+    from study_classification.field_automatic import Models, review_passages
     from study_classification.field_vehicle_views import digest
-    from study_classification.uvh26_detector import create_detector
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--result", type=Path, required=True)
@@ -38,22 +36,8 @@ def main():
         parser.error("Supply a single continuous recording.")
     folder = args.output
     folder.mkdir(parents=True, exist_ok=False)
-    views = folder / "views"
-    meta = review.collect(result, previous, args.video, args.trace, views)
-    print("Decoded", meta["frames"], "frames. Selected", len(meta["views"]), "views.", flush=True)
-    BodyScorer(args.models / "body", device=args.device, aerial=meta["overhead"]).run(
-        views, views / "body.json"
-    )
-    review.specialist(views, create_detector(ROOT, args.device))
-    if meta["overhead"]:
-        from vision.field_overhead import OverheadDetector
-
-        detector = OverheadDetector(ROOT, 2)
-        review.roofs(views, detector)
-        review.wide_roofs(result, args.video, args.trace, views, detector)
-    else:
-        review.local_check(views, review.load_checker(args.checker), args.device)
-    report = review.apply_review(result, previous, views, args.checker.stem)
+    models = Models(args.models, args.device, args.checker)
+    report = review_passages(models, result, previous, args.video, args.trace, folder / "views")
     report["previous_sha256"] = digest(args.previous)
     with (folder / "trial.json").open("x", encoding="utf8") as f:
         json.dump(report, f, allow_nan=False)

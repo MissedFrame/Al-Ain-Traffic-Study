@@ -112,10 +112,12 @@ class BodyScorer:
         return [dict(body=dict(zip(BODIES, b, strict=True)), angle=dict(zip(ANGLES, a, strict=True)))
                 for b,a in zip(body, angle, strict=True)]
 
-    def run(self, directory, target, batch_size=16):
+    def run(self, directory, target, batch_size=16, *, names=None):
         directory = Path(directory)
         meta = json.loads((directory/"views.json").read_text(encoding="utf8"))
         views = meta["views"]
+        if names is not None:
+            views = [v for v in views if v["name"] in names]
         data = {}
         for idx in range(0, len(views), batch_size):
             batch = views[idx:idx+batch_size]

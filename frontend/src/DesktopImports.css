@@ -17,6 +17,7 @@
 .di-inline input::file-selector-button { background:var(--accent); color:#061821; border:none; padding:9px 14px; font-weight:600; border-radius:6px; margin-right:12px; cursor:pointer }
 .di-dialog input::file-selector-button { background:#253a50; color:#eef6ff; border:1px solid #526981; padding:9px; border-radius:6px; margin-right:12px; cursor:pointer }
 .di-top>:last-child:not(:first-child) { margin-left:auto }
+.di-top select { max-width:100%; color:inherit; background:var(--panel); border:1px solid var(--edge); border-radius:6px; padding:8px }
 .di-visual { position:relative; width:fit-content; max-width:100%; margin:auto }
 .di-visual video { display:block; max-width:100%; max-height:40dvh }
 .di-visual svg { position:absolute; inset:0; height:100%; width:100%; pointer-events:none }

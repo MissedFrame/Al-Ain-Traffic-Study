@@ -348,6 +348,55 @@ def _consistent_size(rows):
     return True
 
 
+def _passenger_conflict(rows):
+    return any(
+        _hit(v, "uvh", {"LCV", "Van", "Truck", "Tempo-traveller", "Mini-bus", "Minibus",
+                        "Bus", "Three-wheeler", "Two-wheeler"}, 0.50, 0.50)
+        or _hit(v, "local", {"truck", "bus", "motorcycle", "bicycle"}, 0.55, 0.50)
+        or _shape(v, {"pickup", "truck", "bus", "van", "motorcycle", "three_wheeler"}, 0.65)
+        for v in rows
+    )
+
+
+def _edge_car(rows, time):
+    """A side-on car leaving the frame can shrink abruptly in width only."""
+    if not rows or _passenger_conflict(rows):
+        return False
+    near = min(rows, key=lambda v: abs(v["us"] - time))
+    local = [v for v in rows if near["us"] <= v["us"] <= time + 450_000]
+    if (near["edge"] or near["early"] or abs(near["us"] - time) > 100_000
+            or len(local) < 3 or not local[-1]["edge"] or local[-1]["width"] >= near["width"]
+            or min(v["height"] for v in local) < 100
+            or max(v["height"] for v in local) > 1.5 * min(v["height"] for v in local)):
+        return False
+    agreed = [v for v in local if _shape(v, {"car"}, 0.80) and _hit(v, "local", {"car"}, 0.70, 0.70)]
+    typed = [v for v in local if _shape(v, {"car"}, 0.80)
+             and _hit(v, "uvh", {"SUV", "Hatchback", "Sedan"}, 0.75, 0.70)]
+    return (near in typed and len(agreed) >= 3
+            and sum(v in agreed for v in typed) >= 2
+            and _spans(typed, time, 2, 100_000) and agreed[-1]["us"] - agreed[0]["us"] >= 150_000)
+
+
+def _passenger_agreement(track, rows, time):
+    """Independent detector agreement when a distant body crop is inconclusive."""
+    if track["label"] != "car" or len(rows) < 3 or _passenger_conflict(rows):
+        return None
+    cars = [v for v in rows if _hit(v, "uvh", {"Hatchback", "Sedan", "SUV"}, 0.55, 0.65)]
+    together = [v for v in cars if _hit(v, "local", {"car"}, 0.45, 0.60)]
+    nearest = min(rows, key=lambda v: abs(v["us"] - time))
+    if (track["label_consistent"] and min(nearest["width"], nearest["height"]) <= 64
+            and len(cars) * 2 >= len(rows) and _spans(cars, time, 4, 400_000)
+            and _spans(together, time, 2, 150_000)):
+        return "distant_car_agreement"
+    # An oblique view may change the primary class as a vehicle turns.
+    # Require the whole visible sequence to agree on both shape and detection.
+    if (all(_shape(v, {"car"}, 0.55) and _hit(v, "local", {"car"}, 0.70, 0.65) for v in rows)
+            and _spans(together, time, 3, 300_000, 200_000)
+            and _spans(rows, time, 5, 700_000)):
+        return "passenger_body_sequence"
+    return None
+
+
 def decide(track, views, time, overhead):
     """Score one crossing, never extrapolating identity through another passage."""
     rows = [v for v in views if abs(v["us"] - time) <= WINDOW and v["cover"] <= 0.45]
@@ -362,6 +411,8 @@ def decide(track, views, time, overhead):
             kept.append(v)
     rows = kept
     if not _consistent_size(rows):
+        if not overhead and track["label"] == "car" and _edge_car(rows, time):
+            return "LV", "edge_car_agreement"
         return None, "abrupt_size_change"
     label = track["label"]
     stable = track["label_consistent"]
@@ -483,6 +534,9 @@ def decide(track, views, time, overhead):
             and not any(_hit(v, "local", {"car", "truck", "bus"}, 0.70, 0.50) for v in rows)
         ):
             return "MC", "rider_and_body"
+    agreement = _passenger_agreement(track, rows, time)
+    if agreement:
+        return "LV", agreement
     return None, "no_passage_consensus"
 
 

@@ -82,3 +82,4 @@ def detect_roofs(result, video, target, root):
         if count != meta["frames"]:
             raise ValueError("Wrong number of frames")
         out.write(json.dumps(dict(decoded=count, sampled=count)) + "\n")
+    return meta

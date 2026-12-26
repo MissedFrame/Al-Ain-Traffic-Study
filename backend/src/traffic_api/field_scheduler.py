@@ -159,6 +159,8 @@ class InferenceProcess:
             return response["result"]
         self.proc.stdin.write(packet(request))
         self.proc.stdin.flush()
+        if request.get("recording_review"):
+            return self.receive(max(900, request["duration_seconds"] * 30))
         return self.receive(max(120, request["duration_seconds"] * 12))
 
     def close(self):
@@ -449,7 +451,16 @@ class Scheduler:
         )
         restore = None
         options = {}
-        if self.capacity_profile:
+        mode = None
+        if (self.store.home / "import.json").is_file():
+            from .desktop_import import _read
+            metadata = _read(self.store.home)
+            mode = metadata.get("analysis_mode")
+            if mode:
+                if self.target or row["seq"] != 0 or predecessor or metadata["media_sha256"] != row["sha"]:
+                    raise ValueError("Automatic review requires the original local recording")
+                options["recording_review"] = mode
+        if self.capacity_profile and not mode:
             # A restarted process with the same worker ID has lost its state
             # just as a different worker has. Track resident cursors by process.
             if getattr(self, "_checkpoint_worker", None) is not self.worker:
@@ -503,6 +514,7 @@ class Scheduler:
             raise RuntimeError("Replacement worker failed to resume the saved tracking session")
         if (
             result.get("camera_id") != cid
+            or result.get("automatic_review", {}).get("mode") != mode
             or result.get("epoch") != row["epoch"]
             or result.get("sequence") != row["seq"]
             or result.get("movement_config") != survey.get("movement")
@@ -549,7 +561,7 @@ class Scheduler:
         )
         checkpoint = (
             field_checkpoint.prepare(row, result, predecessor, restore is not None)
-            if self.capacity_profile else None
+            if self.capacity_profile and not mode else None
         )
         # The worker has already advanced the tracker. Keep this slot and its ordered
         # result through temporary contention rather than re-running a completed job.

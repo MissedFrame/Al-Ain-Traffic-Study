@@ -71,8 +71,9 @@ def link(rows, cost, max_us):
     yield from live
 
 
-def roof_tracks(line, frames):
+def roof_tracks(line, frames, *, oblique=False):
     classes = {"car": "LV", "motorcycle": "MC", "truck": "HV", "bus": "HV", "van": "MV"}
+    margin = 0.12 if oblique else 0.04
 
     def rows():
         for n, us, raw in frames:
@@ -81,7 +82,7 @@ def roof_tracks(line, frames):
                 if not (0 <= left < r <= 1 and 0 <= top < b <= 1 and 0.35 <= score <= 1 and len(tex) == 96):
                     raise ValueError("Bad overhead box")
                 x = (left + r) / 2
-                if not line[0] - 0.04 < x < line[2] + 0.04 or abs(b - line[1]) > 0.245:
+                if not line[0] - margin < x < line[2] + margin or abs(b - line[1]) > 0.245:
                     continue
                 points.append(
                     gate.Observation(
@@ -98,7 +99,7 @@ def roof_tracks(line, frames):
                 )
             yield us, points
 
-    yield from link(rows(), aerial_cost, 950000)
+    yield from link(rows(), aerial_cost, 250000 if oblique else 950000)
 
 
 def roof_crossing(line, path):
@@ -388,8 +389,17 @@ def add_records(control, paths, proposals):
     return sorted(events, key=lambda e: e["elapsed_us"]), records
 
 
-def aerial_review(line, paths, control, frames):
-    hits = [hit for path in roof_tracks(line, frames) if (hit := roof_crossing(line, path))]
+def aerial_review(line, paths, control, frames, *, approach=None):
+    runs = roof_tracks(line, frames, oblique=approach is not None)
+    hits = [hit for path in runs if (hit := roof_crossing(line, path))]
+    if approach is not None:
+        # A truck roof alone cannot distinguish a small delivery truck from
+        # a heavy vehicle. Retain the passage and defer that class to review.
+        hits = [hit for hit in hits if hit.direction == approach and hit.b.us - hit.a.us <= 150000
+                and len(hit.points) >= 10 and hit.label != "UNKNOWN"]
+        for hit in hits:
+            if hit.label == "HV":
+                hit.label = "UNKNOWN"
     trial = gate.fuse(control, paths, hits, False)
     # A weak ambiguous view over the zebra stripes can interrupt a long
     # sequence of clear roofs. Never override an existing known class.
@@ -418,7 +428,7 @@ def aerial_review(line, paths, control, frames):
     return trial["events"], trial["evidence"]
 
 
-def review(result, previous, control, trace, file, mode, *, wide_file=None):
+def review(result, previous, control, trace, file, mode, *, wide_file=None, detect_side=None, approach=None):
     from study_classification import field_continuity
     from study_classification.field_vehicle_views import digest
 
@@ -437,9 +447,19 @@ def review(result, previous, control, trace, file, mode, *, wide_file=None):
     paths, _, _ = load_paths(result, previous, trace)
     for link in control["links"]:
         paths[link["left"]] += paths[link["right"]]
-    if mode == "aerial":
+    if mode == "side":
+        aliases = {link["right"] for link in control["links"]}
+        stitched = {k: p for k, p in paths.items() if k not in aliases}
+        # Side evidence can only confirm a pair of observed fragments.
+        # CLI callers still validate their supplied observations in full.
+        if detect_side is not None:
+            if next(side_pairs(line, stitched, control["events"]), None) is None:
+                return dict(control, policy=POLICY, previous_policy=control["policy"], mode=mode,
+                            line_evidence=[], line_counts={}, skip_reason="no_side_pairs")
+            detect_side()
+    if mode == "aerial" or (mode == "dense" and approach is not None):
         rows = gate.synchronized(aerial_rows(result, file), trace)
-        events, records = aerial_review(line, paths, control, rows)
+        events, records = aerial_review(line, paths, control, rows, approach=approach)
     elif mode in ("riders", "side"):
         frames = gate.read_frames(result, file, vertical=mode == "side")
         meta = next(frames)
@@ -466,8 +486,6 @@ def review(result, previous, control, trace, file, mode, *, wide_file=None):
                 n: gate.observations(line, n, us, raw, vertical=True)
                 for n, us, raw in gate.synchronized(frames, trace)
             }
-            aliases = {link["right"] for link in control["links"]}
-            stitched = {k: p for k, p in paths.items() if k not in aliases}
             proposals = side_records(line, stitched, control["events"], views)
         events, records = add_records(control, paths, proposals)
     else:

@@ -278,7 +278,7 @@ class FieldEngine:
         telemetry["uvh_batches"] += 1
         return replies
 
-    def process(self, request):
+    def process(self, request, *, observation_sink=None):
         began = perf_counter()
         camera = request.get("camera_id")
         if not isinstance(camera, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", camera):
@@ -353,7 +353,8 @@ class FieldEngine:
                 if file_digest(media, "sha256").hexdigest() != digest:
                     raise ValueError("Segment digest mismatch")
                 media.seek(0)
-                result, candidates = self._run(state, media, duration, telemetry, review)
+                kwargs = {} if observation_sink is None else {"observation_sink": observation_sink}
+                result, candidates = self._run(state, media, duration, telemetry, review, **kwargs)
                 media.seek(0)
                 if file_digest(media, "sha256").hexdigest() != digest:
                     raise ValueError("Segment changed during analysis")
@@ -388,7 +389,8 @@ class FieldEngine:
             self.cameras.pop(camera, None)
             raise
 
-    def _run(self, state, media, duration, telemetry, review_enabled, *, geometry_only=False):
+    def _run(self, state, media, duration, telemetry, review_enabled, *, geometry_only=False,
+             observation_sink=None):
         result = state.segment()
         start, offset = state.next_us, state.frame_id
         reader = self.worker.LatestFrameReader(
@@ -426,6 +428,8 @@ class FieldEngine:
                     metadata = self.analyze(
                         captured, detector, state.tracker, state.ids, state.session
                     ).metadata
+                    if observation_sink is not None:
+                        observation_sink(elapsed, metadata)
                     if scene in OVERHEAD_PROFILES:
                         from vision.field_overhead import attach_categories
                         attach_categories(metadata, detector, captured.bgr.shape)
@@ -605,7 +609,11 @@ def serve(engine, reader, writer):
             request = json.loads(raw)
             if not isinstance(request, dict):
                 raise ValueError("Expected an object")
-            send(engine.process(request))
+            if "recording_review" in request:
+                from vision.field_recording import analyze_import
+                send(analyze_import(engine, request))
+            else:
+                send(engine.process(request))
         except Exception as error:
             print(f"Field analysis failed: {error!r}", file=sys.stderr, flush=True)
             retryable = isinstance(

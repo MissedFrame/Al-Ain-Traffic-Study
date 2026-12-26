@@ -1,6 +1,74 @@
 # Wheel and body review for field recordings
 
-Use this optional second pass to inspect previously unresolved tracks in a single completed recording. It keeps the detector boxes, track IDs, event times and original labels fixed. It writes a separate review directory. Live analysis and official exports continue to use the original decisions.
+## Automatic analysis of imported videos
+
+In **Review Studio → Import video**, choose an analysis profile, set the counting line and save the recording. Open it and select **Analyze video**. On a configured workstation the default for new files is **Automatic · Road traffic**. Existing imports keep their original profile. Import a fresh copy to change the profile. Basic mode and older HTTP clients that omit the `mode` query parameter retain the original single pass.
+
+The first pass records timestamped observations, including tentative detections. Review uses the original video and those observations to check body type, visible tires, distance, three-wheelers, close passages and fragmented tracks. It keeps accepted primary classes, filters likely repeated crossings and can add measured crossings. Review Studio and the imported recording's exports receive the reviewed events, classes and geometry together. An unsuccessful second pass leaves the recording failed or queued for retry. Live RTSP segments, distributed workers and multi-segment survey sessions keep their existing processing and checkpoint policies.
+
+| Profile in a batch plan | First pass | Additional line search |
+| --- | --- | --- |
+| `standard` | Coverage | UVH-26 every second frame for small vehicles on a predominantly one-way horizontal approach |
+| `dense` | Dense | UVH-26 every third frame, or full-rate VisDrone for a distant, elevated one-way approach when its verified weights are installed |
+| `riders` | Dense | Narrow and wide UVH-26 scans every frame for time-lapse traffic, horizontal line |
+| `side` | Coverage | Full-rate UVH-26 for left-to-right fragments around an occlusion. Additional motion and full-frame vehicle checks for unresolved or repeated crossings |
+| `overhead` | VisDrone consensus | A closer view of the vertical gate on dark recordings |
+| `aerial` | VisDrone consensus | Additional overhead crop around a horizontal line |
+
+The operator selects the geometry. Draw horizontal lines left to right and vertical lines top to bottom. The desktop snaps the second point in the constrained profiles. A montage with camera cuts should be divided into continuous views before interpreting counts.
+
+### Automatic recording review v3
+
+The side review measures camera movement near each crossing using background features above the road, masking tracked vehicles. It checks for a stationary queue swept across the line, abrupt jumps between vehicles, and box edges oscillating around a stationary center. Missing or unreliable background estimates disable the motion veto. A second detector checks continuous motion through occlusions. An extra side crossing requires a measured heavy vehicle screening the car or multiple matching observations of a bus already classified as heavy. If the same sequence matches two side tracks, it cannot resolve either class.
+
+For a top-to-bottom overhead line, low brightness in the opening frames triggers a tighter VisDrone scan at native exposure. A new night crossing needs at least 12 observations and three clear positions on each side. A lane switch can duplicate two nearby cars under one ID. The review checks for separate observed passages on both sides of that switch. Track IDs can still be reused, so rejections apply to individual events.
+
+The original bottom-center line stays fixed. These checks cannot reconstruct a fixed road location during a pan. Positions below the endpoint, including cropped wheels, stay outside the measured segment. Use mounted cameras and leave room for the wheels when setting a survey line. Review the independent detections in `final.json` under `line_evidence`, rejected events under `rejected`, and the selected check under `automatic.vertical_review`. As with the other profiles, confirm newly assigned classes against independently labeled footage.
+
+### Approach and continuity checks
+
+The optional approach scan uses the observed crossings to estimate direction and vehicle size. It needs a left-to-right horizontal line, at least eight measured crossings and at least 85% of events moving in the same direction. For standard road views, median width and height at the line must be at most 10% and 12% of the frame respectively. For the dense profile, a median height at most 6% of the frame, wider roof views and a majority of light vehicles select the overhead detector. Both scans look for additional traffic moving in the dominant direction. Existing traffic in the other direction remains in the count.
+
+The first wheel and body pass scores only usable views of unresolved tracks with enough observations. The linker still has access to all endpoint crops. A car can gain a label from repeated agreement between the specialist and local detectors when the body crop is too small. A cropped exit requires a clear view at the line, consistent height and corroborating body and detector evidence. An ambiguous heavy roof in an elevated dense view can remain unidentified.
+
+The continuity pass checks for a cab and a whole vehicle alternating between two IDs with the same moving bottom edge. It also flags large jumps across a vertical line during a gap when the observed motion on both sides contradicts the jump. Review the filtered events in `automatic_review.rejected`, especially on moving cameras. The review metadata records the policy, detector digest for adaptive scans, selected direction and any skipped side search. A fixed counting line assumes a stationary camera.
+
+### Windows workstation setup
+
+Use the normal project OpenVINO environment and CUDA UVH-26 runtime. The extra packages live in an isolated directory appended after the CUDA environment. The review child uses the same local device and verified weights. Run these commands from the checkout root to provision a new workstation.
+
+```powershell
+$python = '.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe'
+& $python scripts/setup-uvh26.py --device cuda
+& $python scripts/setup-field-wheel-body.py --models output/wheel-models
+& .\scripts\setup-accuracy-model.ps1 -Model yolov8s
+& $python scripts/setup-field-overhead.py
+& .\.toolchain\uv\uv.exe pip install --python $python --target .toolchain/field-review/deps --no-deps -r scripts/field-review-requirements.txt
+& .\scripts\build-desktop.ps1 -UiOnly
+```
+
+The overhead installer is optional for ground cameras. Setup needs network access for missing assets. Inference uses local files. Review Studio accepts a single H.264 MP4 up to 2 GiB and 60,000 frames. The importer verifies packet timing and decoded frame counts even when the file header lacks a count. Review can need significant temporary disk space for crops. It removes its private working directory after processing. The saved evidence includes model hashes, stage times, original totals, linked tracks and rejected events in `automatic_review`. The displayed first-pass and review times exclude shared startup, packaging and import time.
+
+### Repeatable local batch
+
+Save a JSON array as `plan.json`. Use absolute video paths or paths relative to the plan.
+
+```json
+[
+  {"video": "junction.mp4", "mode": "aerial", "line": [0.15, 0.6, 0.85, 0.6]},
+  {"video": "approach.mp4", "mode": "standard", "line": [0.1, 0.7, 0.9, 0.7]}
+]
+```
+
+```powershell
+& $python -I -S scripts/run-python.py --venv vision-openvino/.venv -- scripts/field-analyze.py --plan plan.json --output output/recording-run
+```
+
+Add `--dry-run` to check paths and profiles. Use a fresh private output directory for a real run. Batch mode retains the trace and crops for auditing. It loads the primary worker once and reuses review models across the batch. `primary.json` is the exact first pass for that camera profile. `final.json` contains the review decisions and `result.json` contains the reconciled field result. `summary.json` records batch wall times including shared startup, with result packaging reported separately. The unknown rate for crossings uses `crossing_counts`. The `counts` field includes every confirmed track, including vehicles that never cross the line. Neither rate measures class accuracy.
+
+## Individual offline trials
+
+Use the tools below to inspect individual stages without changing an existing recording. Wheel and body review alone keeps boxes, track IDs and event times fixed. The subsequent continuity and line tools produce separate event sets.
 
 ## Prepare a separate environment
 

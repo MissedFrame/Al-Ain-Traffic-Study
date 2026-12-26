@@ -11,9 +11,8 @@ import argparse
 from collections import Counter
 from contextlib import closing
 from datetime import datetime, timezone
-from hashlib import file_digest, sha256
+from hashlib import sha256
 import json
-import math
 import os
 from pathlib import Path
 from statistics import median
@@ -33,7 +32,9 @@ from backend.src.traffic_api.field_profile import DEFAULT_BATCH_SIZE, DEFAULT_CO
 from backend.src.traffic_api.process_job import ProcessJob
 from backend.src.traffic_api.python_runtime import python_command
 from vision.field_state import LABELS, counting_line
-from vision.field_worker import load_engine, local_segment
+from vision.field_recording import inspect_clip
+from vision.field_worker import load_engine
+from study_classification.field_vehicle_views import digest
 
 
 class Profile(NamedTuple):
@@ -101,37 +102,6 @@ def fingerprint(payload):
     return sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     ).hexdigest()
-
-
-def digest(path):
-    with path.open("rb") as fp:
-        return file_digest(fp, "sha256").hexdigest()
-
-
-def inspect_clip(filename):
-    import av
-
-    path = local_segment(str(Path(filename).absolute()))
-    with av.open(str(path), options={"protocol_whitelist": "file", "enable_drefs": "0"}) as media:
-        stream = media.streams.video[0]
-        elapsed = (
-            float(stream.duration * stream.time_base)
-            if stream.duration and stream.time_base
-            else media.duration / av.time_base
-            if media.duration
-            else None
-        )
-        if elapsed is None or not math.isfinite(elapsed) or not 0 < elapsed <= 86400:
-            raise ValueError("Clip requires a positive known duration up to 24 hours")
-        descriptor = dict(
-            name=path.name,
-            sha256=digest(path),
-            duration_seconds=elapsed,
-            declared_frames=stream.frames or None,
-            dimensions=[stream.width, stream.height],
-            frame_rate=float(stream.average_rate) if stream.average_rate else None,
-        )
-    return path, descriptor
 
 
 class TrackingHash:

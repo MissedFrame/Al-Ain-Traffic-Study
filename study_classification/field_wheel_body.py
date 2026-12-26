@@ -139,6 +139,16 @@ def decide(track, views):
     return dict(out, trial=target, reason=method)
 
 
+def scoring_views(result, views):
+    """Keep all endpoint crops on disk, but score only those consumed by classify."""
+    unknown = {t["track_id"] for t in result["tracks_detail"] if t["study_class"] == UNKNOWN}
+    groups = defaultdict(list)
+    for view in views:
+        if view["track"] in unknown and usable(view):
+            groups[view["track"]].append(view)
+    return {v["name"] for group in groups.values() if sufficient(group) for v in group}
+
+
 def classify(result, directory, body_path, wheel_path):
     index = Path(directory)/"views.json"
     meta = json.loads(index.read_text(encoding="utf8"))

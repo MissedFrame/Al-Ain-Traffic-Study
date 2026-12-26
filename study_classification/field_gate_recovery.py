@@ -340,12 +340,51 @@ def match_cost(spot, hit, fast):
     )
 
 
-def fuse(control, paths, hits, fast):
+def approach_direction(result, previous, control, trace, *, elevated=False):
+    """Enable a tighter detector crop for distant, predominantly one-way traffic."""
+    from study_classification.field_continuity import at, load_paths
+
+    left, y, right, bottom = result["line"]
+    events = control["events"]
+    if y != bottom or left >= right or not 0 < y < 1 or len(events) < 8:
+        return None
+    direction, count = Counter(e["direction"] for e in events).most_common(1)[0]
+    if count < 0.85 * len(events):
+        return None
+    paths, _, _ = load_paths(result, previous, trace)
+    # Estimate scale at the line, before a vehicle fills the foreground.
+    sizes = [box[2:] for e in events if e["reason"] == "original"
+             and (box := at(paths[e.get("source_id", e["track_id"])], e["elapsed_us"]))]
+    if len(sizes) < 8:
+        return None
+    if elevated:
+        # Only switch away from the road-view detector for small, wide roof views.
+        if (median(h for _, h in sizes) <= 0.06
+                and median(w / h for w, h in sizes) >= 1.2
+                and sum(e["trial"] == "LV" for e in events) > len(events) / 2):
+            return direction
+    elif median(w for w, _ in sizes) <= 0.10 and median(h for _, h in sizes) <= 0.12:
+        return direction
+    return None
+
+
+def supported_approach(hit, direction):
+    """Require a sustained class vote and actual movement across the segment."""
+    if hit.direction != direction or hit.label == "UNKNOWN":
+        return False
+    strong = [p for p in hit.points if p.score >= 0.65 and p.label == hit.label]
+    return (len(strong) >= 4 and strong[-1].us - strong[0].us >= 200000
+            and strong[0].us < hit.us < strong[-1].us
+            and not any(p.score >= 0.7 and p.label not in (hit.label, "UNKNOWN") for p in hit.points))
+
+
+def fuse(control, paths, hits, fast, *, protected=()):
     original = [dict(e) for e in control["events"]]
     spots = [anchor(e, paths[e["track_id"]]) for e in original]
     hits = sorted(hits, key=lambda e: e.us)
     pairs = assignment(spots, hits, lambda a, b: match_cost(a, b, fast), 2.8)
     matched = {k: i for i, k in pairs}
+    multiplicity = Counter(e["track_id"] for e in original)
     audit = []
     added = []
     next_id = max(paths, default=0) + 1
@@ -369,6 +408,8 @@ def fuse(control, paths, hits, fast):
             record.update(action="confirmed", track_id=old["track_id"], shared=shared)
             if (
                 old["trial"] == "UNKNOWN"
+                and multiplicity[old["track_id"]] == 1
+                and old["track_id"] not in protected
                 and hit.label != "UNKNOWN"
                 and shared >= 3
                 and old["direction"] == hit.direction
@@ -449,7 +490,7 @@ def synchronized(frames, trace):
                 raise ValueError("Detector runs beyond the tracker trace")
 
 
-def review(result, previous, control, trace, file, *, fast=False, wide_file=None):
+def review(result, previous, control, trace, file, *, fast=False, wide_file=None, approach=None):
     from study_classification import field_continuity
 
     if (
@@ -481,4 +522,14 @@ def review(result, previous, control, trace, file, *, fast=False, wide_file=None
         for path in trajectories(line, synchronized(frames, trace), fast)
         if (e := crossing(line, path, fast))
     ]
-    return dict(fuse(control, paths, hits, fast), detector=meta)
+    protected = set()
+    if approach is not None:
+        hits = [hit for hit in hits if supported_approach(hit, approach)]
+        # Avoid overriding a repeated independent truck/bus determination
+        # with a passenger vote on a head-on pickup or panel van.
+        for track in previous["tracks"]:
+            views = track.get("passage_check", {}).get("views", ())
+            if sum(1 for v in views if (m := v.get("local")) and m["raw"] in ("truck", "bus")
+                   and m["confidence"] >= 0.55 and m["overlap"] >= 0.5) >= 3:
+                protected.add(track["track"])
+    return dict(fuse(control, paths, hits, fast, protected=protected), detector=meta)

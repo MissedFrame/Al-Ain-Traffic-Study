@@ -24,6 +24,7 @@ PROGRAM = ["output/desktop/Operator", "output/desktop/Recorder", "output/desktop
            "LICENSE", "NOTICE.md", "THIRD_PARTY_LICENSES.md",
            *["scripts/" + name for name in (
                "run-python.py", "start-desktop.py", "field-cameras.py", "field-node.py", "setup-field-overhead.py",
+               "field-recording-review.py", "field-analyze.py", "field-review-requirements.txt", "setup-field-wheel-body.py",
                "desktop-import-check.py", "desktop_validation.py", "desktop-workspace-check.py",
                "field-reference.py", "field-reference.html", "field-reference.cjs", "field-score.py",
                "desktop-qualify.py", "hsr-survey.py", "hsr-counter-check.py", "hsr-endurance.py",
@@ -122,7 +123,7 @@ def main():
     if args.runtime_only:
         return
     docs = ["docs/" + n for n in ("WINDOWS_WORKSTATION.md","DESKTOP_RECOVERY.md","DESKTOP_ENDURANCE.md","DESKTOP_IMPORT.md","FIELD_CAMERAS.md","HSR_SURVEY.md")]
-    docs += ["docs/" + n for n in ("DISTRIBUTED_WORKERS.md", "DENSE_RECOVERY.md", "CAMERA_QUALIFICATION.md",
+    docs += ["docs/" + n for n in ("DISTRIBUTED_WORKERS.md", "DENSE_RECOVERY.md", "CAMERA_QUALIFICATION.md", "FIELD_WHEEL_BODY.md",
                                  "HSR_SUBMISSION.md", "HSR_COUNTERS.md", "HSR_ACCURACY.md", "HSR_OD.md",
                                  "FIELD_SCORING.md", "DENSE_PRECISION.md", "CONCURRENT_INFERENCE.md", "OVERHEAD_PRECISION.md")]
     program = pack(folder / "Workstation.zip", PROGRAM + docs, False)

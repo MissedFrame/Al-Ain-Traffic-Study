@@ -8,10 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 def main():
-    from study_classification.field_body import BodyScorer
-    from study_classification.field_vehicle_views import collect, digest
-    from study_classification.field_wheel_body import classify
-    from study_classification.field_wheels import WheelScorer
+    from study_classification.field_automatic import Models, classify_recording
+    from study_classification.field_vehicle_views import digest
     opts = argparse.ArgumentParser(description=__doc__)
     opts.add_argument("--result", type=Path, required=True, help="Single-recording field result JSON")
     opts.add_argument("--video", type=Path, required=True)
@@ -35,53 +33,9 @@ def main():
         opts.error("Missing source_info.sha256 from the recording manifest")
     folder = args.output
     folder.mkdir(parents=True, exist_ok=False)
-    views = folder/"views"
-    meta = collect(args.video, result, views, archive=args.trace)
-    print("Decoded", meta["frames"], "frames. Selected", len(meta["views"]), "views.", flush=True)
-    wheel_file, body_file = folder/"wheels.json", folder/"body.json"
-    wheel = WheelScorer(args.models/"truckwheel"/"best.pt")
-    wheel.run(views, wheel_file)
-    body = BodyScorer(args.models/"body", device=args.body_device)
-    body.run(views, body_file)
-    first_pass = report = classify(result, views, body_file, wheel_file)
-    if not args.baseline_only:
-        from study_classification.field_recovery import recover
-        from study_classification.field_track_links import link_tracks
-
-        with (folder/"previous.json").open("x", encoding="utf8") as f:
-            json.dump(report, f, allow_nan=False)
-        targets = {t["track"] for t in report["tracks"] if t["trial"] == "UNKNOWN"}
-        if targets:
-            overhead = result["profile"].get("scene_profile","").startswith("overhead")
-            sub = folder/"recovery"
-            crops = sub/"views"
-            collect(args.video, result, crops, archive=args.trace, recovery_ids=targets)
-            link_tracks(result, args.trace, views, crops, sub/"links.json")
-            wheel.run(crops, sub/"wheels.json", recovery=True, overhead=overhead)
-            body.run(crops, sub/"body.json")
-            if overhead:
-                from study_classification.field_distant import zoom
-                zoom(args.video, crops, sub/"zoom.json")
-                del body
-                aerial = BodyScorer(args.models/"body", device=args.body_device, aerial=True)
-                aerial.run(crops, sub/"aerial.json")
-            report = recover(result, report, views, crops, sub/"body.json", sub/"wheels.json",
-                             sub/"links.json", sub/"zoom.json", sub/"aerial.json")
-    if args.three_wheelers:
-        from study_classification.field_three_wheeler import apply_three_wheelers, crossing_views, verify_views
-        from study_classification.uvh26_detector import create_detector
-
-        with (folder/"pre-3w.json").open("x", encoding="utf8") as f:
-            json.dump(report, f, allow_nan=False)
-        if targets and overhead:
-            del aerial
-            body = BodyScorer(args.models/"body", device=args.body_device)
-        line = crossing_views(result, report, args.video, args.trace, body, folder/"line")
-        del body
-        detector = create_detector(ROOT, args.body_device)
-        evidence = verify_views(result, first_pass, report, args.video, args.trace, detector,
-                                folder/"three-wheelers.json", line_views=line)
-        report = apply_three_wheelers(result, first_pass, report, evidence, line_views=line)
+    models = Models(args.models, device=args.body_device, wheel_device="cpu")
+    report = classify_recording(models, result, args.video, args.trace, folder,
+                                baseline_only=args.baseline_only, three_wheelers=args.three_wheelers)
     report["input_sha256"] = digest(args.result)
     lookup = {t["track"]: t for t in report["tracks"]}
     report["events"] = [{**e, "trial":lookup[e["track_id"]]["trial"]} for e in result.get("events", [])]

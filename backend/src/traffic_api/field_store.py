@@ -678,6 +678,13 @@ class FieldStore:
             info.update({key: result[key] for key in ("session_id", "counts", "tracks", "crossings")})
             info.update(frames=result["session_frames"], uvh_samples=result["session_uvh_samples"])
             ms = result.get("dispatch_ms")
+            if "automatic_review" in result:
+                review = result["automatic_review"]
+                info["automatic_review"] = dict(
+                    primary_seconds=review["primary_seconds"], review_seconds=review["review_seconds"],
+                    before=sum(review["primary_crossing_counts"].values()), after=result["crossings"],
+                    unknown=result["crossing_counts"].get("UNKNOWN", 0),
+                )
             if ms and ms > 0 and result.get("frames"):
                 info["processing_fps"] = round(1000 * result["frames"] / ms, 2)
             if result.get("completed_at") and row["started"]:

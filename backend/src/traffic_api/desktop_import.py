@@ -23,6 +23,7 @@ from starlette.requests import ClientDisconnect
 from dataset_tools.paths import _absolute_path_without_reparse, _validate_relative_path
 from . import field_media_archive as archive
 from .field_movements import counting_line
+from .field_recording import ready, scene_for
 from .field_recovery import _digest
 from .field_store import CameraSpec, FieldConfig, camera_identity, load_config
 
@@ -55,11 +56,12 @@ def _options(name, line, digest):
     return points
 
 
-def _config(identity, line, port):
+def _config(identity, line, port, mode="basic"):
     # Field identities include the original source and counting line. A unique
     # non-camera loopback placeholder keeps imports separate from all RTSP sites.
+    scene = None if mode == "basic" else scene_for(mode, line)
     spec = CameraSpec(camera_id="cam01", name="Imported recording",
-                      main=f"rtsp://127.0.0.1:1/offline/{identity}", line=line)
+                      main=f"rtsp://127.0.0.1:1/offline/{identity}", line=line, scene_profile=scene)
     return FieldConfig(cameras=[spec], relay_port=port, reserve_gib=2)
 
 
@@ -77,7 +79,10 @@ def _video(path):
         raise ValueError(INVALID)
     streams = json.loads(probe.stdout)["streams"]
     video, = [s for s in streams if s["codec_type"] == "video"]
-    if (video["codec_name"] != "h264" or not 1 <= int(video["nb_frames"]) <= MAX_FRAMES
+    # Fragmented MP4s often omit nb_frames. The bounded full decode in _seal
+    # checks packet count, decoded frame count, timing and damage in both cases.
+    if (video["codec_name"] != "h264"
+            or ("nb_frames" in video and not 1 <= int(video["nb_frames"]) <= MAX_FRAMES)
             or min(video["width"], video["height"]) < 1 or max(video["width"], video["height"]) > 4096
             or any(row.get("rotation", 0) for row in video.get("side_data_list", []))):
         raise ValueError(INVALID)
@@ -106,7 +111,7 @@ def _seal(home, config, source, expected):
         # Longer than a live recorder segment, so allow a bounded full decode.
         before = archive._regular(media)
         stream, seconds, pts, damage = archive.inspect_h264(str(FFPROBE), media, timeout=300)
-        if (damage or len(pts) != int(video["nb_frames"]) or not 0 < seconds <= 86400
+        if (damage or len(pts) != int(video.get("nb_frames", len(pts))) or not 0 < seconds <= 86400
                 or abs(pts[0]) > 0.25 or any(not 0.001 <= b-a <= 1 for a, b in zip(pts, pts[1:]))):
             raise ValueError(INVALID)
         digest = _digest(media)
@@ -144,16 +149,18 @@ def _stage(library, size):
         yield _absolute_path_without_reparse(Path(folder)) / "source.mp4"
 
 
-def _publish(source, size, name, line, expected):
+def _publish(source, size, name, line, expected, mode="basic"):
     home = source.parent
     if archive._regular(source).st_size != size:
         raise ValueError("Truncated upload")
     identity = str(uuid4())
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
-        config = _config(identity, line, sock.getsockname()[1])
+        config = _config(identity, line, sock.getsockname()[1], mode)
     info = _seal(home, config, source, expected)
     metadata = dict(id=identity, name=name, bytes=size, sha256=expected, line=line, **info)
+    if mode != "basic":
+        metadata["analysis_mode"] = mode
     for filename, body in (("cameras.json", config.model_dump_json()), ("import.json", json.dumps(metadata))):
         with (home / filename).open("xb") as stream:
             stream.write(body.encode())
@@ -166,7 +173,7 @@ def _publish(source, size, name, line, expected):
     return dict(metadata, current=False)
 
 
-def import_file(library: Path, path: Path, *, line=DEFAULT_LINE, sha256=None):
+def import_file(library: Path, path: Path, *, line=DEFAULT_LINE, sha256=None, mode="basic"):
     """Local automation only. No HTTP endpoint accepts a filesystem path."""
     path = Path(path).absolute()
     _absolute_path_without_reparse(path.parent)
@@ -180,7 +187,7 @@ def import_file(library: Path, path: Path, *, line=DEFAULT_LINE, sha256=None):
             shutil.copyfileobj(original, output, length=1024**2)
             output.flush()
             os.fsync(output.fileno())
-        return _publish(source, size, path.name, line, digest)
+        return _publish(source, size, path.name, line, digest, mode)
 
 
 def _read(target, *, verify=False):
@@ -189,7 +196,7 @@ def _read(target, *, verify=False):
     if not _valid_id(target.name) or archive._regular(path).st_size > 16384:
         raise ValueError("Invalid import metadata")
     data = json.loads(path.read_bytes())
-    if (set(data) != {"id", "name", "line", "sha256", "media_sha256", "bytes", "width", "height",
+    if (set(data) - {"analysis_mode"} != {"id", "name", "line", "sha256", "media_sha256", "bytes", "width", "height",
                       "frames", "seconds", "fps", "created_utc"}
             or data["id"] != target.name or not isinstance(data["name"], str)
             or not re.fullmatch("[0-9a-f]{64}", data["sha256"])
@@ -201,7 +208,7 @@ def _read(target, *, verify=False):
     line = _options(data["name"], data["line"], data["sha256"])
     archive._regular(target / "cameras.json")
     cfg = load_config(target)
-    if cfg != _config(target.name, line, cfg.relay_port):
+    if cfg != _config(target.name, line, cfg.relay_port, data.get("analysis_mode", "basic")):
         raise ValueError("Unexpected import configuration")
     if verify:
         directory = target / "recordings/cam01"
@@ -233,7 +240,8 @@ def import_router(home: Path, library: Path, control, select=None):
         except (OSError, ValueError):
             raise HTTPException(409, "Check the private recording library.") from None
         entries.sort(key=lambda item: item["created_utc"], reverse=True)
-        return dict(entries=entries, skipped=skipped, can_open=select is not None)
+        return dict(entries=entries, skipped=skipped, can_open=select is not None,
+                    automatic_available=ready(), overhead_available=ready(overhead=True))
 
     @router.post("", status_code=201)
     async def upload(request: Request):
@@ -252,6 +260,14 @@ def import_router(home: Path, library: Path, control, select=None):
             line = _options(name, map(float, request.query_params.get("line", "0.03,0.5,0.97,0.5").split(",")), digest)
         except _INVALID:
             raise HTTPException(422, "Check the filename, counting line and file length.") from None
+        mode = request.query_params.get("mode", "basic")
+        if mode != "basic":
+            try:
+                scene = scene_for(mode, line)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
+            if not ready(overhead=scene == "overhead_consensus"):
+                raise HTTPException(409, "Install the automatic review models or select Basic.")
         try:
             with _stage(library, size) as source:
                 total, sha = 0, hashlib.sha256()
@@ -266,7 +282,7 @@ def import_router(home: Path, library: Path, control, select=None):
                     await run_in_threadpool(os.fsync, stream.fileno())
                 if total != size or (digest is not None and sha.hexdigest() != digest):
                     raise HTTPException(422, "The uploaded bytes do not match the expected file.")
-                result = await run_in_threadpool(_publish, source, size, name, line, sha.hexdigest())
+                result = await run_in_threadpool(_publish, source, size, name, line, sha.hexdigest(), mode)
                 request.scope["desktop_audit_subject"] = result["id"]
                 return result
         except (ClientDisconnect, *_INVALID):
