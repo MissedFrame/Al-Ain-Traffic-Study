@@ -11,7 +11,9 @@ If the CSV already uses one row per class, follow the [standard tube import](HSR
 3. Compare the CSV with a separate device summary. Confirm that a row contains vehicles for one interval, that counts are per direction, and whether timestamps mark the beginning or end. Cumulative totals, lane duplicates and per-axle event logs require conversion by the equipment software.
 4. Save a UTF-8 JSON profile of up to 64 KiB. Treat operator and equipment identifiers as handover data. Use references suitable for sharing and keep credentials out of every source file.
 
-## Worked example
+## Legacy import example
+
+This two-code rehearsal only demonstrates the file format. A field survey needs the [full agreed mapping](ITC_1_0_4.md), including every required counter column and explicit zeros.
 
 These example values describe a rehearsal on Monday 11 January 2027. The project link is `F02-ATC-1` with `forward` and `reverse` directions. Its `mapping.tube_classes` is `{"car":"LV","truck":"HV"}`. Replace the example codes, references and planned date with the approved campaign details.
 

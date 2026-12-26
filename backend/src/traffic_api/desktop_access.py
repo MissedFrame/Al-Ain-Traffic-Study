@@ -18,6 +18,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
 from dataset_tools.paths import _absolute_path_without_reparse
+from study_classification.itc import REVIEW_CLASSES
 
 PERMISSIONS = {
     "admin": ("view", "operate", "review", "export", "setup", "audit", "manage"),
@@ -159,6 +160,8 @@ class DesktopAccess:
 
     @staticmethod
     def allowed(role, permission):
+        if permission == "tmc_draft":
+            return bool({"operate", "setup", "review"}.intersection(PERMISSIONS.get(role, ())))
         return permission == "identity" or permission in PERMISSIONS.get(role, ())
 
     def me(self):
@@ -272,6 +275,16 @@ _RULES = [
     ("GET", r"/field(?:/hsr)?", "view", ""),
     ("GET", r"/field/(cam\d\d)/(?:preview|focus/\d+|shifts|review(?:/frame)?)", "view", ""),
     ("GET", r"/field/(cam\d\d)/studio", "view", ""),
+    ("GET", r"/field/(cam\d\d)/tmc/(?:source|jobs/[a-f0-9]{64}(?:/events)?)", "view", ""),
+    ("GET", r"/field/(cam\d\d)/tmc/jobs/[a-f0-9]{64}/(?:export|ledger)", "export", "export.tmc"),
+    ("POST", r"/field/(cam\d\d)/tmc/suggest", "tmc_draft", "tmc.suggest"),
+    ("POST", r"/field/(cam\d\d)/tmc/jobs", "tmc_draft", "tmc.recount"),
+    ("POST", r"/field/(cam\d\d)/tmc/jobs/[a-f0-9]{64}/decisions", "tmc_draft", "tmc.review"),
+    ("POST", r"/field/(cam\d\d)/tmc/jobs/[a-f0-9]{64}/manual", "tmc_draft", "tmc.manual"),
+    ("POST", r"/field/(cam\d\d)/tmc/jobs/[a-f0-9]{64}/reopen", "tmc_draft", "tmc.reopen"),
+    ("POST", r"/field/(cam\d\d)/tmc/jobs/[a-f0-9]{64}/retry", "tmc_draft", "tmc.retry"),
+    ("POST", r"/field/(cam\d\d)/tmc/jobs/[a-f0-9]{64}/validate", "review", "tmc.validate"),
+    ("POST", r"/field/(cam\d\d)/tmc/jobs/[a-f0-9]{64}/freeze", "setup", "tmc.freeze"),
     ("GET", r"/field/(cam\d\d)/studio/[a-f0-9-]+/\d+(?:/frame|/overlay)?", "view", ""),
     ("GET", r"/field/(cam\d\d)/export", "export", "export.counts"),
     ("GET", r"/field/(cam\d\d)/package", "export", "export.shift"),
@@ -279,8 +292,12 @@ _RULES = [
     ("POST", r"/field/control", "operate", "camera.control"),
     ("POST", r"/field/hsr/schedule", "operate", "survey.schedule"),
     ("POST", r"/field/hsr/tubes", "setup", "survey.tubes"),
+    ("GET", r"/field/hsr/evidence", "setup", ""),
+    ("POST", r"/field/hsr/evidence", "setup", "survey.evidence"),
     ("POST", r"/field/hsr/clock-check", "setup", "survey.clock_check"),
     ("GET", r"/field/hsr/package", "export", "export.survey"),
+    ("GET", r"/field/hsr/tmc(?:/check)?", "view", ""),
+    ("GET", r"/field/hsr/tmc/package", "export", "export.tmc_campaign"),
 ]
 _RULES = [(method, re.compile("/api" + path), permission, action)
           for method, path, permission, action in _RULES]
@@ -293,14 +310,14 @@ def _route(scope):
     return None
 
 
-async def _small_body(receive):
+async def _small_body(receive, limit=8192):
     payload = bytearray()
     while True:
         part = await receive()
         if part["type"] != "http.request":
             raise ValueError("Disconnected request")
         payload.extend(part.get("body", b""))
-        if len(payload) > 8192:
+        if len(payload) > limit:
             raise ValueError("Too large")
         if not part.get("more_body"):
             break
@@ -321,7 +338,7 @@ def _describe(action, subject, data):
         return camera
     if action == "review.save":
         track, label = data.get("track_id"), data.get("label")
-        if type(track) is int and 0 < track < 2**63 and label in ("LV", "MV", "HV", "MC", "3W", "UNKNOWN"):
+        if type(track) is int and 0 < track < 2**63 and label in REVIEW_CLASSES:
             result = f"{subject} · track {track} · {label}"
             # Record canonical evidence IDs only, never free-form analyst input.
             for identifier in ("shift_id", "session_id"):
@@ -353,18 +370,25 @@ class AccessMiddleware:
         # Never read survey uploads, project configuration or media into the audit log.
         body = None
         invalid = None
-        if action in ("review.save", "camera.control", "survey.schedule", "survey.clock_check", "access.update"):
+        if action.startswith("tmc.") or action in (
+            "review.save", "camera.control", "survey.schedule", "survey.clock_check", "access.update"
+        ):
             media = dict(scope["headers"]).get(b"content-type", b"").split(b";", 1)[0].strip().lower()
             if media != b"application/json":
                 invalid = 415
             else:
                 try:
-                    data = await _small_body(receive)
+                    # A full 100,000-journey observer reference exceeds 4 MiB.
+                    # Keep the larger transport budget specific to TMC validation.
+                    limit = {"tmc.recount": 4 * 1024**2, "tmc.validate": 32 * 1024**2}.get(action, 8192)
+                    data = await _small_body(receive, limit)
                     subject = _describe(action, subject, data)
                     if self.imported and action == "camera.control" and data.get("action") not in ("stop", "pause", "analyze"):
                         invalid = 409
                     if action == "review.save":
                         data["reviewer"] = self.access.reviewer
+                    if action.startswith("tmc."):
+                        data.pop("reviewer", None)
                     if action == "access.update":
                         Assignment.model_validate(data)
                     body = json.dumps(data, allow_nan=False).encode()

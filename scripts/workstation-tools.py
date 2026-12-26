@@ -14,6 +14,15 @@ def check():
     from traffic_api import desktop_recovery, desktop_endurance, desktop_qualification, field_service
     from traffic_api import desktop_overlay, hsr_assess, hsr_counter, hsr_od, hsr_storage, hsr_submission
     from traffic_api.hsr_schedule import append_clock_check
+    from traffic_api import hsr_evidence_form, hsr_itc_reports, hsr_itc_graphics, hsr_speed
+    from study_classification.itc import DETAILED_CLASSES
+    from traffic_api.hsr_project import template
+    from datetime import date
+    from PIL import Image
+    from openpyxl import Workbook
+    plan, _ = template(date(2027, 1, 11))
+    if tuple(plan.mapping.video_classes) != DETAILED_CLASSES or len(plan.mapping.tube_classes) != 7:
+        raise RuntimeError("Missing detailed HSR survey defaults")
     from vision import field_geometry
     from traffic_api.field_transport import signature
     from traffic_api.python_runtime import python_command
@@ -21,6 +30,7 @@ def check():
 
     for item in (BINARY, RECORDER, ROOT / "output/desktop/ui/index.html", ROOT / "scripts/desktop-qualify.py",
                  ROOT / "scripts/hsr-calibrate.py", ROOT / "scripts/hsr-watch.py", ROOT / "scripts/hsr-survey.py",
+                 ROOT / "scripts/hsr-speed.py", ROOT / "docs/ITC_1_0_4.md",
                  ROOT / ".toolchain/mediamtx/mediamtx.exe",
                  ROOT / ".toolchain/ffmpeg/bin/ffmpeg.exe", ROOT / ".toolchain/ffmpeg/bin/ffprobe.exe",
                  ROOT / ".toolchain/uvh26/UVH-26-MV-RT-DETRv2-S.pth", ROOT / "models/weights/yolov8n.onnx"):

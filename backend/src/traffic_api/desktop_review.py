@@ -20,14 +20,15 @@ from .field_api import Scope, _prepared
 from .field_store import CameraID, FieldStore, load_config
 
 
-Filter = Literal["all", "crossings", "unclassified_crossings", "repeats", "unknown", "conflict", "movements", "reviewed"]
+Filter = Literal["all", "crossings", "unclassified_crossings", "repeats", "unknown", "conflict",
+                 "movements", "reviewed", "itc_pending"]
 Sequence = Annotated[int, RoutePath(ge=0, le=2**31 - 1)]
 Digest = Annotated[str, Query(pattern="^[a-f0-9]{64}$", min_length=64, max_length=64)]
 
-# Include even fully classified crossings for read-only inspections. Restrict
-# edits to the same queue that field_export.save_label accepts.
+# Restrict edits to the same queue that field_export.save_label accepts.
 _TRACKS = f"""
     SELECT t.session AS session_id,t.tid AS track_id,t.reason,t.support,t.auto AS automatic,
+        t.itc_auto,t.native_label,t.itc_reason,t.native_votes,t.reviewer_evidence,{evidence.ITC_EFFECTIVE} AS itc_class,
         t.revision,t.manual,t.reviewer,t.conflict,t.movements,t.frame,t.first_frame,t.last_frame,
         t.epoch,t.seq,m.started,m.sha,m.origin,m.offset_frames,m.frames,m.duration,
         (SELECT count(*) FROM events e WHERE e.session=t.session AND e.tid=t.tid) AS crossings,
@@ -43,6 +44,7 @@ _FILTERS = {
     "conflict": "conflict=1",
     "movements": "movements>0",
     "reviewed": "revision>0",
+    "itc_pending": "eligible AND (itc_class='UNKNOWN' OR (conflict=1 AND revision=0))",
 }
 
 
@@ -72,7 +74,8 @@ def _page(home, camera_id, shift_id, mode, cursor):
                 item["tracking_type"] = detail[2]
                 item["observed_frames"] = detail[3]
             item["revisions"] = [dict(r) for r in table.execute(
-                "SELECT revision,label,reviewer,saved FROM revisions WHERE session=? AND tid=? ORDER BY revision DESC",
+                "SELECT revision,label,reviewer,saved,reviewer_evidence FROM revisions "
+                "WHERE session=? AND tid=? ORDER BY revision DESC",
                 key,
             )]
             events = []
@@ -105,8 +108,10 @@ def _page(home, camera_id, shift_id, mode, cursor):
         types = dict(table.execute("""SELECT v.kind,count(*) FROM events e
             JOIN tracks t USING(session,tid) JOIN vote_detail v USING(session,tid)
             WHERE coalesce(t.manual,t.auto)='UNKNOWN' AND v.kind IS NOT NULL GROUP BY v.kind ORDER BY v.kind"""))
+        pending = table.execute(f"SELECT count(*) FROM tracks t WHERE {evidence.REVIEW_ELIGIBLE} "
+                                f"AND ({evidence.ITC_EFFECTIVE}='UNKNOWN' OR (conflict=1 AND revision=0))").fetchone()[0]
         return dict(scope=scope, total=total, cursor=cursor, items=items, reviewed=counts[0], unknown=counts[1],
-                    unknown_crossings_by_tracker=types,
+                    unknown_crossings_by_tracker=types, itc_pending=pending,
                     unknown_crossings=unresolved, next_cursor=cursor + evidence.PAGE if cursor + evidence.PAGE < total else None)
 
 

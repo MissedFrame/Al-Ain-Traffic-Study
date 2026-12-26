@@ -24,7 +24,8 @@ from traffic_api.hsr_project import template
 from traffic_api.hsr_survey import collect
 
 MONDAY = date(2027, 1, 11)
-REPORTING = dict(car="LV", van="MV", truck="HV", motorcycle="MC", UNKNOWN="UNKNOWN")
+REPORTING = dict(car="CAR", van="VAN", bus="BUS", motorcycle="MC", rigid2="RIGID2",
+                 rigid3="RIGID3", articulated="ARTIC3PLUS", UNKNOWN="UNKNOWN")
 QUARTERS = 22 * 7 * 96 * 2
 PEAKS = {"AM": "06:15", "Midday": "12:15", "PM": "17:15"}
 DAILY = {"12": 482, "16": 640, "24": 960}
@@ -59,7 +60,8 @@ def source(plan, site, expected):
         index = stamp.hour * 4 + stamp.minute // 15
         delta = sum(pattern[index - start] for start in (24, 48, 68) if start <= index < start + 12)
         for code, direction in enumerate(site.directions, 1):
-            counts = (4 + delta, 3, 2, 1, 0) if code == 1 else (1 + delta, 2, 3, 4, 0)
+            counts = ((4 + delta, 1, 1, 1, 1, 1, 1, 0) if code == 1
+                      else (1 + delta, 1, 1, 1, 1, 2, 3, 0))
             expected[site.id, stamp.isoformat(), direction] = counts
             writer.writerow([site.id, stamp.isoformat(), code, sum(counts), *counts])
     native = b"\x00\xfeSYNTHETIC-COUNTER\x00" + site.id.encode()
@@ -94,7 +96,7 @@ def import_all(home, plan):
             home, site.id, raw, csv_file.name, profile, native=native, native_name=binary.name,
         )
         check(receipt["duplicate"] == (i == 0), "Replay result disagrees with the first CLI import")
-        check(receipt["rows"] == 6720 and receipt["counter"]["total"] == 13440, "Invalid link totals")
+        check(receipt["rows"] == 1344 * len(REPORTING) and receipt["counter"]["total"] == 13440, "Invalid link totals")
     status = atc_status(plan.storage(home))
     check(status["rows"] == QUARTERS * len(REPORTING), "Incorrect normalized observation count")
     report, _ = collect(home, plan, None)
@@ -149,7 +151,7 @@ def verify_delivery(home, path, expected):
         check(blockers.isdisjoint({"coverage", "counter"}), "Incomplete counter evidence")
         workbook = load_workbook(BytesIO(z.read("survey.xlsx")), read_only=True)
         try:
-            check({"Submission", "ATC hourly", "ATC peaks", "ATC daily", "ATC averages"}
+            check({"Submission", "ATC hourly", "ATC peaks", "ATC daily", "ATC averages", "Raw ATC", "ATC charts"}
                   <= set(workbook.sheetnames), "Missing workbook sheets")
         finally:
             workbook.close()

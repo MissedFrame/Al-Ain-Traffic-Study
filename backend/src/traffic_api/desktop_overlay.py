@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 
 from dataset_tools.paths import _absolute_path_without_reparse
-from .field_export import NotReady, frozen
+from .field_export import ITC_EFFECTIVE, NotReady, frozen
 from .field_media_archive import _regular
 
 
@@ -130,8 +130,9 @@ def overlay(home, camera_id, shift_id, epoch, seq, sha, media, result):
             (sid, epoch, seq, sha, offset, count),
         ).fetchone():
             raise NotReady("The recording changed. Refresh this shift.")
-        tracks = [dict(track_id=tid, automatic=auto, manual=manual) for tid, auto, manual in db.execute(
-            "SELECT tid,auto,manual FROM tracks WHERE session=? ORDER BY tid", (sid,)) if tid in rows]
+        tracks = [dict(r) for r in db.execute(
+            f"SELECT tid AS track_id,auto AS automatic,manual,{ITC_EFFECTIVE} AS itc_class "
+            "FROM tracks WHERE session=? ORDER BY tid", (sid,)) if r["track_id"] in rows]
     if len(tracks) != len(rows):
         raise NotReady("The selected session is missing track decisions.")
     geometry = result.get("frame_geometry")

@@ -30,8 +30,7 @@ class DesktopReviewTests(unittest.TestCase):
         return self.client.get(BASE, params={**self.field.query, **params})
 
     def test_known_repeat_is_advisory_in_both_queues_and_closeout(self):
-        # A legacy shift has no explicit review flags. Known, non-conflicting
-        # vehicle evidence is inspection-only until another passage is found.
+        # Every counted vehicle can be corrected. Repeats remain a separate advisory.
         for repeat in (False, True):
             with self.field.store.db() as db:
                 rows = db.execute("SELECT seq,result FROM segments ORDER BY seq").fetchall()
@@ -46,14 +45,14 @@ class DesktopReviewTests(unittest.TestCase):
                                                  elapsed_us=3_200_000, study_class="LV")]
                     db.execute("UPDATE segments SET result=? WHERE seq=?", (json.dumps(result), seq))
             page = self.field.get("review").json()
-            self.assertEqual(page["total"], int(repeat))
+            self.assertEqual(page["total"], 1)
             self.assertEqual(page["crossing_classes"], {"LV": 1 + int(repeat)})
             self.assertEqual(self.page(filter="repeats").json()["total"], int(repeat))
             item, = self.page(filter="all").json()["items"]
-            self.assertEqual((item["eligible"], item["repeat_crossing"]), (int(repeat), int(repeat)))
+            self.assertEqual((item["eligible"], item["repeat_crossing"]), (1, int(repeat)))
             self.assertEqual(len(item["events"]), 1 + int(repeat))
-            status = self.field.client.post(field.BASE + "/review", json=self.field.intent).status_code
-            self.assertEqual(status, 200 if repeat else 409)
+        status = self.field.client.post(field.BASE + "/review", json=self.field.intent).status_code
+        self.assertEqual(status, 200)
         self.assertEqual(page["items"][0]["repeat_crossing"], 1)
         self.assertEqual(self.field.get("review").json()["crossing_classes"], {"HV": 2})
         with ZipFile(BytesIO(self.field.get("package").content)) as package:
@@ -62,6 +61,56 @@ class DesktopReviewTests(unittest.TestCase):
             events = list(csv.DictReader(StringIO(package.read("events.csv").decode())))
             self.assertEqual([e["crossing_index"] for e in events], ["1", "2"])
             self.assertTrue(all(e["automatic_class"] == "LV" and e["effective_class"] == "HV" for e in events))
+
+    def test_single_classified_crossing_corrected_with_detailed_evidence(self):
+        from study_classification.itc import detail
+
+        with self.field.store.db() as db:
+            for seq, raw in db.execute("SELECT seq,result FROM segments ORDER BY seq").fetchall():
+                result = json.loads(raw)
+                result.update(counts={"LV": 1}, review_candidates=[])
+                track, = result["tracks_detail"]
+                track.update(study_class="LV", supporting_views=3, reason="consistent_track_votes",
+                             last_box=[0.2, 0.3, 0.6, 0.7], **detail("LV", 3, {"Sedan": 3}))
+                db.execute("UPDATE segments SET result=? WHERE seq=?", (json.dumps(result), seq))
+        item, = self.page().json()["items"]
+        self.assertEqual((item["eligible"], item["repeat_crossing"], item["conflict"]), (1, 0, 0))
+        self.assertEqual((item["native_label"], item["itc_auto"], item["itc_class"]), ("Sedan", "CAR", "CAR"))
+        body = dict(self.field.intent, label="VAN")
+        self.assertEqual(self.field.client.post(field.BASE + "/review", json=body).status_code, 422)
+        body["reviewer_evidence"] = "Vehicle schedule V4, 3.2t"
+        self.assertEqual(self.field.client.post(field.BASE + "/review", json=body).status_code, 200)
+        edited, = self.page(filter="reviewed").json()["items"]
+        self.assertEqual((edited["automatic"], edited["itc_auto"], edited["itc_class"]), ("LV", "CAR", "VAN"))
+        self.assertEqual(edited["revisions"][0]["reviewer_evidence"], body["reviewer_evidence"])
+        self.assertEqual(self.page(filter="itc_pending").json()["total"], 0)
+        with ZipFile(BytesIO(self.field.get("package").content)) as package:
+            event, = csv.DictReader(StringIO(package.read("itc_events.csv").decode()))
+            self.assertEqual((event["automatic_class"], event["effective_class"]), ("CAR", "VAN"))
+            summary, = csv.DictReader(StringIO(package.read("itc_directional_15min.csv").decode()))
+            self.assertEqual((summary["effective_class"], summary["crossings"]), ("VAN", "1"))
+            review, = csv.DictReader(StringIO(package.read("reviews.csv").decode()))
+            self.assertEqual(review["reviewer_evidence"], body["reviewer_evidence"])
+
+    def test_legacy_manual_group_stays_unresolved_for_detailed_review(self):
+        self.assertEqual(self.field.client.post(field.BASE + "/review", json=self.field.intent).status_code, 200)
+        pending = self.page(filter="itc_pending").json()
+        self.assertEqual((pending["total"], pending["itc_pending"]), (1, 1))
+        self.assertEqual(pending["items"][0]["itc_class"], "UNKNOWN")
+
+    def test_three_wheeler_resolves_broad_queue_only_until_a_supported_detail_is_reviewed(self):
+        body = dict(self.field.intent, label="3W")
+        self.assertEqual(self.field.client.post(field.BASE + "/review", json=body).status_code, 200)
+        broad = self.page(filter="unclassified_crossings").json()
+        self.assertEqual((broad["total"], broad["unknown_crossings"], broad["itc_pending"]), (0, 0, 1))
+        item, = self.page(filter="itc_pending").json()["items"]
+        self.assertEqual((item["manual"], item["itc_class"]), ("3W", "UNKNOWN"))
+        body.update(label="OTHER", revision=1, reviewer_evidence="Three-wheeler verified on frame 3")
+        self.assertEqual(self.field.client.post(field.BASE + "/review", json=body).status_code, 200)
+        self.assertEqual(self.page(filter="itc_pending").json()["total"], 0)
+        item, = self.page(filter="reviewed").json()["items"]
+        self.assertEqual([r["label"] for r in item["revisions"]], ["OTHER", "3W"])
+        self.assertEqual(item["itc_class"], "OTHER")
 
     def test_final_track_links_prior_crossing_and_revision_history(self):
         page = self.page(filter="crossings")

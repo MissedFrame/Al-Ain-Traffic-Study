@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'">
+<title>TMC video comparison</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef3f6;color:#152d3c;font:15px/1.45 system-ui,sans-serif}
+header{background:#103343;color:white;padding:22px 4%}h1{font-size:24px;margin:0 0 5px}h2{font-size:18px;margin:0 0 12px}
+main{margin:24px auto;max-width:1520px;padding:0 4%;display:grid;grid-template-columns:290px auto;gap:22px}
+aside,article{background:white;padding:17px;border:1px solid #d4dfe4;border-radius:10px;min-width:0}
+#screen{margin:auto;width:min(100%,calc(64vh * var(--ratio,1.7778)));position:relative;background:#051117;line-height:0;border-radius:6px;overflow:hidden}
+video{width:100%;aspect-ratio:var(--ratio,1.7778)}
+svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;filter:drop-shadow(0 1px 1px #111)}
+#list{overflow-y:auto;max-height:59vh}button,select{font:inherit;cursor:pointer;color:inherit;border-radius:6px;border:1px solid #bfced6;background:white;padding:8px}
+button:hover{background:#edfafa}select,#list button{width:100%;text-align:left;margin:0 0 6px}
+button[aria-pressed=true]{background:#075d64;color:white;border-color:#075d64}
+button:disabled{opacity:.55}small{display:block;margin:3px 0;color:#475e6c}
+button[aria-pressed=true] small{color:#d9f5f3}
+#info{margin:12px 0}.controls{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:10px}
+.controls strong{min-width:130px}footer{padding:0 4% 2em}#warning{color:#912914}p{margin:7px 0}
+@media(max-width:800px){main{grid-template-columns:1fr}#list{max-height:23vh}video{max-height:none}}
+</style>
+</head>
+<body>
+<header><h1>TMC video comparison</h1><div id="stats"></div></header>
+<main>
+<aside>
+<h2>Inspect journeys</h2>
+<select id="status" aria-label="Comparison filter"></select>
+<select id="route" aria-label="Route"></select>
+<div id="list"></div>
+</aside>
+<article>
+<h2 id="title">No journeys in this selection</h2>
+<div id="screen"><video controls muted playsinline preload="metadata"></video><svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"></svg></div>
+<p id="warning" role="alert"></p>
+<div id="info" aria-live="polite"></div><div id="buttons"></div>
+<p><label><input type="checkbox" id="overlay" checked> Show gates and sampled trajectory</label></p>
+<small>Green marks entry, blue marks exit and yellow shows the selected trajectory. Use the player to follow the vehicle between gates. Seeking is approximate. Confirm the exact frames in Review Studio.</small>
+</article>
+</main>
+<footer>These are two analyses of the same video. A difference can result from an occlusion, an identity swap or a timing change. Check the physical vehicle before correcting the draft. The second pass has no ITC class assignments. This local viewer saves no decisions and links to the original video files.</footer>
+<script>
+'use strict'
+const data=/*DATA*/null
+const {metrics:m,plan,items}=data
+const get=id=>document.getElementById(id)
+const video=document.querySelector('video'), svg=document.querySelector('svg')
+const labels={second_only:'Second pass only',different_route:'Different route',saved_only:'Saved draft only',same_route_and_times:'Same route and times'}
+get('stats').textContent=m.saved+' saved · '+m.second+' second pass · '+m.matched+' matched within ±'+m.tolerance_ms+' ms · '+m.ambiguous_matches+' matches with timing alternatives'
+const statusBox=get('status'), routeBox=get('route')
+statusBox.add(new Option('All comparisons · '+items.length,''))
+for (const [key,label] of Object.entries(labels)) statusBox.add(new Option(label+' · '+items.filter(r=>r[0]===key).length,key))
+routeBox.add(new Option('All routes',''))
+for(const r of plan.routes) routeBox.add(new Option(r.id+' · '+r.origin+' → '+r.destination,r.id))
+function el(tag, text, parent) {
+  const node=document.createElement(tag)
+  node.textContent=text
+  parent.append(node)
+  return node
+}
+function line(points,color){
+  const p=document.createElementNS('http://www.w3.org/2000/svg','polyline')
+  p.setAttribute('points',points.map(([x,y])=>[1000*x,1000*y].join(',')).join(' '))
+  p.setAttribute('fill','none')
+  p.setAttribute('stroke',color)
+  p.setAttribute('stroke-width','3')
+  p.setAttribute('vector-effect','non-scaling-stroke')
+  svg.append(p)
+}
+function jump(event, side, button){
+  const [src,t,frame,clip,us]=event[side]
+  get('warning').textContent=''
+  for(const el of get('buttons').querySelectorAll('button')) el.setAttribute('aria-pressed',String(el===button))
+  video.pause()
+  if(video.src!==src) video.src=src
+  video.currentTime=t
+  svg.replaceChildren()
+  const route=plan.routes.find(r=>r.id===event.route_id)
+  for(const gate of plan.gates){
+    if(![route.origin,route.destination].includes(gate.name)) continue
+    line([gate.line.slice(0,2),gate.line.slice(2)],gate.name===route.origin?'#39ffb3':'#56bcff')
+  }
+  if(event.path?.length>1) line(event.path,'#ffce44')
+  get('info').textContent=route.origin+' → '+route.destination+' · '+route.turn+' · Clip '+clip+' · Frame '+frame+' · '+side+' at '+us+' µs in session '+event.session_id.slice(0,8)
+}
+function select(row,node) {
+  for(const b of get('list').children)b.setAttribute('aria-pressed',String(b===node))
+  get('buttons').replaceChildren()
+  get('title').textContent=labels[row[0]]
+  for(const [i,label] of [[1,'Saved'],[2,'Second pass']]){
+    const e=row[i]
+    if(!e) continue
+    const div=el('div','',get('buttons'))
+    div.className='controls'
+    el('strong',label+' #'+(e.track_id||'manual'),div)
+    for (const key of ['entry','exit']) {
+      if(!e[key])continue
+      const b=el('button',key==='entry'?'Entry':'Exit',div)
+      b.onclick=()=>jump(e,key,b)
+    }
+    el('small',e.route_id+(e.unstable?' · Sensitive to gate position':''),div)
+  }
+  get('buttons').querySelector('button')?.click()
+}
+function show(){
+  const list=get('list')
+  list.replaceChildren()
+  video.pause()
+  get('screen').hidden=true
+  get('info').textContent=''
+  get('warning').textContent=''
+  get('buttons').replaceChildren()
+  get('title').textContent='No journeys in this selection'
+  for(const row of items) {
+    if(statusBox.value && row[0]!==statusBox.value)continue
+    if(routeBox.value && !row.slice(1).some(e=>e?.route_id===routeBox.value))continue
+    const e=row[2]||row[1]
+    const b=el('button',e.route_id+' · '+(e.exit[4]/1e6).toFixed(3)+' s',list)
+    el('small',labels[row[0]],b)
+    b.onclick=()=>select(row,b)
+  }
+  get('screen').hidden=!list.firstChild
+  list.firstChild?.click()
+  list.scrollTop=0
+}
+statusBox.onchange=routeBox.onchange=show
+get('overlay').onchange=()=>{svg.style.display=get('overlay').checked?'':'none'}
+video.onloadedmetadata=()=>{get('screen').style.setProperty('--ratio',video.videoWidth/video.videoHeight)}
+video.onerror=()=>{get('warning').textContent='The local clip cannot be played here. Check the recording in Review Studio.'}
+show()
+</script>
+</body>
+</html>

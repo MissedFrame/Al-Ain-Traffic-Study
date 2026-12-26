@@ -6,6 +6,7 @@ import csv
 import hashlib
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
@@ -134,12 +135,19 @@ class FieldExportTests(unittest.TestCase):
         self.fixture()
         review = self.client.post(BASE + "/review", json=dict(self.intent, label="3W"))
         self.assertEqual(review.status_code, 200)
-        self.assertEqual(self.get("review").json()["crossing_classes"], {"3W": 1})
+        page = self.get("review").json()
+        self.assertEqual(page["crossing_classes"], {"3W": 1})
+        self.assertEqual(page["itc_crossing_classes"], {"UNKNOWN": 1})
         with zipfile.ZipFile(BytesIO(self.get("package").content)) as package:
             for name in ("events.csv", "directional_15min.csv"):
                 (row,) = csv.DictReader(StringIO(package.read(name).decode()))
                 self.assertEqual(row["effective_class"], "3W")
-            self.assertEqual(json.loads(package.read("manifest.json"))["classes_after_review"], {"3W": 1})
+                (detailed,) = csv.DictReader(StringIO(package.read("itc_" + name).decode()))
+                self.assertEqual(detailed["effective_class"], "UNKNOWN")
+            manifest = json.loads(package.read("manifest.json"))
+            self.assertEqual(manifest["classes_after_review"], {"3W": 1})
+            self.assertEqual(manifest["itc_track_classes"], {"UNKNOWN": 1})
+            self.assertNotIn("3W", manifest["itc_codes"])
         self.assertEqual(json.loads(self.get("export").text.splitlines()[-1])["result"]["counts"], {"UNKNOWN": 1})
 
     def test_closeout_has_latest_revisions_and_gap_evidence(self):
@@ -179,6 +187,45 @@ class FieldExportTests(unittest.TestCase):
         raw = self.get("export")
         self.assertEqual(raw.headers["content-length"], str(len(raw.content)))
         self.assertEqual(json.loads(raw.text.splitlines()[-1])["result"]["counts"], {"UNKNOWN": 1})
+
+    def test_legacy_review_ledger_preserves_history_through_first_detailed_decision(self):
+        from contextlib import closing
+
+        self.fixture()
+        path = self.home / "reviews.sqlite3"
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("""CREATE TABLE decisions(camera TEXT, shift TEXT, session TEXT, track INTEGER,
+                   revision INTEGER, label TEXT, reviewer TEXT, saved TEXT, source TEXT,
+                   PRIMARY KEY(camera,shift,session,track,revision))""")
+            db.execute("INSERT INTO decisions VALUES(?,?,?,?,?,?,?,?,?)",
+                       ("cam01", self.shift, self.sid, 1, 1, "HV", "Old reviewer", "2026-01-02T09:00:00Z",
+                        hashlib.sha256(b"fixture").hexdigest()))
+        self.assertEqual(self.get("review").json()["itc_crossing_classes"], {"UNKNOWN": 1})
+        decision = dict(self.intent, revision=1, label="ARTIC3PLUS", reviewer_evidence="Frame reference A3")
+        self.assertEqual(self.client.post(BASE + "/review", json=decision).status_code, 200)
+        self.assertEqual(self.get("review").json()["itc_crossing_classes"], {"ARTIC3PLUS": 1})
+        with zipfile.ZipFile(BytesIO(self.get("package").content)) as z:
+            rows = list(csv.DictReader(StringIO(z.read("reviews.csv").decode())))
+            self.assertEqual([(r["decision"], r["reviewer_evidence"]) for r in rows],
+                             [("HV", ""), ("ARTIC3PLUS", "Frame reference A3")])
+
+    def test_conflicting_prior_evidence_withholds_detailed_crossing_until_review(self):
+        from study_classification.itc import detail
+
+        self.fixture()
+        with self.store.db() as db:
+            for seq, raw in db.execute("SELECT seq,result FROM segments ORDER BY seq").fetchall():
+                result = json.loads(raw)
+                result.update(counts={"HV": 1}, review_candidates=[])
+                vehicle = detail("HV", 3, {"Bus": 3} if seq else {"Bus": 2, "Truck": 1})
+                result["tracks_detail"][0].update(study_class="HV", reason="consistent_track_votes",
+                                                  supporting_views=3, **vehicle)
+                db.execute("UPDATE segments SET result=? WHERE seq=?", (json.dumps(result), seq))
+        with zipfile.ZipFile(BytesIO(self.get("package").content)) as z:
+            event, = csv.DictReader(StringIO(z.read("itc_events.csv").decode()))
+            self.assertEqual((event["automatic_class"], event["effective_class"]), ("UNKNOWN", "UNKNOWN"))
+        self.assertEqual(self.client.post(BASE + "/review", json=dict(self.intent, label="BUS")).status_code, 200)
+        self.assertEqual(self.get("review").json()["itc_crossing_classes"], {"BUS": 1})
 
     def test_separate_shift_and_recovery_coverage(self):
         from uuid import uuid5, NAMESPACE_URL

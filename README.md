@@ -1,10 +1,16 @@
 # Al Ain Traffic Study
 
-**Version-1.0.3** · [System architecture and operations handbook (PDF, 28 pages)](output/pdf/Al-Ain-Traffic-Study-Handbook.pdf) · [Windows installation](#install-on-windows) · [Troubleshooting](#troubleshooting)
+**Version-1.0.4** · [HSR classification, reports and ITC approvals](docs/ITC_1_0_4.md) · [System architecture and operations handbook (PDF, 28 pages)](output/pdf/Al-Ain-Traffic-Study-Handbook.pdf) · [Windows installation](#install-on-windows) · [Troubleshooting](#troubleshooting)
 
 The Al Ain Traffic Study dashboard combines **Live operations** and **Review Studio**. Use it to track vehicles from a camera or an imported recording, count directional crossings and turns, review vehicle classes, and export the evidence behind a report.
 
 A track ID identifies a tracked object within a session. Use crossings of a configured line for traffic volume and ordered gate crossings for turns. Automatic classes are provisional. Field acceptance still requires independent counts and reviewed Al Ain labels.
+
+For previously analyzed footage, open **Review Studio → Recount saved tracks**. The [turning movement guide](docs/TMC.md) covers lane gates, route review, independent checks and Excel drafts. Retained browser analyses have a [separate replay command](docs/TMC_STUDIO.md).
+
+For the HSR project, use [ITC checks and campaign handover](docs/TMC_ITC.md) to verify each TTM location, reconcile the two weaving sites and check the 576 baseline site-quarters across frozen drafts.
+
+For local MP4s, the [seven-class AI review tool](docs/ITC_VIDEO_RECOGNITION.md) adds a second visual pass and a manual review queue. This extension runs from the Windows source checkout, separately from the live workstation.
 
 ## Start an existing installation
 
@@ -18,7 +24,9 @@ Before field deployment, use the [dual-stream camera checks](docs/CAMERA_QUALIFI
 
 For an upgrade, stop the tasks first, back up local data and keep your existing `.env`. Refresh the submodule and locked dependencies, apply pending migrations to the intended live database, and rerun the [Studio setup](#5-set-up-review-studio) for your device. Skip new-cluster initialization.
 
-## Features in Version-1.0.3
+## Features in Version-1.0.4
+
+For an ITC submission use **Field cameras → HSR traffic survey**. New surveys retain detailed classes, raw observations, independent checks, coverage and report graphics. See the [handover checklist](docs/ITC_1_0_4.md). Earlier four-class recording and live reports remain exploratory.
 
 | Workflow | What you can do |
 | --- | --- |
@@ -38,8 +46,10 @@ Use a Windows x64 host, VS Code, Git with submodule support and PowerShell. Afte
 
 ### 1. Clone the branch
 
+The following command retrieves the published 1.0.4 baseline. Local ITC additions and later field improvements require the integrated checkout.
+
 ```powershell
-git -c core.autocrlf=false clone --branch Version-1.0.3 --recurse-submodules https://github.com/MissedFrame/Al-Ain-Traffic-Study.git
+git -c core.autocrlf=false clone --branch Version-1.0.4 --recurse-submodules https://github.com/MissedFrame/Al-Ain-Traffic-Study.git
 Set-Location Al-Ain-Traffic-Study
 git submodule status
 ```

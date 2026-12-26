@@ -29,6 +29,7 @@ def signature(root):
         "vision/onnx_runtime.py",
         "vision/onnx_artifact.py",
         "study_classification/recording_uvh26.py",
+        "study_classification/itc.py",
         "vision/field_review.py",
         "vision/field_inference.py",
         "vision/field_coverage.py",

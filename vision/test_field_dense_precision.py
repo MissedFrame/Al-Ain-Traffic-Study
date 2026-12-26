@@ -24,6 +24,11 @@ class DensePrecisionTests(unittest.TestCase):
         self.assertEqual(trial.policy_id, dense.DENSE_PRECISION_POLICY)
         self.assertTrue(trial.precision and trial.dense_precision)
         self.assertFalse(trial.tracker.dense_traffic)
+        self.assertTrue(trial.tracker.protect_recent)
+        self.assertEqual(trial.tracker.recovery_min_confidence, .25)
+        self.assertFalse(camera("standard").tracker.protect_recent)
+        self.assertNotIn("protect_recent", camera("hsr_precision").tracker.config)
+        self.assertIn("protect_recent", trial.tracker.config)
         self.assertNotEqual(trial.policy, camera("hsr_precision").policy)
         for scene, other in (("parallel_precision", "standard"), ("overhead_precision", "overhead")):
             a, b = camera(scene), camera(other)

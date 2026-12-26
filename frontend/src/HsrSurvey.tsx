@@ -22,6 +22,9 @@ type Survey = {
   can_export?: boolean; scheduler_enabled?: boolean; service_online?: boolean; schedule_ready?: boolean
   submission?: Submission; storage?: StoragePlan
   mapping_reference_entered?: boolean; mapping_observations_checked?: boolean
+  classification_scheme?: 'Detailed' | 'Legacy'
+  video_classes?: Record<string,string>; counter_classes?: Record<string,string>
+  count_checks?: number; field_logs?: number; excluded_quarters?: number
   sites?: Site[]; windows?: { start: string; end: string }[]; tube_classes?: string[]
 }
 type Props = {
@@ -36,6 +39,10 @@ export function validSurvey(value: unknown): value is Survey {
   const text = (s: unknown) => s == null || typeof s === 'string'
   const list = (items?: string[]) => items == null || Array.isArray(items) && items.every(s => typeof s === 'string')
   return !!data && typeof data.configured === 'boolean' && [data.name, data.message, data.status].every(text)
+    && [data.field_logs ?? 0, data.count_checks ?? 0, data.excluded_quarters ?? 0].every(count)
+    && (data.classification_scheme == null || ['Detailed','Legacy'].includes(data.classification_scheme))
+    && [data.video_classes, data.counter_classes].every(map => map == null || typeof map === 'object'
+      && !Array.isArray(map) && Object.values(map).every(v => typeof v === 'string'))
     && [data.mapping_verified, data.mapping_reference_entered, data.mapping_observations_checked,
       data.can_export, data.scheduler_enabled, data.service_online, data.schedule_ready]
       .every(flag => flag == null || typeof flag === 'boolean')
@@ -117,6 +124,48 @@ function Coverage({ sites, cameras }: { sites: Site[]; cameras: string[] }) {
 }
 
 type Action = () => Promise<{ path: string; body: object }>
+function EvidenceForm({ survey, disabled, setup, submit }: {
+  survey: Survey; disabled: boolean; setup: boolean; submit(action: Action): void
+}) {
+  const [file, choose] = useState<File>()
+  const [confirm, review] = useState(false)
+  const legacy = survey.classification_scheme === 'Legacy'
+  const valid = !!file && file.size > 0 && file.size <= 8 * 1024 * 1024
+  return <details className="field-survey__block" data-workspace-draft={file ? 'Field controls (survey evidence)' : undefined}>
+    <summary>Classification and field evidence · {legacy ? 'Legacy codes' : 'Detailed codes'}</summary>
+    {legacy && <p className="field-camera__warning">Legacy LV, MV, HV and 3W totals cannot be split into detailed counts. Check the original footage or obtain a new observation.</p>}
+    {!legacy && <p>MC covers motorcycles, CAR covers cars and taxis, VAN covers boxed vans up to 3.5 t gross and BUS covers passenger buses. RIGID2 and RIGID3 require two and three axles respectively. ARTIC3PLUS requires articulation and at least three axles. Use OTHER for an identified exception and UNKNOWN for unresolved evidence.</p>}
+    <p>ITC acceptance is external. Source codes and references entered here are declarations for review.</p>
+    <div className="field-cameras__actions">
+      <strong>{survey.field_logs ?? 0} daily site logs</strong>
+      <strong>{survey.count_checks ?? 0} independent count samples</strong>
+      <strong>{survey.excluded_quarters ?? 0} excluded counter intervals</strong>
+    </div>
+    <div className="field-survey__scroll" role="region" aria-label="Survey classification codes" tabIndex={0}>
+      <table><thead><tr><th>Source</th><th>Code</th><th>Reported as</th></tr></thead>
+        <tbody>{[survey.video_classes, survey.counter_classes].flatMap((map, i) =>
+          Object.entries(map ?? {}).map(([from,to]) => <tr key={i + '/' + from}>
+            <td>{i ? 'Tube' : 'Video'}</td><td>{from}</td><td>{to}</td></tr>))}</tbody>
+      </table>
+    </div>
+    {setup && <>
+      <p>Download the current JSON form. Enter site logs, independent counts, equipment outages and reviewer references. For each video site, enter the confirmed TTM reference, survey grid (CRS), evidence reference and any gate-to-arm assignments in <code>locations[site].tmc_point</code>. Preserve all existing records. Stop cameras and disarm before applying changes.</p>
+      <div className="field-cameras__actions">
+        <a href={endpoint + '/evidence'} download>Download evidence form</a>
+        <label>Updated evidence form<input type="file" accept=".json,application/json" disabled={disabled}
+          onChange={e => { choose(e.target.files?.[0]); review(false) }} /></label>
+        {!confirm ? <button type="button" disabled={disabled || !valid} onClick={() => review(true)}>Review update</button>
+          : <><span>Replace this survey’s evidence and mappings from {file?.name}? The previous plan is backed up.</span>
+            <button type="button" disabled={disabled || !valid} onClick={() => file && submit(async () => ({
+              path: '/evidence', body: { content: new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()) },
+            }))}>Apply evidence</button>
+            <button type="button" onClick={() => review(false)}>Cancel</button></>}
+      </div>
+      {file && !valid && <p role="alert">Choose a nonempty JSON file up to 8 MiB.</p>}
+    </>}
+  </details>
+}
+
 function ClockUpdate({ sites, disabled, submit }: { sites: Site[]; disabled: boolean; submit(action: Action): void }) {
   const blank = { camera_id: '', sync_checked_at: '', clock_offset_ms: '', sync_uncertainty_ms: '', reference: '' }
   const [form, setForm] = useState(blank)
@@ -230,7 +279,7 @@ export function HsrSurvey({ request, cameras, disabled, setScheduling, permissio
           const { path, body } = await action()
           if (path === '/schedule') setScheduling(true)
           const result = await request(endpoint + path, body) as { message?: string; rows?: number }
-          if (path === '/tubes' || path === '/clock-check') setUploaded(n => n + 1)
+          if (path === '/tubes' || path === '/clock-check' || path === '/evidence') setUploaded(n => n + 1)
           setNotice(typeof result.message === 'string' ? result.message : result.rows != null ? 'Rows imported · ' + result.rows : 'Request accepted.')
         } catch (reason) {
           const detail = reason instanceof Error ? reason.message : 'Unable to confirm the request.'
@@ -284,6 +333,8 @@ export function HsrSurvey({ request, cameras, disabled, setScheduling, permissio
         {survey.message && <p className="field-cameras__notice">{survey.message}</p>}
         <p>{sites.reduce((n, s) => n + s.expected - s.complete, 0).toLocaleString('en-US')} incomplete 15-minute intervals</p>
         <DraftChecks submission={survey.submission}/>
+        {survey.classification_scheme && <EvidenceForm key={'evidence-' + uploaded} survey={survey}
+          disabled={locked || confirm || armed} setup={!permissions || permissions.includes('setup')} submit={refresh} />}
         <StorageEstimate plan={survey.storage}/>
       </>}
       {survey && (survey.configured || armed) &&

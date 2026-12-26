@@ -19,7 +19,7 @@ The preparation tool checks for gaps and overlaps at every clip boundary. It all
 
 Give the observer only the resulting folder. Keep all MP4 files next to `index.html`.
 
-1. Open `index.html` locally. Check the camera, time and yellow counting line. Play the clips in order and inspect both sides of each boundary.
+1. Open `index.html` locally. Check the camera, time and yellow counting line. Choose **ITC detail · draft** (default) for a detailed count or **Legacy field groups** for a historical comparison. Use one scheme for the entire shift. Play the clips in order and inspect both sides of each boundary.
 2. Pause when the bottom center of a vehicle crosses the yellow segment. The plus and minus signs indicate the two sides. Choose the direction and click the vehicle class. Use **UNKNOWN** for an unclear class. Count genuine return trips separately. **Undo last** removes the latest entry.
 3. Select **I reviewed this entire clip** after checking each clip, including clips with zero crossings. The clip selector marks reviewed clips with a check. Adding or undoing a passage reopens its clip for review.
 4. Use **Save draft CSV** during a long review. The draft includes an extra `draft_status` column so the scorer rejects a partial list. It is a backup for manual reference only. The offline page keeps its working state in memory and cannot reload a draft.
@@ -30,7 +30,10 @@ Give the observer only the resulting folder. Keep all MP4 files next to `index.h
 
 Use UTF-8, the exact headers below and the same camera and shift for every row. The following examples are synthetic.
 
-`reference.csv` contains one row per true crossing. Use ISO UTC timestamps and the line's `negative_to_positive` or `positive_to_negative` direction. Classes are `LV`, `MV`, `HV`, `MC` and `UNKNOWN`. A human may identify a passage without knowing its class.
+`reference.csv` contains one row per true crossing. Use ISO UTC timestamps and the line's `negative_to_positive` or `positive_to_negative` direction. A human may identify a passage without knowing its class.
+
+- Detailed references use `MC`, `CAR`, `VAN`, `BUS`, `RIGID2`, `RIGID3`, `ARTIC3PLUS`, `OTHER` or `UNKNOWN`. See [review guidance](WINDOWS_WORKSTATION.md#review-decisions). Use `UNKNOWN` when the required evidence is missing.
+- Broad field references use `LV`, `MV`, `HV`, `MC`, `3W` or `UNKNOWN`. The three-wheeler review group stays unresolved in detailed ITC scoring. The example below uses this scheme.
 
 ```csv
 camera_id,shift_id,reference_id,crossed_utc,direction,human_class
@@ -56,9 +59,12 @@ $py = ".\.toolchain\python\cpython-3.12-windows-x86_64-none\python.exe"
 & $py -I -S scripts/field-score.py --package .\shift.zip --camera cam01 --shift trial-7 --reference .\reference.csv --links .\links.csv --complete-independent-reference
 ```
 
+For detailed scoring append `--taxonomy itc` to the command and supply the matching detailed reference file. This reads `itc_events.csv` from a new shift ZIP and rejects broad labels. Both event files describe the same crossings and use the same linking keys. Score them separately.
+
 The command prints JSON to standard output. It verifies the event SHA-256, row count, scope and directional totals against the ZIP manifest and records input hashes. A matching digest alone does not authenticate who created the ZIP.
 
 - Passage precision divides primary matches by all predictions. Duplicates and spurious predictions reduce precision. Recall divides primary matches by all references. Human `UNKNOWN` passages still count for detection and direction.
 - Read `automatic` for unassisted results. Each class's recall includes missed and unresolved known references in its denominator. Precision counts spurious and duplicate predictions of that class against it. Primary links to human `UNKNOWN` are excluded from class precision and recall. Direction errors are scored separately.
 - `class_accuracy_on_known_matched` is conditional on a primary match and a known human class. An unresolved prediction on that population counts as incorrect. The confusion matrix also shows missed, duplicate and spurious events. Undefined ratios are `null`.
+- `classification_coverage_on_known_references` gives the share of known reference passages with a resolved primary prediction. `correct_fraction_on_known_references` gives the share with a correct primary prediction. Both denominators include missed passages with known classes.
 - `assisted_including_human_reviews` measures effective labels after operator revisions. Do not attribute those results to the model. The output remains provisional. Synthetic tests establish scoring behavior only.

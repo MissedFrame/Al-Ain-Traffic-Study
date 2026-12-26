@@ -198,7 +198,7 @@ def create_app(supervisor=None, database_probe=None, relay_probe=None, analysis_
                                 await asyncio.to_thread(persistence.close)
 
     application = FastAPI(
-        title="Al Ain Traffic Data Collection API", version="0.4.0",
+        title="Al Ain Traffic Data Collection API", version="1.0.4",
         description="Local camera controls, OpenTrafficCam inference, and health. Start explicitly enables capture and analysis.",
         lifespan=lifespan,
     )

@@ -1,8 +1,45 @@
 /** One sealed clip. Positions are normalized, indices local and zero based. */
 export type OverlayClip = { epoch: string; seq: number; sha: string; frames: number }
-export type LayerOptions = { boxes: boolean; ids: boolean; classes: boolean; focus: boolean; reviewed: boolean }
-type Classification = 'LV' | 'MV' | 'HV' | 'MC' | '3W' | 'UNKNOWN'
-type Track = { track_id: number; automatic: Classification; manual: Classification | null }
+export type LayerOptions = {
+  boxes: boolean; ids: boolean; classes: boolean; focus: boolean; reviewed: boolean; itc?: boolean
+}
+export const classNames = {
+  MC: 'Motorcycle', CAR: 'Car or taxi', VAN: 'Box van up to 3.5 t gross', BUS: 'Passenger bus',
+  RIGID2: '2-axle rigid truck', RIGID3: '3-axle rigid truck', ARTIC3PLUS: 'Articulated truck, 3+ axles',
+  OTHER: 'Other identified vehicle', UNKNOWN: 'Unknown',
+  LV: 'Light vehicle', MV: 'Medium vehicle', HV: 'Heavy vehicle', '3W': 'Three-wheeler',
+}
+export const needsReference = (code: string) => code === 'VAN' || code === 'OTHER'
+export function voteSummary(raw?: string) {
+  if (!raw || raw === '{}') return 'No native labels retained.'
+  try {
+    const counts = Object.entries<number>(JSON.parse(raw))
+    if (counts.length && counts.every(([, n]) => Number.isSafeInteger(n) && n > 0)) {
+      return counts.sort((a, b) => b[1] - a[1]).map(([label, n]) =>
+        label + ' · ' + n + (n === 1 ? ' view' : ' views')).join(' / ')
+    }
+  } catch { /* Retain access to the recording if a summary is unreadable. */ }
+  return 'Native vote counts unavailable.'
+}
+export const reviewGuidance = (code: string) => {
+  switch (code) {
+    case 'VAN': return 'Cite evidence of the box body and maximum gross weight of 3.5 tonnes or less.'
+    case 'OTHER': return 'Identify the vehicle type and its agreed reporting category. Leave uncertain cases UNKNOWN.'
+    case 'RIGID2': case 'RIGID3': case 'ARTIC3PLUS':
+      return 'Check axle count and articulation in the recording or a linked reference. Leave unclear vehicles UNKNOWN.'
+    case 'BUS': return 'Confirm passenger service. Check minibuses against the agreed class list.'
+    case 'LV': case 'MV': case 'HV': case '3W': return 'Legacy group only. Detailed counts will show UNKNOWN.'
+    default: return 'Use UNKNOWN when the vehicle type cannot be established.'
+  }
+}
+type Classification = keyof typeof classNames
+export const codes = Object.keys(classNames) as Classification[]
+const legacy = ['LV', 'MV', 'HV', '3W']
+export const detailCodes = codes.filter(c => !legacy.includes(c))
+export const legacyCodes = codes.filter(c => legacy.includes(c))
+type Track = {
+  track_id: number; automatic: Classification; manual: Classification | null; itc_class?: Classification
+}
 type Box = [number, number, number, number, number]
 export type Overlay = {
   source: 'recorded' | 'replayed' | 'evidence'
@@ -11,7 +48,10 @@ export type Overlay = {
   tracks: Map<number, Track>
   frames: Map<number, Box[]>
 }
-export const palette = { LV:'#66ead2', MV:'#91beff', HV:'#ffa67d', MC:'#dda0ff', '3W':'#fa91ba', UNKNOWN:'#ffe079' }
+export const palette: Record<Classification, string> = {
+  LV:'#66ead2', MV:'#91beff', HV:'#ffa67d', MC:'#dda0ff', '3W':'#fa91ba', UNKNOWN:'#ffe079', CAR:'#66ead2', VAN:'#91beff',
+  BUS:'#83d4ff', RIGID2:'#ffa67d', RIGID3:'#ffc1a0', ARTIC3PLUS:'#ff929a', OTHER:'#dae0ea',
+}
 const validClass = (key: unknown): key is Classification =>
   typeof key === 'string' && Object.hasOwn(palette, key)
 
@@ -38,7 +78,8 @@ export function decodeOverlay(raw: unknown, clip: OverlayClip, session: string, 
   const tracks = new Map<number, Track>(), frames = new Map<number, Box[]>()
   for (const t of o.tracks) {
     requireValue(t && Number.isSafeInteger(t.track_id) && t.track_id > 0 && !tracks.has(t.track_id)
-      && validClass(t.automatic) && (t.manual === null || validClass(t.manual)))
+      && validClass(t.automatic) && (t.manual === null || validClass(t.manual))
+      && (t.itc_class === undefined || detailCodes.includes(t.itc_class)))
     tracks.set(t.track_id, t)
   }
   for (const f of o.frames) {
@@ -114,8 +155,8 @@ export function marks(data: Overlay, index: number, selected: number, options: L
   if (!options.boxes && !options.ids && !options.classes) return []
   return (data.frames.get(index) ?? []).filter(b => !options.focus || b[0] === selected).map(box => {
     const track = data.tracks.get(box[0])!
-    const manual = options.reviewed && track.manual !== null
-    const label = manual ? track.manual! : track.automatic
+    const manual = (options.reviewed || options.itc) && track.manual !== null
+    const label = options.itc ? (track.itc_class ?? 'UNKNOWN') : manual ? track.manual! : track.automatic
     return { box, selected:box[0] === selected, label, color:palette[label],
       text:[options.ids && '#' + box[0], options.classes && label, options.classes && manual && 'edited']
         .filter(Boolean).join(' ') }

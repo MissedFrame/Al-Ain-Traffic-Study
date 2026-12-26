@@ -38,6 +38,7 @@ CHANGED = "A file changed or failed SHA-256 verification."
 INVALID = "Field catalog and sealed evidence do not agree. Reconcile the stopped field service first."
 MANIFEST = "manifest.json"
 REVIEW = "reviews.sqlite3"
+TMC = "tmc.sqlite3"
 DB = "field.sqlite3"
 CONFIG = "cameras.json"
 PLAN = "hsr.json"
@@ -196,6 +197,12 @@ def catalogs(tree, files, original):
         expected.add(REVIEW)
         with immutable(tree / REVIEW):
             pass
+    if TMC in files:
+        expected.add(TMC)
+        with immutable(tree / TMC) as db:
+            require({"jobs", "events", "history"} <= {
+                row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            }, INVALID)
     count = delivered = 0
     with immutable(tree / DB) as store:
         service = store.execute("SELECT config,updated FROM service WHERE id=1").fetchone()
@@ -299,6 +306,8 @@ def create(home, destination):
         databases = {DB: home / DB, **projects}
         if os.path.lexists(home / REVIEW):
             databases[REVIEW] = home / REVIEW
+        if os.path.lexists(home / TMC):
+            databases[TMC] = home / TMC
         for cid in sorted(ids):
             folder = directory(archive / cid)
             lock(folder)
@@ -353,6 +362,7 @@ def create(home, destination):
                 and (stamp(home / PLAN) if os.path.lexists(home / PLAN) else None) == plan_stamp
                 and projects == survey_databases(home)
                 and (REVIEW in files) == os.path.lexists(home / REVIEW)
+                and (TMC in files) == os.path.lexists(home / TMC)
                 and all(sqlite_stamp(path) == signatures[name] for name, path in databases.items())
                 and all(
                     db.execute("PRAGMA data_version").fetchone() == version for db, version in watches.items()

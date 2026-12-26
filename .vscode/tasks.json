@@ -2,6 +2,23 @@
   "version": "2.0.0",
   "tasks": [
     {
+      "label": "Prepare offline ITC vehicle models",
+      "type": "process",
+      "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
+      "args": ["-B", "-I", "-S", "${workspaceFolder}/scripts/setup-itc-vision.py"],
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Review seven ITC vehicle classes in a local video",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": ["-NoProfile", "-File", "${workspaceFolder}/scripts/itc-recognize.ps1",
+               "-Video", "${input:itcVideoFile}", "-Output", "${input:itcVideoResult}"],
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
       "label": "Build Windows Offline Installer",
       "type": "process",
       "command": "${workspaceFolder}/.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe",
@@ -579,6 +596,16 @@
     }
   ],
   "inputs": [
+    {
+      "id": "itcVideoFile",
+      "type": "promptString",
+      "description": "Full path to a local MP4 of up to 180 seconds"
+    },
+    {
+      "id": "itcVideoResult",
+      "type": "promptString",
+      "description": "New folder for ITC review and local vehicle images"
+    },
     {
       "id": "workstationCampaign",
       "type": "promptString",

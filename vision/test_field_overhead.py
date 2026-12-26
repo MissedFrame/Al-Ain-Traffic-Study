@@ -10,6 +10,7 @@ import test_field_worker as fixture
 from vision import field_overhead as aerial
 from vision.field_coverage import review_row
 from vision.field_state import CameraState, ORIGIN, counting_line
+from study_classification.itc import validate_detail
 
 
 class AerialDetectionTests(unittest.TestCase):
@@ -141,6 +142,10 @@ class ReviewEvidenceTests(unittest.TestCase):
             self.assertEqual(third["crossings"], 1)
             self.assertEqual(third["crossing_counts"]["UNKNOWN"], 1)
             self.assertNotIn("class_evidence", third["tracks_detail"][0])
+            for segment in (first, second, third):
+                row = segment["tracks_detail"][0]
+                detail = validate_detail(row, row["study_class"], row["supporting_views"])
+                self.assertEqual(detail["itc_auto"], "UNKNOWN")
 
     def test_consensus_requires_independent_visdrone_evidence_and_no_uvh_matches(self):
         for category, expected in (("car", "LV"), ("motorcycle", "MC"), ("van", None),

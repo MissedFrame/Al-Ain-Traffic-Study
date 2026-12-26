@@ -31,6 +31,34 @@ class DenseTrackerTests(unittest.TestCase):
         self.assertEqual(config["min_confidence"], .27)
         self.assertEqual(config["confirmed_recovery"]["min_confidence"], .25)
 
+    def test_protect_recent_car_truck_flicker_over_disjoint_neighbour(self):
+        # A truck label flips to car after it is established. Its observed
+        # box still fits that truck, while a recently lost car is nearby.
+        truck = box(.50, label='truck')
+        car = box(.538, label='car')
+        trace = [(i, [truck, car]) for i in range(1, 10)]
+        trace += [(i, [truck]) for i in range(10, 14)]
+        trace += [(14, [box(.50, label='car')]), (15, [truck, car])]
+        before = self.play(trace, dense=False)
+        after = self.play(trace, dense=False, protect_recent=True)
+        self.assertEqual(before[-2][0]["track_id"], 2)
+        self.assertEqual(after[-2][0]["track_id"], 1)
+        self.assertEqual(after[-2][0]["detector_label"], 'car')
+        self.assertEqual(after[-2][0]["label"], 'truck')
+        self.assertEqual([t["track_id"] for t in after[-1]], [1, 2])
+
+    def test_protect_recent_does_not_create_a_weak_track(self):
+        with self.assertRaises(ValueError):
+            MotionTracker(protect_recent=1)
+        opts = dict(dense=False, protect_recent=True, recovery_min_confidence=.25)
+        self.assertFalse(self.play([(1, [box(.50, .26)])], **opts)[0])
+        trace = [(i, [box(.50, label='person')]) for i in range(1, 5)]
+        trace.append((5, [box(.50, .26, 'person')]))
+        self.assertFalse(self.play(trace, **opts)[-1])
+        trace = [(i, [box(.50)]) for i in range(1, 5)]
+        trace.append((5, [box(.50, .26), box(.505, label='car')]))
+        self.assertEqual([o["label"] for o in self.play(trace, **opts)[-1]], ["car"])
+
     def test_small_adjacent_entrant_cannot_inherit_the_last_riders_id(self):
         trace = [(i, [box(.5)]) for i in range(3)] + [(3, [box(.534)])]
         self.assertEqual(self.play(trace, dense=False)[-1][0]["track_id"], 1)

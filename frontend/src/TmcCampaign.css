@@ -1,0 +1,41 @@
+.dr .tc-panel {
+  width:min(1020px,96vw); max-width:96vw; max-height:min(94dvh,1050px); margin:auto; padding:0;
+  border:1px solid #3c536c; border-radius:12px; color:#edf6fd; background:var(--panel);
+  box-shadow:0 20px 60px #0007; font-size:14px; overflow:hidden;
+}
+.dr .tc-panel[open] { display:flex; flex-direction:column }
+.tc-panel::backdrop { background:rgba(2,8,16,.76) }
+.tc-panel :is(header,footer) { padding:12px 20px; background:#132235; flex:none }
+.tc-panel header,.tc-panel .tc-actions,.tc-status {
+  display:flex; flex-wrap:wrap; gap:8px; align-items:center
+}
+.tc-panel header { border-bottom:1px solid var(--edge) }
+.tc-panel header div,.tc-actions h3 { margin-right:auto }
+.tc-main { padding:16px 20px; display:grid; grid-template-columns:minmax(0,1fr); gap:12px; overflow:auto }
+.tc-panel footer { border-top:1px solid var(--edge) }
+.tc-panel .tc-actions + p { margin-top:8px }
+.tc-panel .tc-actions label { display:flex; align-items:center; gap:6px; margin-right:auto }
+.tc-panel input { accent-color:var(--accent); width:16px; height:16px; margin:0 }
+.tc-panel .tc-choices { color:var(--muted); font-size:13px }
+.tc-choices > div { max-height:140px; margin-top:6px; overflow:auto; background:#0c1622; border-radius:6px }
+.tc-choices label { display:grid; gap:8px; align-items:center; grid-template-columns:20px 1.25fr 2.25fr 1.1fr 1fr; padding:7px 10px; cursor:pointer; color:#daedff }
+.tc-choices label:hover,.tc-choices label:has(:checked) { background:#13353d }
+.tc-status { color:var(--muted) }
+.tc-status:empty { display:none }
+.tc-status b { font-size:21px; color:#eff8ff }
+.tc-status strong { margin-left:auto }
+.tc-grid { overflow:auto; border:1px solid var(--edge); border-radius:7px }
+.tc-grid table { border-collapse:collapse; width:100%; white-space:nowrap; font-size:13px }
+.tc-grid th { color:#b2c9dd; background:#1a2a3d; font-weight:600 }
+.tc-grid :is(th,td) { padding:7px 10px; text-align:left }
+.tc-grid :is(th,td):nth-child(n+4):nth-child(-n+7) { text-align:right }
+.tc-grid tr + tr td { border-top:1px solid #223245 }
+.tc-notes p { padding:6px 0 0 16px; overflow-wrap:anywhere }
+@media (max-width:800px) {
+  .tc-choices label { grid-template-columns:20px 1fr 1fr }
+  .tc-choices label span:nth-of-type(3) { grid-column:2 }
+  .tc-panel :is(header,footer),.tc-main { padding:10px }
+}
+@media (max-height:500px) {
+  .dr .tc-panel[open] { display:block; overflow:auto }
+}

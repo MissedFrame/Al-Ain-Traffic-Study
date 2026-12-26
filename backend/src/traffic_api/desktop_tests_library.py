@@ -14,6 +14,7 @@ from starlette.responses import JSONResponse
 from dataset_tools.paths import _absolute_path_without_reparse
 from .desktop_access import AccessMiddleware
 from .desktop_review import review_router
+from .tmc_api import tmc_router
 from .field_api import field_router
 from .field_media_archive import _regular
 from .field_profile import MAX_CAMERAS
@@ -78,6 +79,8 @@ _PREFIX = "/api/desktop/test-runs/"
 _PATH = re.compile(r"([a-f0-9-]{36})(/field(?:/.*)?)")
 _READ = re.compile(r"/field(?:/hsr/package|/cam[0-9]{2}/(?:shifts|package|review/frame|studio(?:/[a-f0-9-]{36}/[0-9]+(?:/frame|/overlay)?)?))?")
 _SAVE = re.compile(r"/field/cam[0-9]{2}/review")
+_TMC_READ = re.compile(r"/field/cam[0-9]{2}/tmc/(?:source|jobs/[0-9a-f]{64}(?:/events|/ledger|/export)?)")
+_TMC_WRITE = re.compile(r"/field/cam[0-9]{2}/tmc/(?:suggest|jobs(?:/[0-9a-f]{64}/(?:decisions|manual|validate|freeze|reopen|retry))?)")
 
 
 class TestRunRoutes:
@@ -101,6 +104,7 @@ class TestRunRoutes:
                                  for c in config.cameras])
 
         api.include_router(review_router(home))
+        api.include_router(tmc_router(home, access))
         api.include_router(field_router(home, lambda: None, self.control))
         return api
 
@@ -117,8 +121,8 @@ class TestRunRoutes:
         if scope["type"] != "http" or not scope["path"].startswith(_PREFIX):
             return await self.app(scope, receive, send)
         match = _PATH.fullmatch(scope["path"][len(_PREFIX):])
-        if match and ((scope["method"] == "GET" and _READ.fullmatch(match[2]))
-                      or (scope["method"] == "POST" and _SAVE.fullmatch(match[2]))):
+        if match and ((scope["method"] == "GET" and (_READ.fullmatch(match[2]) or _TMC_READ.fullmatch(match[2])))
+                      or (scope["method"] == "POST" and (_SAVE.fullmatch(match[2]) or _TMC_WRITE.fullmatch(match[2])))):
             try:
                 handler = await run_in_threadpool(self._resolve, match[1])
             except (ValueError, OSError, sqlite3.Error):

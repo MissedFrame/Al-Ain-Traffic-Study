@@ -108,6 +108,8 @@ Playback starts with **Boxes**, **IDs** and **Classes** on. Each can be hidden i
 | MC | Motorcycle | Purple |
 | UNKNOWN or ? in crowded scenes | Unclassified vehicle | Yellow |
 
+Choose **ITC detail · draft** to inspect the effective detailed class for each track. Older recordings may lack the native votes needed for a detailed decision. The overlay shows UNKNOWN in those cases.
+
 Select a track in the list. The selected vehicle has a white outline and a filled label when visible. **Find #** opens a confirmed frame of that vehicle in the current clip. **Selected only** hides other vehicles. Use the frame buttons for exact stills. Play resumes from the chosen time. Fullscreen keeps the video and overlays together.
 
 - **Recorded tracks** uses the confirmed vehicle positions saved by new analyses. The player matches the actual video presentation timestamp or the exact frame index for stills. Gaps, unmatched frames and unconfirmed detections remain unmarked.
@@ -118,7 +120,21 @@ For existing isolated test runs, use the VS Code task **Rebuild Review Studio ov
 
 ### Review decisions
 
-Eligible decisions apply to unknown, conflicting or movement tracks. Choose a label only when the evidence supports it. The server associates each revision with the Windows reviewer. A conflicting save requires a refresh. Original model labels and recordings stay intact. Review history is stored in the campaign's `reviews.sqlite3`. Export the shift ZIP to inspect evidence for one shift, or use the survey package for the whole project. Track counts include vehicles that never crossed the line.
+Every crossing and survey movement is eligible for correction, along with unknown or conflicting tracks. Use **ITC review needed** to find unresolved passages. Check the project mapping before choosing a class. A decision applies to all passages of that track. Track counts include vehicles that never crossed the line.
+
+| Draft code | Evidence to check |
+| --- | --- |
+| MC, CAR | Motorcycle, or a passenger car including a taxi. |
+| VAN | Confirm a box body and maximum gross weight of 3.5 tonnes or less. Enter a supporting record reference. |
+| BUS | Confirm a passenger bus. Check minibus service against the project's agreed definition. |
+| RIGID2, RIGID3 | Confirm a rigid truck with exactly two or three axles, respectively. |
+| ARTIC3PLUS | Confirm an articulated truck with at least three axles. |
+| OTHER | Identify an actual vehicle type outside these groups and enter its description or agreed category. |
+| UNKNOWN | The evidence is insufficient, conflicting or missing. |
+
+Do not infer axles, weight or service from vehicle size. Enter only short evidence references suitable for the handover. Exclude personal identifiers and credentials. Legacy LV, MV and HV decisions remain unresolved in detailed counts. Detailed codes absent from a legacy plan remain unresolved in that plan.
+
+The server associates each revision with the Windows reviewer. A conflicting save requires a refresh. Original model labels and recordings stay intact. Review history is stored in the campaign's `reviews.sqlite3`. Export the shift ZIP to inspect evidence for one shift, or use the survey package for the whole project.
 
 ## Accounts and audit
 

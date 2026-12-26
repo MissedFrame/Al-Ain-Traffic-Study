@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { Icon } from './ui/icons'
-import { frameAtPosition, locateTrack, palette, paintOverlay, presentedFrame, readOverlay, savedIndex,
+import { classNames as vehicleNames, codes, frameAtPosition, locateTrack, palette, paintOverlay, presentedFrame, readOverlay, savedIndex,
   type LayerOptions, type Overlay, type OverlayClip } from './desktopOverlay'
 
 type Media = OverlayClip & { duration: number }
@@ -11,15 +11,16 @@ type Props = {
   options: LayerOptions; update: (next: LayerOptions) => void
   previous?: () => void; next?: () => void
   rate: number; setRate: (rate: number) => void
+  annotation?: (aspect: number) => ReactNode
+  sessionOffsetUs?: number
+  frameClock?: Ref<() => number | null>
 }
-export const vehicleNames = { LV:'Light vehicle', MV:'Medium vehicle', HV:'Heavy vehicle', MC:'Motorcycle', '3W':'Three-wheeler', UNKNOWN:'Unknown' }
-const codes = Object.keys(vehicleNames) as (keyof typeof vehicleNames)[]
 const stamp = (seconds: number) => Math.floor(seconds / 60) + ':' +
   (Math.floor(seconds) % 60).toString().padStart(2,'0') + '.' + Math.floor(seconds*10 % 10)
 
 /** Mounted per sealed clip so a late media event cannot affect its replacement. */
 export default function DesktopEvidence({ clip, session, selected, videoUrl, overlayUrl, stillUrl, cue,
-  options, update, previous, next, rate, setRate }: Props) {
+  options, update, previous, next, rate, setRate, annotation, sessionOffsetUs, frameClock }: Props) {
   const video = useRef<HTMLVideoElement>(null)
   const still = useRef<HTMLImageElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -39,6 +40,7 @@ export default function DesktopEvidence({ clip, session, selected, videoUrl, ove
   const [frameError, failFrame] = useState(false)
   const [position, setPosition] = useState(cue.seconds)
   const [notice, setNotice] = useState('')
+  const [aspect, setAspect] = useState(0)
   const supported = typeof HTMLVideoElement.prototype.requestVideoFrameCallback === 'function'
   const saved = data?.mode === 'sparse' ? savedIndex(data,selected) : null
   const location = useMemo(() => data ? locateTrack(data,selected) : null, [data,selected])
@@ -50,12 +52,28 @@ export default function DesktopEvidence({ clip, session, selected, videoUrl, ove
     if (data) for (const track of data.tracks.values()) if (track.manual !== null) return true
     return false
   }, [data])
+  const visibleCodes = useMemo(() => {
+    if (!data) return []
+    const present = new Set(Array.from(data.tracks.values(), t =>
+      options.itc ? t.itc_class ?? 'UNKNOWN' : options.reviewed ? t.manual ?? t.automatic : t.automatic))
+    return codes.filter(code => present.has(code))
+  }, [data, options.itc, options.reviewed])
+  const hasDetail = useMemo(() => {
+    if (data) for (const track of data.tracks.values()) if (track.itc_class !== undefined) return true
+    return false
+  }, [data])
   const pts = data?.pts_us
   const startUs = pts?.[0] ?? 0
   const mediaStart = startUs / 1e6
   const last = clip.frames - 1
   const frameTime = (i: number) => pts?.[i] != null ? (pts[i]! - startUs) / 1e6 : i * clip.duration / clip.frames
   const duration = Math.max(clip.duration,frameTime(last))
+  // Only a decoded, stepped frame with a source timestamp may seed a correction.
+  useImperativeHandle(frameClock,() => () => {
+    if (index==null || sessionOffsetUs==null || pts?.[index]==null || frameError ||
+      exact.current!==index || !still.current?.complete || !still.current.naturalWidth) return null
+    return sessionOffsetUs + pts[index]! - startUs
+  },[index,sessionOffsetUs,pts,startUs,frameError])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -213,7 +231,7 @@ export default function DesktopEvidence({ clip, session, selected, videoUrl, ove
       {location != null && <button aria-label="Locate selected track" title={'Show a confirmed frame for track ' + selected}
         onClick={() => showFrame(location)}>Find #{selected}</button>}
       {hasBoxes && options.classes && <div className="dr-key" aria-label="Vehicle classes" role="list">
-        {codes.map(code => <span key={code} role="listitem" title={vehicleNames[code]} style={{color:palette[code]}}>
+        {visibleCodes.map(code => <span key={code} role="listitem" title={vehicleNames[code]} style={{color:palette[code]}}>
           {code === 'UNKNOWN' ? '? Unknown' : code + ' ' + vehicleNames[code].replace(' vehicle','').toLowerCase()}
         </span>)}
       </div>}
@@ -228,16 +246,19 @@ export default function DesktopEvidence({ clip, session, selected, videoUrl, ove
           </div>
         </details>
       </>}
-      {hasBoxes && hasDecisions && <select aria-label="Class source" value={options.reviewed ? 'reviewed' : 'automatic'}
+      {hasBoxes && (hasDecisions || hasDetail) && <select aria-label="Class source" value={options.itc ? 'itc' : options.reviewed ? 'reviewed' : 'automatic'}
         title="Reviewed uses the latest human decision where available"
-        onChange={e => update({ ...options, reviewed:e.target.value === 'reviewed' })}>
-        <option value="automatic">Automatic</option><option value="reviewed">Reviewed</option>
+        onChange={e => update({ ...options, reviewed:e.target.value === 'reviewed', itc:e.target.value === 'itc' })}>
+        <option value="automatic">Automatic</option>
+        {(hasDecisions || options.reviewed) && <option value="reviewed">Reviewed</option>}
+        {(hasDetail || options.itc) && <option value="itc">ITC detail · draft</option>}
       </select>}
     </div>
     <div className="dr-screen">
       <video ref={video} muted playsInline aria-label="Recorded evidence" disablePictureInPicture
         hidden={index != null || error} src={videoUrl} onClick={togglePlayback}
         onLoadedMetadata={e => {
+          if (annotation && e.currentTarget.videoHeight) setAspect(e.currentTarget.videoWidth / e.currentTarget.videoHeight)
           if (cue.frame == null) seek(cue.seconds)
           e.currentTarget.playbackRate = rate
         }}
@@ -245,8 +266,12 @@ export default function DesktopEvidence({ clip, session, selected, videoUrl, ove
         onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
         onTimeUpdate={e => setPosition(Math.max(0,e.currentTarget.currentTime - mediaStart))}/>
       {index != null && !frameError && <img ref={still} key={index} src={stillUrl(index)}
-        alt={'Decoded frame ' + (index+1)} onLoad={() => paint.current()} onError={() => failFrame(true)}/>}
+        alt={'Decoded frame ' + (index+1)} onLoad={e => {
+          if (annotation && e.currentTarget.naturalHeight) setAspect(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight)
+          paint.current()
+        }} onError={() => failFrame(true)}/>}
       <canvas ref={canvas} className="dr-track-canvas" aria-hidden="true"/>
+      {aspect > 0 && !(index == null ? error : frameError) && annotation?.(aspect)}
       {(error && index == null || index != null && frameError) && <p role="alert">
         Evidence unavailable. Verify the archive and recording format, then refresh the shift.</p>}
     </div>
@@ -269,6 +294,8 @@ export default function DesktopEvidence({ clip, session, selected, videoUrl, ove
       {next && <button onClick={next} aria-label="Next clip">Clip ›</button>}
       <button disabled={!ready || error || index === 0} onClick={() => move(-1)} aria-label="Previous frame">−1 frame</button>
       <button disabled={!ready || error || index === last} onClick={() => move(1)} aria-label="Next frame">+1 frame</button>
+      {sessionOffsetUs != null && index != null && pts?.[index] != null && !frameError &&
+        <small title="Clip start plus elapsed time on the clip timeline">Session ≈ {sessionOffsetUs+pts[index]!-startUs} µs</small>}
       {index != null ? <button className="dr-accent" onClick={() => seek(frameTime(index))}>Back to video</button>
         : saved != null && saved !== location && <button className="dr-accent" onClick={() => showFrame(saved)}>Saved frame</button>}
       <select value={rate} aria-label="Playback speed" onChange={e => {

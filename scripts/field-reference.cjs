@@ -15,7 +15,9 @@ function passageTime(scope, clip, seconds) {
   const ms = Math.floor(value / 1000)
   return new Date(ms).toISOString().slice(0, -1) + String(value-ms*1000).padStart(3,'0') + 'Z'
 }
-const labels = ['LV','MV','HV','MC','UNKNOWN']
+const detailedLabels = ['MC','CAR','VAN','BUS','RIGID2','RIGID3','ARTIC3PLUS','OTHER','UNKNOWN']
+const legacyLabels = ['LV','MV','HV','MC','3W','UNKNOWN']
+const labels = [...new Set([...detailedLabels,...legacyLabels])]
 const directions = ['negative_to_positive','positive_to_negative']
 function passage(scope, clip, seconds, direction, label, index) {
   const id = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/

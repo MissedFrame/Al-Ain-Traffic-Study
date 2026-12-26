@@ -79,6 +79,17 @@ class ContractsTests(unittest.TestCase):
 
 
 class ReferenceTests(unittest.TestCase):
+    def test_class_accuracy_includes_unassigned_known_matches(self):
+        value=study()
+        value['references']=[reference(f'r{i}', study_class='RIGID2') for i in range(10)]
+        value['predictions']=[prediction(f'p{i}', reference_id=f'r{i}', study_class=None if i else 'RIGID2')
+                              for i in range(10)]
+        result=evaluate_references(validate_study(value))
+        self.assertEqual(result['metrics']['class_accuracy'],.1)
+        self.assertEqual(result['metrics']['class_coverage'],.1)
+        self.assertEqual(result['metrics']['class_accuracy_when_assigned'],1)
+        self.assertEqual(result['class_unassigned_matches'],9)
+
     def test_one_to_one_accounting_and_errors(self):
         value=study();value['references']=[reference(),reference('r2'),reference('r3',status='unresolved',reason='clipped')]
         value['predictions']=[prediction(route='north:right:east',study_class='MV'),prediction('p2',reference_id=None),prediction('p3',reference_id='r3')]

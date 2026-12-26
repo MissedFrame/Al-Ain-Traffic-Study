@@ -9,13 +9,15 @@ from uuid import UUID, uuid4
 from zipfile import ZipFile
 
 from desktop_validation import ROOT, digest, isolated_config, load_config, running, smoke
+from study_classification.itc import DETAIL_FIELDS
 from traffic_api.field_media_archive import iter_segments
 
 PILOTS = ROOT / "output/field-pilots"
 
 
 def geometry(rows):
-    return [{k: v for k, v in row.items() if k not in {"study_class", "reason", "supporting_views"}}
+    classification = {"study_class", "reason", "supporting_views", *DETAIL_FIELDS}
+    return [{k: v for k, v in row.items() if k not in classification}
             for row in rows]
 
 
@@ -23,6 +25,7 @@ def measure(rows):
     # A track can receive a later decision. Resolve every crossing against
     # the final label in that session, including revisions after a rollover.
     tracks = {}
+    detailed = {}
     crossings = []
     frames = elapsed = crops = views = repeats = gates = priority = 0
     for row in rows:
@@ -38,10 +41,13 @@ def measure(rows):
         sid = out["session_id"]
         for obj in out["tracks_detail"]:
             tracks[sid, obj["track_id"]] = obj["study_class"]
+            detailed[sid, obj["track_id"]] = obj.get("itc_auto", "UNKNOWN")
         crossings.extend((sid, event["track_id"]) for event in out["events"])
     labels = Counter(tracks.values())
     events = Counter(tracks[key] for key in crossings)
     return dict(frames=frames, tracks=len(tracks), classes=dict(labels), crossings=len(crossings),
+                itc_auto_tracks=dict(Counter(detailed.values())),
+                itc_auto_crossings=dict(Counter(detailed[key] for key in crossings)),
                 crossing_classes=dict(events), worker_seconds=round(elapsed / 1000, 3),
                 worker_fps=round(frames * 1000 / elapsed, 2), extra_views=views, crop_targets=crops,
                 repeat_flags=repeats, gate_targets=gates, priority_targets=priority,

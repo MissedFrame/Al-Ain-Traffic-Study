@@ -1,5 +1,7 @@
 # HSR traffic survey field guide
 
+Start with the [1.0.4 classification and field evidence guide](ITC_1_0_4.md). All reports require project-specific review.
+
 Use the [HSR precision and repeat-crossing guide](HSR_ACCURACY.md), [weaving and independent counts](HSR_OD.md), [counter import guide](HSR_COUNTERS.md) and [draft submission checks](HSR_SUBMISSION.md) for the four HSR workflows. VS Code includes **Compare HSR Precision (90s and 180s, Windows GPU)**, **Rehearse HSR Counter Imports (22 synthetic links)** and **Assess HSR Delivery Package (draft)**. Run the GPU comparison by itself. Its source archive and original MP4 fixtures must be present locally.
 
 Use **Live operations → Field cameras → HSR traffic survey** on the local owner dashboard. The normal field recorder still works without an HSR plan. A new plan starts disarmed. All exports are provisional until an authorized reviewer validates the equipment, class mapping, survey dates, evidence and deliverable format.
@@ -68,17 +70,17 @@ Install classified pneumatic counters and preserve their original files, calibra
 
 ```csv
 link_id,start_local,direction,vehicle_class,count
-F02-ATC-1,2027-01-11T00:00:00+04:00,forward,car,12
-F02-ATC-1,2027-01-11T00:00:00+04:00,forward,truck,0
+F02-ATC-1,2027-01-11T00:00:00+04:00,forward,CAR,12
+F02-ATC-1,2027-01-11T00:00:00+04:00,forward,RIGID2,0
 ```
 
-Under `mapping` in `hsr.json`, specify `tube_classes` from raw counter codes to the approved reporting codes, and `video_classes` for LV, MV, HV, MC and UNKNOWN. The following fragment is illustrative.
+Under `mapping` in `hsr.json`, specify `tube_classes` from raw counter codes to the approved reporting codes, and `video_classes` for each retained video class. The CSV snippet shows two of the required rows. The following unapproved fragment uses the new draft defaults.
 
 ```json
 {
   "mapping": {
-    "video_classes": {"LV":"LV","MV":"MV","HV":"HV","MC":"MC","UNKNOWN":"UNKNOWN"},
-    "tube_classes": {"car":"LV","van":"MV","truck":"HV","motorcycle":"MC"},
+    "video_classes": {"MC":"MC","CAR":"CAR","VAN":"VAN","BUS":"BUS","RIGID2":"RIGID2","RIGID3":"RIGID3","ARTIC3PLUS":"ARTIC3PLUS","OTHER":"OTHER","UNKNOWN":"UNKNOWN"},
+    "tube_classes": {"MC":"MC","CAR":"CAR","VAN":"VAN","BUS":"BUS","RIGID2":"RIGID2","RIGID3":"RIGID3","ARTIC3PLUS":"ARTIC3PLUS"},
     "approval_reference": null
   },
   "tube_columns": {"vehicle_class":"vehicle_class","count":"count"}

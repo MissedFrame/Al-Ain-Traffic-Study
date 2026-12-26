@@ -184,7 +184,7 @@ def field_router(home, local, control):
     @router.get("")
     def current(response: Response):
         response.headers.update(headers)
-        return status(home)
+        return dict(status(home), hsr_project=(home / "hsr.json").is_file())
 
     @router.post("/control", dependencies=[Depends(control)], status_code=202)
     def request(command: Command):

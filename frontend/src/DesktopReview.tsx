@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { Icon } from './ui/icons'
 import './DesktopReview.css'
 import DesktopImports from './DesktopImports'
-import DesktopEvidence, { vehicleNames } from './DesktopEvidence'
-import type { LayerOptions } from './desktopOverlay'
+import DesktopEvidence from './DesktopEvidence'
+import DesktopTmc from './DesktopTmc'
+import TmcCampaign from './TmcCampaign'
+import { classNames, detailCodes, legacyCodes, needsReference, reviewGuidance, voteSummary, type LayerOptions } from './desktopOverlay'
 
 type User = { name: string; reviewer: string; role: string; permissions: string[] }
 type Camera = { camera_id: string; name: string; scene?: string }
@@ -11,7 +13,7 @@ type TestRun = {
   id: string; order: number; name: string; saved: string; cameras: number; hsr: boolean
   tracks: number; crossings: number; unknown_crossings: number; fps: number | null
 }
-type Source = { cameras: Camera[]; message?: string; configured?: boolean }
+type Source = { cameras: Camera[]; message?: string; configured?: boolean; hsr_project?: boolean }
 type TestLibrary = { entries: TestRun[]; skipped: number }
 type Shift = { shift_id: string; start_utc: string; segments: number; incomplete: number }
 type Clip = {
@@ -22,6 +24,7 @@ type Item = Clip & {
   session_id: string; track_id: number; automatic: string; manual: string | null
   revision: number; reviewer: string | null; conflict: number; movements: number; repeat_crossing: number
   frame_index: number; frame: { box: number[] } | null; first_frame: number; last_frame: number
+  itc_auto?: string; itc_class?: string; itc_reason?: string; native_label?: string | null; native_votes?: string
   tracking_type?: string; observed_frames?: number
   review_hint?: {
     source: 'visdrone'; category: 'car' | 'van' | 'truck' | 'bus' | 'motorcycle'
@@ -32,18 +35,19 @@ type Item = Clip & {
     weak: number; strong: number; family_conflicts: number; supplemental_conflicts: number
   }
   reason: string; support: number; eligible: number; events: Crossing[]; clips: Clip[]
-  revisions: { label: string; reviewer: string; saved: string; revision: number }[]
+  revisions: { label: string; reviewer: string; saved: string; revision: number; reviewer_evidence?: string | null }[]
 }
 type Page = {
   scope: { shift_id: string; camera_id: string; site?: string; tracks: number; events: number }
   reviewed: number; unknown: number; unknown_crossings: number
+  itc_pending?: number
   unknown_crossings_by_tracker?: Record<string, number>
   cursor: number; total: number; items: Item[]; next_cursor: number | null
 }
 const libraryPath = '/api/desktop/test-runs'
 const sourcePath = (id: string) => id ? libraryPath + '/' + encodeURIComponent(id) + '/field' : '/api/field'
 const modes = { all: 'All tracks', crossings: 'Line crossings', unclassified_crossings: 'Unknown crossings', unknown: 'Unknown class', conflict: 'Conflicts',
-  repeats: 'Repeat crossings', movements: 'Survey movements', reviewed: 'Reviewed' }
+  itc_pending: 'ITC review needed', repeats: 'Repeat crossings', movements: 'Survey movements', reviewed: 'Reviewed' }
 const local = (utc: string, full = false) => new Date(utc).toLocaleString('en-GB', {
   timeZone: 'Asia/Dubai', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
   ...(full ? { dateStyle: undefined, day: '2-digit', month: 'short', year: 'numeric' } as const : {}),
@@ -110,17 +114,18 @@ function Player({ item, base, shift, options, update }: PlayerProps) {
 
 type DecisionProps = {
   item: Item; user: User; base: string; shift: string; busy: boolean
-  blocked: boolean; save: (label: string) => void
+  blocked: boolean; save: (label: string, evidence: string) => void
 }
 
 function Decision({ item, user, base, shift, busy, blocked, save }: DecisionProps) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [label, select] = useState('')
+  const [evidence, setEvidence] = useState('')
   const [image, setImage] = useState<'loading' | 'ready' | 'error'>('loading')
   const source = item.eligible ? base + '/review/frame' + query(shift) + '&session_id=' + encodeURIComponent(item.session_id)
     + '&track_id=' + item.track_id : evidencePath(base, shift, item, item.frame_index)
   const canEdit = item.eligible && user.permissions.includes('review')
-  return <aside className="dr-decision" data-workspace-draft={label ? 'Review Studio (human decision)' : undefined}>
+  return <aside className="dr-decision" data-workspace-draft={label || evidence ? 'Review Studio (human decision)' : undefined}>
     <header><h2>Track {item.track_id}</h2>{item.revision > 0 && <span>Revision {item.revision}</span>}</header>
     <button className="dr-still" disabled={image !== 'ready'} onClick={() => dialog.current?.showModal()}
       title="Enlarge evidence" aria-label="Enlarge evidence">
@@ -137,6 +142,11 @@ function Decision({ item, user, base, shift, busy, blocked, save }: DecisionProp
       <dt>{item.manual ? 'Reviewed class' : 'Automatic class'}</dt>
       <dd className={finalClass(item) === 'UNKNOWN' ? 'dr-warn' : 'dr-accent'}>{finalClass(item)}</dd>
       {item.manual && item.manual !== item.automatic && <><dt>Automatic class</dt><dd>{item.automatic}</dd></>}
+      {item.itc_class && <>
+        <dt>Detector label</dt><dd>{item.native_label ?? 'Unresolved'}</dd>
+        <dt>ITC estimate</dt><dd>{item.itc_auto ?? 'UNKNOWN'}</dd>
+        <dt>ITC detail · draft</dt><dd className={item.itc_class === 'UNKNOWN' ? 'dr-warn' : 'dr-accent'}>{item.itc_class}</dd>
+      </>}
       <dt>Supporting views</dt><dd>{item.support}</dd>
       {item.movements > 0 && <><dt>Movements</dt><dd>{item.movements}</dd></>}
     </dl>
@@ -147,33 +157,47 @@ function Decision({ item, user, base, shift, busy, blocked, save }: DecisionProp
     {!item.review_hint && !item.manual && item.automatic === 'UNKNOWN' && item.tracking_type &&
       <p>Tracker saw <strong>{item.tracking_type}</strong> in {item.observed_frames} frames. Check the footage before assigning a class.</p>}
     {item.reason && <p>{item.reason.replaceAll('_', ' ')}</p>}
-    {item.uvh_evidence && <details className="dr-votes" key={identity(item)}>
+    {(item.uvh_evidence || item.itc_class) && <details className="dr-votes" key={identity(item)}>
       <summary>Classification evidence</summary>
-      <dl>
-        <dt>Full frame / extra views</dt><dd>{item.uvh_evidence.primary} / {item.uvh_evidence.extra}</dd>
-        <dt>Strong / weak matches</dt><dd>{item.uvh_evidence.strong} / {item.uvh_evidence.weak}</dd>
-        <dt>No match / unmapped</dt><dd>{item.uvh_evidence.unmatched} / {item.uvh_evidence.unmapped}</dd>
-        <dt>Vehicle family conflicts</dt><dd>{item.uvh_evidence.family_conflicts}</dd>
-        <dt>Extra view conflicts</dt><dd>{item.uvh_evidence.supplemental_conflicts}</dd>
-      </dl>
-      <p>Conflicts can overlap with matches.</p>
+      {item.itc_reason && <p>{item.itc_reason.replaceAll('_', ' ')}</p>}
+      {item.itc_class && <p>{voteSummary(item.native_votes)}</p>}
+      {item.uvh_evidence && <>
+        <dl>
+          <dt>Full frame / extra views</dt><dd>{item.uvh_evidence.primary} / {item.uvh_evidence.extra}</dd>
+          <dt>Strong / weak matches</dt><dd>{item.uvh_evidence.strong} / {item.uvh_evidence.weak}</dd>
+          <dt>No match / unmapped</dt><dd>{item.uvh_evidence.unmatched} / {item.uvh_evidence.unmapped}</dd>
+          <dt>Vehicle family conflicts</dt><dd>{item.uvh_evidence.family_conflicts}</dd>
+          <dt>Extra view conflicts</dt><dd>{item.uvh_evidence.supplemental_conflicts}</dd>
+        </dl>
+        <p>Conflicts can overlap with matches.</p>
+      </>}
     </details>}
     {!!item.repeat_crossing && <p className="dr-warn">Repeat crossing. Check for a return trip or duplicate. Class edits keep all crossings.</p>}
     {canEdit ? <>
       <label htmlFor="review-label">Review as {user.reviewer}</label>
-      <select id="review-label" disabled={busy || blocked} value={label} onChange={e => select(e.target.value)}>
-        <option value="">Choose vehicle class</option>
-        {Object.entries(vehicleNames).map(([code, name]) => <option key={code} value={code}>
-          {code === 'UNKNOWN' ? 'Unknown · unclear vehicle' : code + ' · ' + name}
-        </option>)}
+      <select id="review-label" disabled={busy || blocked} value={label} onChange={e => { select(e.target.value); setEvidence('') }}>
+        <option value="">Choose a vehicle class</option>
+        <optgroup label="ITC detail · draft">
+          {detailCodes.map(c => <option key={c} value={c}>{c} · {classNames[c]}</option>)}
+        </optgroup>
+        <optgroup label="Legacy groups">
+          {legacyCodes.map(c => <option key={c} value={c}>{c} · {classNames[c]}</option>)}
+        </optgroup>
       </select>
-      <button className="dr-save" id="review-save" disabled={!label || image !== 'ready' || busy || blocked}
-        onClick={() => save(label)}>Save decision</button>
+      <p>{reviewGuidance(label)}</p>
+      <label htmlFor="review-reference">Evidence reference {needsReference(label) ? '(required)' : '(optional)'}</label>
+      <input id="review-reference" value={evidence} onChange={e => setEvidence(e.target.value)}
+        required={needsReference(label)} disabled={busy || blocked} maxLength={160} placeholder="Field log or document ID"/>
+      <button className="dr-save" id="review-save"
+        disabled={!label || image !== 'ready' || busy || blocked || (needsReference(label) && !evidence.trim())}
+        onClick={() => save(label, evidence.trim())}>Save decision</button>
       <p>Keep unclear vehicles unknown.</p>
     </> : <p>{item.eligible ? 'Read-only access' : 'Inspection only · no decision required'}</p>}
     {!!item.revisions.length && <details className="dr-history"><summary>Decision history ({item.revisions.length})</summary>
       {item.revisions.map(rev => <p key={rev.revision}><strong>#{rev.revision} · {rev.label}</strong> · {rev.reviewer}
-        <br/>{local(rev.saved, true)}</p>)}
+        <br/>{local(rev.saved, true)}
+        {rev.reviewer_evidence && <><br/>{rev.reviewer_evidence}</>}
+      </p>)}
     </details>}
   </aside>
 }
@@ -198,20 +222,29 @@ export default function DesktopReview({ permissions }: { permissions?: string[] 
   const locked = useRef(false)
   const [library, setLibrary] = useState<TestLibrary>({ entries: [], skipped: 0 })
   const [run, setRun] = useState('')
+  const [hsr, setHsr] = useState(false)
+  const [recount, setRecount] = useState(false)
+  const studio = useRef<HTMLElement>(null)
   const simulation = library.entries.find(r => r.id === run)
   const field = sourcePath(run)
   const base = field + '/' + camera
   const selected = page?.items[offset]
   const currentUser = permissions && user ? { ...user, permissions } : user
 
+  function canChangeMode() {
+    return !studio.current?.querySelector('.tmc[data-workspace-draft],.tmc [data-workspace-draft],.dr-decision[data-workspace-draft]') ||
+      window.confirm('Discard the unsaved layout or review changes for this shift?')
+  }
+
   async function load(cid = '', sid = '', view = 'all', cursor = 0, retain?: string, source = run, initial = false) {
     if (locked.current) return
+    if (recount && !canChangeMode()) return
     const id = ++version.current
     setBusy(true); fail(''); show(undefined); block(false); filter(view); select(0)
     if (!retain) notify('')
     try {
       if (!cid) {
-        choose(''); list([]); setShift(''); setShifts([]); setRun(source)
+        choose(''); list([]); setShift(''); setShifts([]); setRun(source); setHsr(false)
         const [operator, current, available] = await Promise.all([
           request<User>('/api/desktop/me'), request<Source>(sourcePath(source)),
           request<TestLibrary>(libraryPath).catch(() => null),
@@ -226,7 +259,7 @@ export default function DesktopReview({ permissions }: { permissions?: string[] 
           data = await request<Source>(sourcePath(source))
           if (version.current !== id) return
         }
-        identify(operator); list(data.cameras)
+        identify(operator); list(data.cameras); setHsr(!!data.hsr_project)
         if (!data.cameras.length) {
           choose(''); setShifts([]); setShift('')
           if (!permissions || source) notify(data.message || 'No recordings available.')
@@ -267,14 +300,14 @@ export default function DesktopReview({ permissions }: { permissions?: string[] 
     return () => { version.current++ }
   }, [])
 
-  async function save(label: string) {
-    if (!selected || !page || !user || busy || locked.current || blocked) return
+  async function save(label: string, evidence: string) {
+    if (!selected || !page || !user || busy || locked.current || blocked || (needsReference(label) && !evidence.trim())) return
     locked.current = true
     setBusy(true); fail(''); notify('')
     try {
       const saved = await request<{ revision: number }>(base + '/review', {
         shift_id: shift, session_id: selected.session_id, track_id: selected.track_id,
-        revision: selected.revision, label, reviewer: user.reviewer,
+        revision: selected.revision, label, reviewer: user.reviewer, reviewer_evidence: evidence || null,
       })
       locked.current = false
       notify('Track ' + selected.track_id + ' saved as ' + label + ' · Revision ' + saved.revision)
@@ -285,7 +318,7 @@ export default function DesktopReview({ permissions }: { permissions?: string[] 
     }
   }
 
-  return <main className="dr" data-workspace="review" aria-busy={busy}>
+  return <main ref={studio} className="dr" data-workspace="review" aria-busy={busy}>
     <header className="dr-head">
       <h1>Review Studio</h1>
       {library.entries.length > 0 && <label className="dr-source">Source
@@ -306,6 +339,7 @@ export default function DesktopReview({ permissions }: { permissions?: string[] 
         <p>{simulation.tracks.toLocaleString()} tracks · {simulation.crossings.toLocaleString()} crossings · {simulation.unknown_crossings} initially unknown
           {simulation.fps != null && ' · ' + simulation.fps.toFixed(2) + ' worker FPS'}</p>
       </details>}
+      {!run && hsr && currentUser && <TmcCampaign canExport={currentUser.permissions.includes('export')} disabled={busy}/>}
       {!permissions && user && <span>{user.name} · {user.role}</span>}
       {!busy && !cameras.length && (!permissions || !!run || !!error) && <button onClick={() => load()} aria-label="Refresh recordings"><Icon name="refresh" size={15}/>Refresh</button>}
       {permissions && <DesktopImports permissions={permissions} empty={!busy && !run && !cameras.length && !!user}
@@ -324,6 +358,10 @@ export default function DesktopReview({ permissions }: { permissions?: string[] 
         </option>)}
       </select></label>}
       <button disabled={busy} onClick={() => load(camera, shift, mode, page?.cursor)}><Icon name="refresh" size={15}/>Refresh</button>
+      {currentUser && <button className="dr-recount" disabled={busy || !shift} aria-pressed={recount}
+        title={shift ? 'Turning movement counts from saved observations' : 'Choose a completed shift first'}
+        onClick={() => { if (canChangeMode()) setRecount(!recount) }}>
+        {recount ? 'Back to track review' : 'Recount saved tracks'}</button>}
       {page && currentUser?.permissions.includes('export') && <div className="dr-downloads">
         <a href={base + '/package' + query(shift)} download>Export shift ZIP</a>
         {simulation?.hsr && <a href={field + '/hsr/package?media=false'} download>Draft HSR ZIP</a>}
@@ -332,18 +370,21 @@ export default function DesktopReview({ permissions }: { permissions?: string[] 
     {error && <p className="dr-alert" role="alert">{error}</p>}
     {notice && <p className="dr-note" role="status">{notice}</p>}
     {busy && <p className="dr-note" role="status">Loading evidence…</p>}
-    {page && page.scope.tracks > 0 && <section className="dr-summary" aria-label="Shift totals">
+    {!busy && recount && shift && currentUser && <DesktopTmc key={base + '/' + shift} base={base} shift={shift}
+      permissions={currentUser.permissions} reviewer={currentUser.reviewer}/>}
+    {!recount && page && page.scope.tracks > 0 && <section className="dr-summary" aria-label="Shift totals">
       <span><b>{page.scope.tracks}</b> tracks</span>
       <span><b>{page.scope.events}</b> crossings</span>
       <span className={page.unknown ? 'dr-warn' : undefined}><b>{page.unknown}</b> unknown tracks</span>
       <span className={page.unknown_crossings ? 'dr-warn' : undefined}><b>{page.unknown_crossings}</b> unknown crossings</span>
+      {page.itc_pending != null && <span className={page.itc_pending ? 'dr-warn' : undefined}><b>{page.itc_pending}</b> need ITC review</span>}
       <span><b>{page.reviewed}</b> reviewed</span>
       {mode === 'unclassified_crossings' && !!Object.keys(page.unknown_crossings_by_tracker ?? {}).length &&
         <span title="Unknown crossings with consistent tracking labels. Survey classes still need review.">
           Tracker types · {Object.entries(page.unknown_crossings_by_tracker ?? {}).map(([type, n]) => type + ' ' + n).join(' · ')}
         </span>}
     </section>}
-    {page && (page.scope.tracks === 0 ? <p className="dr-note">No tracks in this shift.</p> : <section className="dr-body">
+    {!recount && page && (page.scope.tracks === 0 ? <p className="dr-note">No tracks in this shift.</p> : <section className="dr-body">
       <aside className="dr-list">
         <select id="review-filter" value={mode} disabled={busy} aria-label="Track filter"
           onChange={e => load(camera, shift, e.target.value)}>
@@ -356,6 +397,7 @@ export default function DesktopReview({ permissions }: { permissions?: string[] 
             <b className={finalClass(item) === 'UNKNOWN' ? 'dr-warn' : 'dr-accent'}>{finalClass(item)}</b>
             <small>{local(item.events[0]?.utc ?? item.started)} · {item.events.length
               ? item.events.length + (item.events.length === 1 ? ' crossing' : ' crossings') : 'Track only'}</small>
+            {item.itc_class && <small>ITC · {item.itc_class}</small>}
             {item.tracking_type && !item.manual && <small>Tracker · {item.tracking_type}</small>}
             {!!item.conflict && <small className="dr-warn">Conflicting evidence</small>}
             {!!item.repeat_crossing && <small className="dr-warn">Repeat crossing</small>}

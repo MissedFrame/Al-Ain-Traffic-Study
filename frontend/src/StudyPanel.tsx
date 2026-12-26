@@ -290,7 +290,13 @@ function StudyPanel({ apiAvailable, surveyOnly = false }: { apiAvailable: boolea
       {evaluation && <div className="study-results">
         <h3>Readiness results · draft</h3>
         <ul>{(evaluation.gates ?? []).map((gate) => <li key={gate.id}><strong>{gate.id.replaceAll('_', ' ')} </strong><span>{gate.state.replaceAll('_', ' ')}{gate.reasons.length > 0 ? ` · ${gate.reasons.map((reason) => reason.replaceAll('_', ' ')).join('; ')}` : ''}</span></li>)}</ul>
-        <p>Reference recall: {metric(refMetrics?.recall)} · precision: {metric(refMetrics?.precision)} · route accuracy: {metric(refMetrics?.route_accuracy)} · class accuracy: {metric(refMetrics?.class_accuracy)}. These metrics use only the declared reference inventory.</p>
+        <p>Reference recall {metric(refMetrics?.recall)} · precision {metric(refMetrics?.precision)} · route accuracy {metric(refMetrics?.route_accuracy)}. These metrics use only the declared reference inventory.</p>
+        <p>Class accuracy {metric(refMetrics?.class_accuracy)} · coverage {metric(refMetrics?.class_coverage)} · accuracy when assigned {metric(refMetrics?.class_accuracy_when_assigned)}</p>
+        {typeof evaluation.references.class_known_matches === 'number' && <p>
+          {String(evaluation.references.class_correct_matches)} correct out of {evaluation.references.class_known_matches} matched vehicles with known reference classes.
+          {' '}{String(evaluation.references.class_unassigned_matches)} unassigned predictions count against accuracy.
+          {' '}{String(evaluation.references.class_unscored_matches)} matches lack one or both labels.
+        </p>}
         <h4>Outstanding requirements</h4><ul>{evaluation.blockers.map((blocker) => <li key={blocker}>{blocker.replaceAll('_', ' ')}</li>)}</ul>
         {!surveyOnly && <details><summary>Inspect recording, speed and model evidence</summary><pre>{pretty({ pipeline: evaluation.pipeline, recording: evaluation.recording, speed: evaluation.speed, preflight: evaluation.preflight })}</pre></details>}
       </div>}

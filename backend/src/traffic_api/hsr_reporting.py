@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from contextlib import ExitStack
 import csv
 from datetime import datetime, timezone
 import hashlib
@@ -10,7 +11,7 @@ import json
 from pathlib import Path
 import tempfile
 
-from . import hsr_atc as tubes, hsr_submission
+from . import hsr_atc as tubes, hsr_submission, hsr_itc_evidence, hsr_itc_reports
 from .hsr_atc import atc_rows, atc_status, identifier, import_atc, quarter
 from .hsr_counter import export_counter
 from .hsr_od import ODReport
@@ -61,7 +62,7 @@ def _mapping(config):
     return mapping
 
 
-def _events(archive, events, grid, cells, issues, od):
+def _events(archive, events, grid, cells, issues, od, raw_video=None):
     with archive.member("raw/video-events.ndjson") as target:
         for item in events:
             key = _key(item)
@@ -80,30 +81,42 @@ def _events(archive, events, grid, cells, issues, od):
                 issues[reason] += 1
             else:
                 cells[key][label] += 1
+                if label == "UNKNOWN" and (item.get("manual") or item.get("auto")) == "3W":
+                    issues["unmapped_three_wheeler_events"] += 1
+                if key[0] == "TMC":
+                    if item.get("conflict") and (not item.get("manual") or item["manual"] == "UNKNOWN"):
+                        issues["tmc_unresolved_class_conflicts"] += 1
+                    if item.get("uncertain_quarter"):
+                        issues["tmc_uncertain_quarters"] += 1
             if key[0] == "OD":
                 od.observe(key, item, reason)
-            target.write(
-                json.dumps({"event": item, "excluded_reason": reason}, allow_nan=False, ensure_ascii=False)
-                + "\n"
-            )
+            line = json.dumps({"event": item, "excluded_reason": reason}, allow_nan=False, ensure_ascii=False) + "\n"
+            target.write(line)
+            if raw_video is not None:
+                raw_video.write(line)
 
 
-def _tube_snapshot(archive, home, grid, cells, issues, counter_links):
+def _tube_snapshot(archive, home, grid, cells, issues, counter_links, raw_atc=None, excluded=None):
     uploads = []
     observed = set()
     profiled = set()
     with tubes.snapshot(home) as db:
         with archive.member("raw/atc.csv") as target:
-            writer = csv.writer(target)
-            writer.writerow([*tubes.COLUMNS, "in_schedule"])
+            writers = [csv.writer(target)]
+            if raw_atc is not None:
+                writers.append(csv.writer(raw_atc))
+            for writer in writers:
+                writer.writerow([*tubes.COLUMNS, "in_schedule"])
             for row in tubes.observations(db):
                 key = ("ATC", row["link_id"], row["start_local"], row["direction"])
                 observed.add(row["vehicle_class"])
                 if key in grid:
-                    cells[key][row["vehicle_class"]] = row["count"]
+                    if not excluded or key[1:] not in excluded:
+                        cells[key][row["vehicle_class"]] = row["count"]
                 else:
                     issues["off_schedule_tube_rows"] += 1
-                writer.writerow([*(row[k] for k in tubes.COLUMNS), key in grid])
+                for writer in writers:
+                    writer.writerow([*(row[k] for k in tubes.COLUMNS), key in grid])
         if db is not None:
             for record in db.execute("SELECT * FROM uploads ORDER BY imported_at"):
                 item = dict(record)
@@ -240,9 +253,11 @@ def _tables(grid, records, maps, quality, od, plan, assessment):
     yield from od.tables(records)
     if plan is not None:
         yield from hsr_submission.tables(plan, assessment, records, maps["tube_classes"])
+        yield from hsr_itc_reports.tables(plan, grid, records, maps)
+        yield from hsr_itc_evidence.qa_tables(plan, records)
 
 
-def _workbook(archive, grid, records, maps, quality, od, plan, assessment):
+def _workbook(archive, grid, records, maps, quality, od, plan, assessment, raw_atc=None, raw_video=None):
     from openpyxl import Workbook
     from openpyxl.cell import WriteOnlyCell
     from openpyxl.styles import Alignment, Font, PatternFill
@@ -251,20 +266,38 @@ def _workbook(archive, grid, records, maps, quality, od, plan, assessment):
     book = Workbook(write_only=True)
     header_fill = PatternFill("solid", fgColor="123B52")
     warning = PatternFill("solid", fgColor="FFEFCA")
-    for title, head, rows in _tables(grid, records, maps, quality, od, plan, assessment):
+    def tables():
+        yield from _tables(grid, records, maps, quality, od, plan, assessment)
+        if plan is not None:
+            raw_atc.seek(0)
+            raw_video.seek(0)
+            yield from hsr_itc_evidence.raw_tables(csv.DictReader(raw_atc), map(json.loads, raw_video), plan)
+
+    for title, head, rows in tables():
         sheet = book.create_sheet(title)
+        sheet.sheet_properties.pageSetUpPr.fitToPage = True
+        sheet.page_setup.orientation = "landscape"
+        sheet.page_setup.fitToWidth, sheet.page_setup.fitToHeight = 1, 0
+        sheet.print_title_rows = "1:1"
+        sheet.oddFooter.left.text = f"{plan.project_id if plan else quality['project_id']}   |   Draft for review"
+        sheet.oddFooter.right.text = "Page &P of &N"
         sheet.freeze_panes = "B2"
         sheet.sheet_view.showGridLines = False
         sheet.row_dimensions[1].height = 23
         headers = []
         for i, name in enumerate(head, 1):
             width = 105 if title in ("Read me", "Submission") and i == 2 else max(len(name) + 4, 30 if i < 6 else 16)
+            if title == "Survey evidence":
+                width = (31, 43, 72)[i-1]
             sheet.column_dimensions[get_column_letter(i)].width = width
             cell = WriteOnlyCell(sheet, value=name)
             cell.font = Font(b=True, color="FFFFFF")
             cell.fill = header_fill
             headers.append(cell)
+        if plan is not None:
+            hsr_itc_reports.configure_sheet(sheet, head, plan, grid, maps)
         sheet.append(headers)
+        column = head.index("coverage") if "coverage" in head else None
         with archive.member(title + ".csv") as out:
             writer = csv.writer(out)
             writer.writerow(head)
@@ -276,8 +309,7 @@ def _workbook(archive, grid, records, maps, quality, od, plan, assessment):
                     for v in row
                 ]
                 writer.writerow(row)
-                column = 3 if title == "OD matrix" else 5
-                if title in (*KINDS, "OD matrix", "OD comparison") and row[column] != "complete":
+                if column is not None and row[column] != "complete":
                     cell = WriteOnlyCell(sheet, value=row[column])
                     cell.fill = warning
                     row[column] = cell
@@ -286,9 +318,20 @@ def _workbook(archive, grid, records, maps, quality, od, plan, assessment):
                     cell.alignment = Alignment(wrap_text=True, vertical="center")
                     sheet.row_dimensions[n].height = 34
                     row[1] = cell
+                if title in ("Movement plan", "ATC charts", "Field log", "Site register", "Survey evidence",
+                             "Independent counts", "ATC exclusions"):
+                    if title not in ("Movement plan", "ATC charts"):
+                        sheet.row_dimensions[n].height = 60
+                    for index, value in enumerate(row):
+                        if isinstance(value, str):
+                            cell = WriteOnlyCell(sheet, value=value)
+                            cell.alignment = Alignment(wrap_text=True, vertical="center")
+                            row[index] = cell
                 sheet.append(row)
-        if title != "Read me":
+        if title not in ("Read me", "Movement plan", "ATC charts"):
             sheet.auto_filter.ref = f"A1:{get_column_letter(len(head))}{n}"
+    if plan is not None:
+        hsr_itc_reports.add_graphics(book, plan, grid, records, maps)
     with tempfile.TemporaryFile(dir=archive.home) as output:
         book.save(output)
         output.seek(0)
@@ -330,12 +373,29 @@ def build_package(
             raise ValueError("Conflicting video delivery modes")
         metadata["video_index"] = video_index
 
+    if plan is not None:
+        metadata.update(itc_format_version=2, application_version="1.0.4")
+
     def report(archive):
+        # Replay the exact raw rows to Excel with bounded memory, without concurrent ZIP reads.
+        with ExitStack() as stack:
+            def spool():
+                if plan is None:
+                    return None
+                return stack.enter_context(tempfile.TemporaryFile(
+                    mode="w+", encoding="utf-8", newline="", dir=archive.home
+                ))
+            return write_report(archive, spool(), spool())
+
+    def write_report(archive, raw_atc, raw_video):
         issues = Counter()
         cells = defaultdict(Counter)
-        _events(archive, events, grid, cells, issues, od)
+        _events(archive, events, grid, cells, issues, od, raw_video)
+        excluded = plan.itc.excluded() if plan else {}
+        if excluded:
+            issues["excluded_counter_quarters"] = len(excluded)
         counter_links = set()
-        observed = _tube_snapshot(archive, home, grid, cells, issues, counter_links)
+        observed = _tube_snapshot(archive, home, grid, cells, issues, counter_links, raw_atc, excluded)
         maps = dict(
             video_classes=_mapping(settings.get("video_classes") or {v: v for v in VIDEO}),
             tube_classes=_mapping(
@@ -369,8 +429,9 @@ def build_package(
             assessment = hsr_submission.checklist(
                 plan, od_sites, quality=quality, media=bool(raw_files), counter_links=counter_links
             )
+            assessment["blockers"].update(hsr_itc_evidence.review_blockers(plan, records))
             archive.add("submission-check.json", json_bytes(assessment))
-        _workbook(archive, grid, records, maps, quality, od, plan, assessment)
+        _workbook(archive, grid, records, maps, quality, od, plan, assessment, raw_atc, raw_video)
         return quality
 
     return package(

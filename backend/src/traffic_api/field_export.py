@@ -13,11 +13,14 @@ import sqlite3
 import subprocess
 import tempfile
 import time
-from typing import Literal
 from uuid import UUID
 import zipfile
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from study_classification.itc import (
+    DETAIL_FIELDS, DETAILED_CLASSES, ReviewClass, detail, validate_detail, validate_evidence,
+)
 
 from . import field_media_archive as archive
 from .field_workload import protected_export
@@ -80,8 +83,14 @@ class Decision(BaseModel):
     session_id: str = Field(min_length=1, max_length=100, pattern=r"^[a-zA-Z0-9_-]+$")
     track_id: int = Field(gt=0, le=2**63 - 1)
     revision: int = Field(ge=0, le=2**31 - 1)
-    label: Literal["LV", "MV", "HV", "MC", "3W", "UNKNOWN"]
+    label: ReviewClass
     reviewer: str = Field(min_length=1, max_length=60, pattern=r"^[^@\r\n\t/\\:]+$")
+    reviewer_evidence: str | None = Field(default=None, max_length=160)
+
+    @model_validator(mode="after")
+    def supporting_evidence(self):
+        self.reviewer_evidence = validate_evidence(self.label, self.reviewer_evidence)
+        return self
 
     @field_validator("reviewer")
     @classmethod
@@ -156,11 +165,14 @@ def _seed(table):
         CREATE TABLE tracks(session TEXT,tid INTEGER,first_frame INTEGER,last_frame INTEGER,
             auto TEXT,reason TEXT,conflict INTEGER,support INTEGER,frame TEXT,epoch TEXT,seq INTEGER,
             revision INTEGER DEFAULT 0,manual TEXT,reviewer TEXT,movements INTEGER DEFAULT 0,
-            repeat_crossing INTEGER DEFAULT 0,PRIMARY KEY(session,tid));
-        CREATE TABLE vote_detail(session TEXT,tid INTEGER,detail TEXT,hint TEXT,kind TEXT,observations INTEGER,PRIMARY KEY(session,tid));
+            repeat_crossing INTEGER DEFAULT 0,itc_auto TEXT,native_label TEXT,itc_reason TEXT,native_votes TEXT,
+            reviewer_evidence TEXT,PRIMARY KEY(session,tid));
+        CREATE TABLE vote_detail(session TEXT,tid INTEGER,detail TEXT,hint TEXT,kind TEXT,observations INTEGER,
+            PRIMARY KEY(session,tid));
         CREATE TABLE events(session TEXT,tid INTEGER,ordinal INTEGER,utc TEXT,direction TEXT,
             epoch TEXT,seq INTEGER,PRIMARY KEY(session,tid,ordinal));
-        CREATE TABLE revisions(session TEXT,tid INTEGER,revision INTEGER,label TEXT,reviewer TEXT,saved TEXT);
+        CREATE TABLE revisions(session TEXT,tid INTEGER,revision INTEGER,label TEXT,reviewer TEXT,saved TEXT,
+            reviewer_evidence TEXT);
         CREATE INDEX by_track ON events(session,tid);
     """)
 
@@ -273,15 +285,20 @@ def _add_result(table, row, result):
             raise ValueError("Invalid vehicle class")
         # The same track can be revised by later segments. Keep only its latest
         # unresolved observations in this disposable snapshot.
-        detail = _vote_detail(track.get("uvh_evidence")) if track["study_class"] == "UNKNOWN" else None
-        hint = _review_hint(track, result, detail)
+        diagnostics = _vote_detail(track.get("uvh_evidence")) if track["study_class"] == "UNKNOWN" else None
+        hint = _review_hint(track, result, diagnostics)
         kind, observations = _tracking_type(track, result)
-        if detail is not None or hint is not None or kind:
+        if diagnostics is not None or hint is not None or kind:
             table.execute("INSERT OR REPLACE INTO vote_detail VALUES(?,?,?,?,?,?)",
-                          (sid, tid, _json(detail) if detail else None, _json(hint) if hint else None,
+                          (sid, tid, _json(diagnostics) if diagnostics else None, _json(hint) if hint else None,
                            kind, observations))
         elif offset:
             table.execute("DELETE FROM vote_detail WHERE session=? AND tid=?", (sid, tid))
+        if any(k in track for k in DETAIL_FIELDS):
+            vehicle = validate_detail(track, track["study_class"], track["supporting_views"])
+        else:
+            # A legacy broad total has no independent body-type evidence.
+            vehicle = detail(track["study_class"], track["supporting_views"], {})
         candidate = candidates.get(tid, {})
         frames = candidate.get("frames", [])
         best = next((f for f in frames if offset < f["frame_id"] <= result["session_frames"]), None)
@@ -295,11 +312,15 @@ def _add_result(table, row, result):
             ).fetchone()
             if not previous or not previous["frame"]:
                 best = dict(frame_id=track["last_frame"], box=track["last_box"])
-        conflict = bool(candidate.get("conflict")) or "conflict" in track["reason"].lower()
+        conflict = (bool(candidate.get("conflict")) or "conflict" in track["reason"].lower()
+                    or vehicle["itc_reason"] == "conflicting_native_classes")
         table.execute(
-            """INSERT INTO tracks(session,tid,first_frame,last_frame,auto,reason,conflict,support,frame,epoch,seq)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(session,tid) DO UPDATE SET
+            """INSERT INTO tracks(session,tid,first_frame,last_frame,auto,reason,conflict,support,frame,epoch,seq,
+                    itc_auto,native_label,itc_reason,native_votes)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(session,tid) DO UPDATE SET
             last_frame=excluded.last_frame,auto=excluded.auto,reason=excluded.reason,
+            itc_auto=excluded.itc_auto,native_label=excluded.native_label,itc_reason=excluded.itc_reason,
+            native_votes=excluded.native_votes,
             conflict=max(tracks.conflict,excluded.conflict),support=excluded.support,
             frame=coalesce(excluded.frame,tracks.frame),
             epoch=CASE WHEN excluded.frame IS NULL AND tracks.frame IS NOT NULL THEN tracks.epoch ELSE excluded.epoch END,
@@ -316,6 +337,7 @@ def _add_result(table, row, result):
                 _json(best) if best else None,
                 row["epoch"],
                 row["seq"],
+                *(vehicle[k] for k in DETAIL_FIELDS),
             ),
         )
     for movement in result.get("movements", []):
@@ -356,19 +378,24 @@ def _import_labels(table, home, cid, shift):
         ):
             key = (row["session"], row["track"])
             bound = table.execute(
-                """SELECT sha FROM tracks JOIN media USING(epoch,seq)
+                """SELECT sha,revision FROM tracks JOIN media USING(epoch,seq)
                     WHERE tracks.session=? AND tid=?""",
                 key,
             ).fetchone()
             if not bound or bound[0] != row["source"]:
                 raise NotReady("A review no longer matches its source segment. Reconcile the archive first.")
-            table.execute(
-                "INSERT INTO revisions VALUES(?,?,?,?,?,?)",
-                (*key, row["revision"], row["label"], row["reviewer"], row["saved"]),
+            if row["revision"] != bound["revision"] + 1:
+                raise NotReady("Review history is incomplete. Reconcile the archive first.")
+            evidence = validate_evidence(
+                row["label"], row["reviewer_evidence"] if "reviewer_evidence" in row.keys() else None
             )
             table.execute(
-                "UPDATE tracks SET manual=?,reviewer=?,revision=? WHERE session=? AND tid=?",
-                (row["label"], row["reviewer"], row["revision"], *key),
+                "INSERT INTO revisions VALUES(?,?,?,?,?,?,?)",
+                (*key, row["revision"], row["label"], row["reviewer"], row["saved"], evidence),
+            )
+            table.execute(
+                "UPDATE tracks SET manual=?,reviewer=?,revision=?,reviewer_evidence=? WHERE session=? AND tid=?",
+                (row["label"], row["reviewer"], row["revision"], evidence, *key),
             )
 
 
@@ -469,8 +496,12 @@ def frozen(home, cid, shift):
         )
 
 
-REVIEW_ELIGIBLE = "(t.auto='UNKNOWN' OR t.conflict=1 OR t.movements>0 OR t.repeat_crossing=1)"
+REVIEW_ELIGIBLE = """(t.auto='UNKNOWN' OR t.conflict=1 OR t.movements>0 OR EXISTS(
+    SELECT 1 FROM events x WHERE x.session=t.session AND x.tid=t.tid))"""
+ITC_AUTO = "CASE WHEN conflict=1 THEN 'UNKNOWN' ELSE itc_auto END"
+ITC_EFFECTIVE = f"""CASE WHEN manual IN ('LV','MV','HV','3W') THEN 'UNKNOWN' ELSE coalesce(manual,{ITC_AUTO}) END"""
 _REVIEW_SQL = f"""SELECT t.session AS session_id,t.tid AS track_id,t.reason,t.support,t.auto AS automatic,
+    t.itc_auto,t.native_label,t.itc_reason,t.native_votes,t.reviewer_evidence,{ITC_EFFECTIVE} AS itc_class,
     t.revision,t.manual,t.reviewer,t.conflict,t.movements,t.repeat_crossing,t.frame,t.last_frame,t.epoch,t.seq,m.started,m.sha,m.origin,
     m.offset_frames,m.frames,(SELECT count(*) FROM events e WHERE e.session=t.session AND e.tid=t.tid) AS crossings
     FROM tracks t JOIN media m ON m.epoch=t.epoch AND m.seq=t.seq
@@ -506,12 +537,15 @@ def review_page(home, cid, shift, cursor):
             table.execute("""SELECT coalesce(manual,auto),count(*) FROM events
             JOIN tracks USING(session,tid) GROUP BY 1""")
         )
+        detailed = dict(table.execute(f"""SELECT {ITC_EFFECTIVE},count(*) FROM events
+            JOIN tracks USING(session,tid) GROUP BY 1"""))
         return dict(
             scope=scope,
             total=count,
             reviewed=revised,
             track_classes=totals,
             crossing_classes=crossings,
+            itc_crossing_classes=detailed,
             items=[_candidate(r) for r in rows[:PAGE]],
             next_cursor=cursor + PAGE if len(rows) > PAGE else None,
         )
@@ -534,9 +568,15 @@ def save_label(home, cid, decision):
             ).fetchone()[0]
             if revision != decision.revision:
                 raise NotReady("Another review changed this track. Refresh to see the latest decision.")
+            # Upgrade the review ledger on the first successful write only,
+            # while holding the same write lock that guards revision numbers.
+            if "reviewer_evidence" not in {r[1] for r in db.execute("PRAGMA table_info(decisions)")}:
+                db.execute("ALTER TABLE decisions ADD COLUMN reviewer_evidence TEXT")
             db.execute(
-                "INSERT INTO decisions VALUES(?,?,?,?,?,?,?,?,?)",
-                (*key, revision + 1, decision.label, decision.reviewer, archive.utc(), item["sha"]),
+                """INSERT INTO decisions(camera,shift,session,track,revision,label,reviewer,saved,source,reviewer_evidence)
+                    VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (*key, revision + 1, decision.label, decision.reviewer, archive.utc(), item["sha"],
+                 decision.reviewer_evidence),
             )
     return dict(revision=revision + 1, label=decision.label)
 
@@ -688,47 +728,56 @@ def _write_zip(home, cid, shift, zip_file):
         )
         write(
             "tracks.csv",
-            "session_id track_id first_frame last_frame automatic_class effective_class reason conflict supporting_views revision reviewer",
-            table.execute("""SELECT session,tid,first_frame,last_frame,auto,coalesce(manual,auto),reason,
-                         conflict,support,revision,reviewer FROM tracks ORDER BY session,tid"""),
+            "session_id track_id first_frame last_frame automatic_class effective_class reason conflict supporting_views "
+            "revision reviewer native_label native_votes itc_auto itc_effective itc_reason reviewer_evidence",
+            table.execute(f"""SELECT session,tid,first_frame,last_frame,auto,coalesce(manual,auto),reason,
+                         conflict,support,revision,reviewer,native_label,native_votes,itc_auto,{ITC_EFFECTIVE},
+                         itc_reason,reviewer_evidence FROM tracks ORDER BY session,tid"""),
         )
         write(
             "reviews.csv",
-            "session_id track_id revision decision reviewer saved_utc",
+            "session_id track_id revision decision reviewer saved_utc reviewer_evidence",
             table.execute("SELECT * FROM revisions ORDER BY session,tid,revision"),
         )
         write(
             "review_queue.csv",
-            "session_id track_id automatic_class reason conflict supporting_views review_revision human_label epoch sequence frame_evidence_json repeat_crossing",
-            table.execute(f"""SELECT session,tid,auto,reason,conflict,support,revision,manual,epoch,seq,frame,repeat_crossing
+            "session_id track_id automatic_class reason conflict supporting_views review_revision human_label epoch "
+            "sequence frame_evidence_json repeat_crossing native_label itc_auto itc_effective itc_reason",
+            table.execute(f"""SELECT session,tid,auto,reason,conflict,support,revision,manual,epoch,seq,frame,repeat_crossing,
+                   native_label,itc_auto,{ITC_EFFECTIVE},itc_reason
                    FROM tracks t WHERE {REVIEW_ELIGIBLE} ORDER BY session,tid"""),
         )
-        counts = Counter()
         directional = Counter()
 
-        def events():
-            for row in table.execute("""SELECT e.session,e.tid,e.ordinal,e.utc,e.direction,e.epoch,e.seq,m.origin,t.auto,
-                      coalesce(t.manual,t.auto) AS effective,t.revision
+        def events(detailed, counts):
+            auto = ITC_AUTO if detailed else "auto"
+            effective = ITC_EFFECTIVE if detailed else "coalesce(t.manual,t.auto)"
+            for row in table.execute(f"""SELECT e.session,e.tid,e.ordinal,e.utc,e.direction,e.epoch,e.seq,m.origin,
+                      {auto},{effective} AS effective,t.revision
                       FROM events e JOIN tracks t ON t.session=e.session AND t.tid=e.tid
                       JOIN media m ON m.epoch=e.epoch AND m.seq=e.seq ORDER BY e.utc,e.session,e.tid,e.ordinal"""):
                 local = _utc(row["utc"]).astimezone(DUBAI)
                 period = local.replace(minute=local.minute // 15 * 15, second=0, microsecond=0).isoformat()
                 counts[period, row["direction"], row["origin"], row["effective"]] += 1
-                directional[row["direction"]] += 1
+                if not detailed:
+                    directional[row["direction"]] += 1
                 yield (*row, local.isoformat())
 
-        write(
-            "events.csv",
-            "session_id track_id crossing_index crossed_utc direction epoch sequence origin automatic_class effective_class revision crossed_dubai",
-            events(),
-        )
-        write(
-            "directional_15min.csv",
-            "interval_start_dubai direction origin effective_class crossings",
-            ((*key, n) for key, n in sorted(counts.items())),
-        )
-        if sum(counts.values()) != scope["events"]:
-            raise ValueError("Event reconciliation failed")
+        for prefix in ("", "itc_"):
+            counts = Counter()
+            write(
+                prefix + "events.csv",
+                "session_id track_id crossing_index crossed_utc direction epoch sequence origin "
+                "automatic_class effective_class revision crossed_dubai",
+                events(bool(prefix), counts),
+            )
+            write(
+                prefix + "directional_15min.csv",
+                "interval_start_dubai direction origin effective_class crossings",
+                ((*key, n) for key, n in sorted(counts.items())),
+            )
+            if sum(counts.values()) != scope["events"]:
+                raise ValueError("Event reconciliation failed")
         profiles = dict(table.execute("SELECT coalesce(manual,auto),count(*) FROM tracks GROUP BY 1"))
         manifest = dict(
             schema_version=1,
@@ -737,6 +786,10 @@ def _write_zip(home, cid, shift, zip_file):
             scope=scope,
             coverage=coverage,
             classes_after_review=profiles,
+            itc_track_classes=dict(table.execute(f"SELECT {ITC_EFFECTIVE},count(*) FROM tracks GROUP BY 1")),
+            itc_codes=DETAILED_CLASSES,
+            itc_policy="Use itc_events.csv for detailed classes. Legacy broad decisions remain UNKNOWN there. "
+                       "Count either event file once. Both represent the same crossings. Project approval required.",
             events_by_direction=dict(directional),
             intervals="Asia/Dubai. Half-open 15-minute bins. Only observed crossings are listed. Missing bins do not establish zero flow.",
             review_policy="Latest automatic class per tracker session and track. Human decisions override only that key.",

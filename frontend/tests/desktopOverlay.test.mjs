@@ -25,10 +25,32 @@ const packet = {
 const defaults = {boxes:true, ids:true, classes:true, focus:false, reviewed:false}
 const decode = (changes={}) => lib.decodeOverlay({...packet,...changes},clip,'s1','cam05')
 
+test('ITC detail uses distinct reviewed truck classes and keeps historical coarse tracks unresolved', () => {
+  assert.deepEqual(lib.detailCodes, ['MC','CAR','VAN','BUS','RIGID2','RIGID3','ARTIC3PLUS','OTHER','UNKNOWN'])
+  const data = decode({tracks:[{track_id:7,automatic:'HV',manual:'RIGID2',itc_class:'RIGID2'},packet.tracks[1]]})
+  assert.equal(lib.marks(data,3,7,{...defaults,itc:true})[0].text,'#7 RIGID2 edited')
+  assert.equal(lib.marks(data,3,7,defaults)[0].text,'#7 HV')
+  assert.equal(lib.marks(decode(),3,7,{...defaults,itc:true})[0].label,'UNKNOWN')
+  assert.equal(lib.needsReference('VAN'),true)
+  assert.equal(lib.needsReference('OTHER'),true)
+  assert.match(lib.reviewGuidance('ARTIC3PLUS'), /axle count/)
+  assert.throws(() => decode({tracks:[{...packet.tracks[0],itc_class:'HV'},packet.tracks[1]]}))
+})
+
+test('Review shows the strongest native observations first and tolerates legacy evidence', () => {
+  assert.equal(lib.voteSummary('{"Bus":1,"Truck":4}'), 'Truck · 4 views / Bus · 1 view')
+  assert.equal(lib.voteSummary('{}'), 'No native labels retained.')
+  assert.equal(lib.voteSummary(), 'No native labels retained.')
+  assert.equal(lib.voteSummary('{'), 'Native vote counts unavailable.')
+})
+
 test('Three-wheelers have a distinct review overlay color and class', () => {
   const data = decode({tracks:[{...packet.tracks[0],manual:'3W'},packet.tracks[1]]})
   assert.equal(data.tracks.get(7).manual,'3W')
   assert.ok(lib.palette['3W'])
+  assert.ok(lib.legacyCodes.includes('3W'))
+  assert.equal(lib.marks(data,3,7,{...defaults,reviewed:true})[0].label,'3W')
+  assert.equal(lib.marks(data,3,7,{...defaults,itc:true})[0].label,'UNKNOWN')
   assert.notEqual(lib.palette['3W'],lib.palette.MC)
   assert.notEqual(lib.palette['3W'],lib.palette.UNKNOWN)
 })
@@ -163,7 +185,7 @@ test('Playback offers only available clip, track and class controls', () => {
   function view(data, navigation={}) {
     let position = 0
     const modules = {
-      react:{ useRef:value=>({current:value}), useEffect:()=>{}, useLayoutEffect:()=>{}, useMemo:fn=>fn(),
+      react:{ useRef:value=>({current:value}), useEffect:()=>{}, useLayoutEffect:()=>{}, useMemo:fn=>fn(), useImperativeHandle:()=>{},
         useState:value=>[position++===0 ? data : value,()=>{}] },
       'react/jsx-runtime':runtime, './ui/icons':{Icon:'svg'}, './desktopOverlay':lib,
     }
@@ -176,6 +198,9 @@ test('Playback offers only available clip, track and class controls', () => {
   assert.doesNotMatch(empty, /Previous clip|Next clip|Track IDs|Class source|Selected only/)
   assert.match(empty, /Previous frame/)
   assert.match(empty, /Next frame/)
+  const itc = view(decode({tracks:packet.tracks.map(t=>({...t,manual:null,itc_class:'UNKNOWN'}))}))
+  assert.match(itc,/ITC detail · draft/)
+  assert.doesNotMatch(itc,/>Reviewed</)
   const recorded = view(decode(), {next:()=>{}})
   assert.doesNotMatch(recorded, /Previous clip/)
   for (const name of ['Next clip','Track IDs','Class source','Selected only','Locate selected track'])
@@ -210,7 +235,7 @@ test('The actual playback component clears during seeks and ignores stale frame 
   const modules = {
     react:{
       useRef:value=>({current:refs.length ? refs.shift() : value}),
-      useEffect:()=>{}, useMemo:fn=>fn(),
+      useEffect:()=>{}, useMemo:fn=>fn(), useImperativeHandle:(ref,init)=>{ref.current=init()},
       useLayoutEffect:fn=>layout.push(fn),
       useState:value=>[position++===0 ? decode() : value,()=>{}],
     },
@@ -219,9 +244,11 @@ test('The actual playback component clears during seeks and ignores stale frame 
   }
   const exports = {}
   Function('exports','require','HTMLVideoElement','ResizeObserver',component)(exports,k=>modules[k],Video,Observer)
-  exports.default({ clip:{...clip,duration:.12}, session:'s1', selected:7, cue:{seconds:0},options:defaults,rate:1 })
+  const frameClock = {}
+  exports.default({ clip:{...clip,duration:.12}, session:'s1', selected:7, cue:{seconds:0},options:defaults,rate:1,frameClock,sessionOffsetUs:200000 })
   const cleanup = layout.map(fn=>fn()).filter(Boolean)
   video.next()(0,{mediaTime:0.000011})
+  assert.equal(frameClock.current(),null,'A displayed video frame is not a loaded stepped still')
   assert.equal(draws.at(-1),1)
   const queued = video.next()
   video.seek(true)

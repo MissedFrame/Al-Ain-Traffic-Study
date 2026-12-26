@@ -124,13 +124,12 @@ test('Decisions retain unknowns, explain conflicts and require evidence and revi
       return [state[key],value=>{state[key]=value}]
     },
   }
-  const evidence = {}
-  const player = ts.transpileModule(readFileSync(new URL('../src/DesktopEvidence.tsx',import.meta.url),'utf8'),{
-    fileName:'DesktopEvidence.tsx',
-    compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX},
+  const overlay = {}
+  const source = ts.transpileModule(readFileSync(new URL('../src/desktopOverlay.ts',import.meta.url),'utf8'),{
+    compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS},
   }).outputText
-  Function('exports','require',player)(evidence,()=>({}))
-  const modules={'react':hooks,'react/jsx-runtime':runtime,'./DesktopEvidence':evidence}
+  Function('exports',source)(overlay)
+  const modules={'react':hooks,'react/jsx-runtime':runtime,'./desktopOverlay':overlay}
   const Decision=Function('exports','require',js+'\nreturn Decision')({},k=>modules[k])
   const item={session_id:'s1',track_id:3,automatic:'UNKNOWN',manual:null,eligible:1,frame:{box:[1,2,3,4]},
     revisions:[],revision:0,conflict:1,reason:'weak_match',support:2,repeat_crossing:1}
@@ -145,7 +144,7 @@ test('Decisions retain unknowns, explain conflicts and require evidence and revi
   assert.match(html,/Conflicting evidence/)
   assert.match(html,/Repeat crossing/)
   assert.doesNotMatch(html,/Reviewed class|Current class|Movements/)
-  for(const label of ['LV','MV','HV','MC','3W','UNKNOWN']) assert.ok(html.includes('value="'+label+'"'),label)
+  for(const label of ['LV','MV','HV','MC','3W','CAR','VAN','BUS','RIGID2','RIGID3','ARTIC3PLUS','OTHER','UNKNOWN']) assert.ok(html.includes('value="'+label+'"'),label)
   assert.match(html,/Three-wheeler/)
   assert.equal(find(view,'review-save').disabled,true)
   find(view,'review-label').onChange({target:{value:'UNKNOWN'}})
@@ -156,9 +155,25 @@ test('Decisions retain unknowns, explain conflicts and require evidence and revi
   assert.equal(find(ready,'review-save').disabled,false)
   find(ready,'review-save').onClick()
   assert.deepEqual(saved,['UNKNOWN'])
+  find(ready,'review-label').onChange({target:{value:'VAN'}})
+  assert.equal(find(render(),'review-save').disabled,true)
+  find(render(),'review-reference').onChange({target:{value:'  field-log-9  '}})
+  const van = render({save:(label,evidence)=>saved.push([label,evidence])})
+  assert.equal(find(van,'review-save').disabled,false)
+  find(van,'review-save').onClick()
+  assert.deepEqual(saved.at(-1),['VAN','field-log-9'])
+  find(van,'review-label').onChange({target:{value:'OTHER'}})
+  assert.equal(find(render(),'review-reference').value,'')
+  assert.equal(find(render(),'review-save').disabled,true)
+  find(render(),'review-label').onChange({target:{value:'3W'}})
+  assert.equal(find(render(),'review-save').disabled,false)
   assert.equal(find(render({blocked:true}),'review-save').disabled,true)
   assert.equal(find(render({user:{permissions:['view']}}),'review-save'),undefined)
-  const edited=renderToStaticMarkup(render({item:{...item,manual:'LV',revision:1}}))
+  const edited=renderToStaticMarkup(render({item:{...item,manual:'3W',revision:1,itc_class:'UNKNOWN',
+    itc_auto:'UNKNOWN',native_votes:'{"Truck":2}',revisions:[{revision:1,label:'3W',reviewer:'Operator',
+    saved:'2026-12-01T00:00:00Z',reviewer_evidence:'reference-1'}]}}))
+  assert.match(edited,/reference-1/)
+  assert.match(edited,/Truck · 2 views/)
   assert.match(edited,/Reviewed class/)
   assert.match(edited,/Automatic class/)
 })

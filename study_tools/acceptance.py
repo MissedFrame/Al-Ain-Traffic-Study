@@ -31,15 +31,18 @@ def evaluate_references(document):
     def ratio(a,b):return a/b if b else None
     route=[row['route_correct'] for row in matches if row['route_correct'] is not None]
     classes=[row['class_correct'] for row in matches if row['class_correct'] is not None]
+    known=sum(refs[row['reference_id']]['study_class'] is not None for row in matches)
     metrics={'recall':ratio(len(matches),len(certain)),
              'precision':ratio(len(matches),len(matches)+len(extras)),
              'route_accuracy':ratio(sum(route),len(route)),
-             'class_accuracy':ratio(sum(classes),len(classes))}
+             'class_accuracy':ratio(sum(classes),known)}
     thresholds=document['protocol']['thresholds']
     approved=bool(document['protocol']['approved_by'] and tolerance is not None and thresholds is not None
                   and all(value is not None for value in thresholds.values()))
     criteria={key:None if thresholds is None or thresholds['min_'+key] is None or value is None
               else value>=thresholds['min_'+key] for key,value in metrics.items()}
+    metrics.update(class_coverage=ratio(len(classes),known),
+                   class_accuracy_when_assigned=ratio(sum(classes),len(classes)))
     permission_scopes={row['scope'] for row in document['permissions'] if row['approved_by'] and row['evidence_ref']}
     uncovered=sorted({row['session_id'] for row in (*document['references'],*document['predictions'])}
                      -permission_scopes) if '*' not in permission_scopes else []
@@ -52,6 +55,8 @@ def evaluate_references(document):
         'metrics':metrics,'criteria':criteria,'permissions_missing_sessions':uncovered,
         'wrong_routes':sum(row['route_correct'] is False for row in matches),
         'wrong_classes':sum(row['class_correct'] is False for row in matches),
+        'class_known_matches':known,'class_assigned_matches':len(classes),
+        'class_unassigned_matches':known-len(classes),'class_correct_matches':sum(classes),
         'route_unscored_matches':len(matches)-len(route),'class_unscored_matches':len(matches)-len(classes),
         'metric_scope':'Declared certain-reference inventory and explicit links only; extras are unmatched predictions, not independently proven false positives. General precision/recall requires complete independently frozen inventory.',
         'field_acceptance':False,'limitation':'Explicit human links and approval metadata are not independently authenticated; no automatic release or study sign-off.'}

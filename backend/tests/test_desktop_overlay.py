@@ -50,12 +50,20 @@ class DesktopOverlayTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["cache-control"], "no-store")
         data = response.json()
-        self.assertEqual(data["tracks"], [dict(track_id=1, automatic="UNKNOWN", manual=None)])
+        self.assertEqual(data["tracks"], [dict(track_id=1, automatic="UNKNOWN", manual=None, itc_class="UNKNOWN")])
         self.assertEqual((data["source"], data["mode"]), ("recorded", "full"))
         self.assertEqual(data["pts_us"], [0, 11])
         self.assertEqual(data["frames"], [dict(index=i, boxes=[[1, *self.box]]) for i in (0, 1)])
         self.assertEqual(self.field.client.post(field.BASE + "/review", json=self.field.intent).status_code, 200)
-        self.assertEqual(self.get(0).json()["tracks"], [dict(track_id=1, automatic="UNKNOWN", manual="HV")])
+        self.assertEqual(self.get(0).json()["tracks"], [dict(track_id=1, automatic="UNKNOWN", manual="HV",
+                                                              itc_class="UNKNOWN")])
+        body = dict(self.field.intent, revision=1, label="RIGID2")
+        self.assertEqual(self.field.client.post(field.BASE + "/review", json=body).status_code, 200)
+        self.assertEqual(self.get(0).json()["tracks"][0]["itc_class"], "RIGID2")
+        body.update(revision=2, label="3W")
+        self.assertEqual(self.field.client.post(field.BASE + "/review", json=body).status_code, 200)
+        item, = self.get(0).json()["tracks"]
+        self.assertEqual((item["manual"], item["itc_class"]), ("3W", "UNKNOWN"))
 
     def test_nonzero_start_and_invalid_container_timing(self):
         self.store(frame_geometry=self.geometry())

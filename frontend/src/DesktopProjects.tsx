@@ -8,12 +8,20 @@ import './DesktopProjects.css'
 const root = '/api/desktop/projects'
 const field = '/api/field'
 const kinds = { ATC: 'Tube counts', TMC: 'Turning', OD: 'Weaving' }
-const labels = ['LV', 'MV', 'HV', 'MC', '3W', 'UNKNOWN']
 const split = (s: string) => s.split(',').map(v => v.trim()).filter(Boolean)
 const fmt = (n: number) => n.toLocaleString('en-US')
+type TtmPoint = { reference:string; crs:string; confirmation:string; gate_arms?:Record<string,string> }
 type Site = {
   id: string; name: string; kind: keyof typeof kinds; directions: string[]; camera_id: string | null
   latitude?: number | null; longitude?: number | null; field_notes?: string | null
+  tmc_point?: TtmPoint | null
+}
+// Scope figures use local numbers. The TTM register numbers all eight locations together.
+const ttmFigures: Record<string,string[]> = {
+  F01:['TMC-1','TMC-2'], F02:['TMC-3','TMC-4'], F04:['TMC-5'], F06:['TMC-6'], F09:['TMC-7','TMC-8'],
+}
+function ttmOptions(site?: Site) {
+  return site && site.kind!=='ATC' && /^F\d{2}-TMC-\d+$/.test(site.id) ? ttmFigures[site.id.slice(0,3)] ?? [] : []
 }
 type Location = Site & { expected: number; complete: number; partial: number; missing: number; issues: string[] }
 type Survey = {
@@ -230,14 +238,30 @@ function Setup({ initial, dismiss, created }: { initial: Draft; dismiss(): void;
   const [message, say] = useState('')
   const [confirmed, confirm] = useState(false)
   const [directions, setDirections] = useState<Record<string,string>>({})
+  const labels = Object.keys(plan.mapping.video_classes)
+  // Older broad-group plans may omit three-wheelers. Preserve their approved mapping unless edited.
+  if (labels.includes('LV') && !labels.includes('3W')) labels.push('3W')
   const [codes, setCodes] = useState(Object.entries(initial.plan.mapping.tube_classes).map(([from, to]) => ({ from, to })))
   const [holidays, setHolidays] = useState(initial.plan.holidays.join(', '))
   const [weekends, setWeekends] = useState(initial.plan.adr_weekend.join(', '))
   const [siteId, selectSite] = useState(plan.sites[0]?.id ?? '')
   const [positions, setPositions] = useState<Record<string, {lat: string; lon: string; notes: string}>>({})
   const site = plan.sites.find(s => s.id === siteId)
+  const options = ttmOptions(site)
+  const point = site?.tmc_point
+  const gatesAt = (id:string) => settings.cameras.find(c => c.site===id)?.movement?.gates.map(g => g.name) ?? []
+  const gateNames = gatesAt(siteId)
+  const armNames = [...new Set([...gateNames,...Object.keys(point?.gate_arms ?? {})])].filter(Boolean)
   const coords = positions[siteId] ?? {lat: String(site?.latitude ?? ''), lon: String(site?.longitude ?? ''), notes: site?.field_notes ?? ''}
   function withLocation(s: Site) {
+    const ttm = s.tmc_point
+    if (ttm && ttmOptions(s).length) {
+      const evidence = (v:string) => v.trim().length>=2 && !/^(N\/A|TBD|UNKNOWN|PENDING|NONE)$/i.test(v.trim())
+      if (!ttmOptions(s).includes(ttm.reference) || !evidence(ttm.crs) || !evidence(ttm.confirmation))
+        throw new Error('Check the TTM point, coordinate system and surveyor confirmation for '+s.id+' in Survey plan.')
+      if (Object.entries(ttm.gate_arms ?? {}).some(([name,arm])=>!gatesAt(s.id).includes(name) || !arm.trim()))
+        throw new Error('Check the gate names and road arms for '+s.id+' in Survey plan. Clear any obsolete entries.')
+    }
     const entry = positions[s.id]
     if (!entry) return s
     const lat = entry.lat.trim(), lon = entry.lon.trim()
@@ -249,6 +273,7 @@ function Setup({ initial, dismiss, created }: { initial: Draft; dismiss(): void;
   const camera = settings.cameras[position]!
   const selected = settings.cameras.filter(c => included.has(c.site))
   const update = (patch: Partial<Plan>) => set({ ...draft, plan: { ...plan, ...patch } })
+  const setPoint = (value:TtmPoint|null) => update({sites:plan.sites.map(s=>s.id===siteId ? {...s,tmc_point:value} : s)})
   const configure = (patch: Partial<Settings>) => set({ ...draft, settings: { ...settings, ...patch } })
   const change = (patch: Partial<Camera>) => configure({ cameras: settings.cameras.map((c, i) => i === position ? { ...c, ...patch } : c) })
   const chooseStep = (i: number) => {
@@ -329,13 +354,46 @@ function Setup({ initial, dismiss, created }: { initial: Draft; dismiss(): void;
         <summary>Site coordinates and field notes</summary>
         <p>Enter both coordinates in decimal degrees once verified.</p>
         <div className="dp-form">
-          <label>Survey location<select value={siteId} onChange={e => selectSite(e.target.value)}>
+          <label>Survey location<select aria-label="Survey location" value={siteId} onChange={e => selectSite(e.target.value)}>
             {plan.sites.map(s => <option key={s.id} value={s.id}>{s.id} · {s.name}</option>)}
           </select></label>
           {([['lat','Latitude'],['lon','Longitude'],['notes','Field log or conditions']] as const).map(([k, label]) =>
             <label key={k}>{label}<input value={coords[k]} maxLength={k === 'notes' ? 120 : 20}
               onChange={e => setPositions({...positions, [siteId]: {...coords,[k]:e.target.value}})}/></label>)}
         </div>
+        {options.length>0 && <>
+          <h3>TTM point confirmation · Optional for drafts</h3>
+          <p>Use the surveyor’s register reference and coordinate system (CRS). Keep the projected easting and northing separate from latitude and longitude.</p>
+          {siteId.startsWith('F02-') && <p className="dp-warn">Jubail figure labels are ambiguous. Have the surveyor identify both TTM points before confirming.</p>}
+          {siteId.startsWith('F09-') && <p className="dp-warn">The E311/E75 figure and register order differ. Have the surveyor confirm both carriageways and weaving directions.</p>}
+          <div className="dp-form">
+            <label>TTM point<select aria-label="TTM point" value={point?.reference ?? ''}
+              onChange={e => setPoint(e.target.value ? {reference:e.target.value,crs:'',confirmation:''} : null)}>
+              <option value="">Unconfirmed</option>
+              {options.map(reference=><option key={reference} value={reference}
+                disabled={plan.sites.some(s=>s.id!==siteId && included.has(s.id) && s.tmc_point?.reference===reference)}>{reference}</option>)}
+            </select></label>
+            {point && <>
+              <label>Confirmed CRS<input aria-label="Confirmed CRS" value={point.crs} maxLength={80}
+                onChange={e=>setPoint({...point,crs:e.target.value})}/></label>
+              <label>Surveyor confirmation reference<input aria-label="Surveyor confirmation reference" value={point.confirmation} maxLength={120}
+                onChange={e=>setPoint({...point,confirmation:e.target.value})}/></label>
+            </>}
+          </div>
+          {point && armNames.length>0 && <>
+            <p>Enter agreed road arm names for the video gates. Leave blank to keep the gate name.</p>
+            <div className="dp-form">{armNames.map(name=><label key={name}>Road arm · {name}
+              {!gateNames.includes(name) && <span className="dp-warn">Gate removed or renamed. Clear this entry.</span>}
+              <input aria-label={'Road arm for '+name} value={point.gate_arms?.[name] ?? ''} maxLength={64} placeholder={name}
+                onChange={e=>{
+                  const arms = {...point.gate_arms}
+                  if (e.target.value) arms[name]=e.target.value
+                  else delete arms[name]
+                  setPoint({...point,gate_arms:arms})
+                }}/>
+            </label>)}</div>
+          </>}
+        </>}
       </details>
       <details className="dp-option">
         <summary>Recording limits · {settings.reserve_gib} GiB reserve</summary>
@@ -350,7 +408,8 @@ function Setup({ initial, dismiss, created }: { initial: Draft; dismiss(): void;
       </details>
       <details className="dp-option">
         <summary>Reporting codes and approval · {codes.length} tube {codes.length === 1 ? 'code' : 'codes'}</summary>
-        <p>Use approved labels only. Unknown vehicles stay unresolved.</p>
+        <p>Match the tube codes to the counter export. Confirm video and tube groups separately with the ITC liaison.</p>
+        <p>Use approved labels only. Keep uncertain weights, axle counts and vehicle types as UNKNOWN until verified.</p>
         <div className="dp-form">{labels.map(k => <label key={k}>Video · {k === '3W' ? '3W (three-wheeler)' : k}<input value={plan.mapping.video_classes[k] ?? ''} placeholder={k === '3W' ? 'No mapping' : undefined} disabled={k === 'UNKNOWN'}
           onChange={e => update({mapping:{ ...plan.mapping, video_classes:{ ...plan.mapping.video_classes, [k]:e.target.value } }})}/></label>)}
           <label>Approval reference<input value={plan.mapping.approval_reference ?? ''} onChange={e => update({mapping:{ ...plan.mapping, approval_reference:e.target.value || null }})}/></label>

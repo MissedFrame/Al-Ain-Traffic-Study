@@ -61,6 +61,17 @@ class FieldBackupTests(unittest.TestCase):
         self.snapshot = self.root / "snapshot"
         self.restored = self.root / "recovered"
 
+    def test_turning_drafts_and_review_history_survive_restore(self):
+        from traffic_api import tmc_jobs
+        with tmc_jobs.database(self.home,True) as db:
+            db.execute("INSERT INTO jobs(id,camera,revision,status) VALUES('test','cam01',1,'frozen')")
+            db.execute("INSERT INTO history(job,revision,action) VALUES('test',1,'freeze')")
+        summary = backup.create(self.home,self.snapshot)
+        self.assertEqual(backup.restore(self.snapshot,self.restored),summary)
+        with tmc_jobs.database(self.restored) as db:
+            self.assertEqual(db.execute("SELECT action FROM history WHERE job='test'").fetchone()[0],"freeze")
+            self.assertEqual(db.execute("SELECT status FROM jobs WHERE id='test'").fetchone()[0],"frozen")
+
     def test_external_archive_with_reviews_and_queued_segment_rebound_on_restored_copy(self):
         with closing(sqlite3.connect(self.home / "reviews.sqlite3")) as db:
             db.execute("PRAGMA journal_mode=WAL")

@@ -448,7 +448,7 @@ class Summaries:
         from itertools import islice
         volumes=list(islice(self.volume_rows(),100))
         routes=list(turning_rows(self.db.execute("SELECT k,n FROM totals WHERE kind='route' ORDER BY k LIMIT 10001")))
-        classes=[{'study_class':key,'observed_passages':n,'classifier_acceptance':'unverified'} for key,n in self.db.execute("SELECT k,n FROM totals WHERE kind='class' ORDER BY k LIMIT 6")]
+        classes=[{'study_class':key,'observed_passages':n,'classifier_acceptance':'unverified'} for key,n in self.db.execute("SELECT k,n FROM totals WHERE kind='class' ORDER BY k")]
         # Full volume groups remain on disk; PDF holds an explicitly labelled preview.
         if len(routes)>10000 or len(classes)>5: raise ValueError('Summary domain exceeds explicit bound')
         return {'volumes':volumes,'turning_summary':routes,'class_summary':classes}

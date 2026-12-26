@@ -87,6 +87,19 @@ def validate_movement(value):
     return value
 
 
+def field_routes(movement):
+    """Match the recorder's pair order when a weaving plan allows every distinct OD pair."""
+    if movement.get("kind") != "weaving" or movement.get("routes", []) != []:
+        return movement.get("routes", [])
+    gates = movement["gates"]
+    return [
+        dict(origin=a["name"], destination=b["name"], turn="weaving")
+        for a in gates
+        for b in gates
+        if a != b and a.get("role") != "exit" and b.get("role") != "entry"
+    ]
+
+
 def survey_settings(values):
     """Whitelist job metadata. Never send a camera address or credentials to inference."""
     settings = {}

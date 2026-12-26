@@ -155,7 +155,9 @@ class SurveyTest(unittest.TestCase):
         site = self.plan.sites[1]
         header = "link_id,start_local,direction,vehicle_class,count\n"
         body = dict(
-            site_id=site.id, filename="test.csv", csv=header + f"{site.id},2027-01-11 00:00,forward,C,0\n"
+            site_id=site.id, filename="test.csv", csv=header + "".join(
+                f"{site.id},2027-01-11 00:00,forward,{code},0\n" for code in self.plan.mapping.tube_classes
+            )
         )
         for duplicate in (False, True):
             res = self.client.post(HSR + "/tubes", json=body)
@@ -204,6 +206,8 @@ class SurveyTest(unittest.TestCase):
             self.assertFalse(any(s.endswith(".mp4") for s in z.namelist()))
             manifest = json.loads(z.read("manifest.json"))
             self.assertEqual(manifest["raw_video_files"], 0)
+            self.assertEqual(manifest["itc_format_version"], 2)
+            self.assertIn("Raw movements.csv", z.namelist())
             index = manifest["video_index"]
             self.assertEqual(index["files"], 1)
             self.assertEqual(index["size_bytes"], len(b"demo"))
@@ -219,6 +223,7 @@ class SurveyTest(unittest.TestCase):
         verify = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/hsr-survey.py"))["verify"]
         self.assertFalse(verify(draft)["originals_rechecked"])
         self.assertTrue(verify(draft, recordings=self.home / "recordings")["originals_rechecked"])
+        self.assertIn("video", verify(draft, assessment=True)["blockers"])
         path.write_bytes(b"oops")
         with self.assertRaisesRegex(ValueError, "checksum"):
             verify(draft, recordings=self.home / "recordings")
@@ -282,6 +287,31 @@ class SurveyTest(unittest.TestCase):
             response = self.client.get(HSR + endpoint, headers={"Origin": "https://example.com"})
             self.assertIn(response.status_code, (400, 403))
         self.assertEqual(self.client.post(HSR + "/schedule", json=dict(enabled="yes")).status_code, 422)
+
+    def test_evidence_form_is_private_disarmed_and_revision_checked(self):
+        url = HSR + "/evidence"
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn(b"operator:private", response.content)
+        self.assertIn("attachment", response.headers["content-disposition"])
+        self.assertIn(self.client.get(url, headers={"Origin": "https://other.example"}).status_code,
+                      (400, 403))
+        data = response.json()
+        data["itc"]["firm_reference"] = "SURVEY-TEST"
+        body = {"content": json.dumps(data)}
+        self.assertEqual(self.arm().status_code, 200)
+        self.assertFalse(self.client.get(HSR).json()["can_export"])
+        self.assertEqual(self.client.post(url, json=body).status_code, 422)
+        self.assertEqual(self.arm(False).status_code, 200)
+        updated = self.client.post(url, json=body)
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(self.client.get(url).json()["itc"]["firm_reference"], "SURVEY-TEST")
+        self.assertEqual(self.client.post(url, json=body).status_code, 422)
+        status = self.client.get(HSR).json()
+        self.assertFalse(status["mapping_verified"])
+        self.assertEqual(status["classification_scheme"], "Detailed")
+        self.assertNotIn("firm_reference", status["submission"]["blockers"])
+        self.assertIn("authority", status["submission"]["blockers"])
 
     def _weekend_plan(self):
         self.plan.pilot_start = None
@@ -395,7 +425,7 @@ class SurveyTest(unittest.TestCase):
             self.assertEqual(self.client.post(HSR + "/tubes", json=payload).status_code, 200)
             status = self.client.get(HSR).json()
             self.assertEqual(status["mapping_observations_checked"], code == "B")
-            self.assertEqual(status["mapping_verified"], code == "B")
+            self.assertFalse(status["mapping_verified"], "Matched codes cannot establish external approval")
             self.assertFalse(status["submission"]["certified"])
 
     def test_first_exit_quarter_requires_continuous_entry_footage(self):
@@ -524,11 +554,37 @@ class SurveyTest(unittest.TestCase):
             item = json.loads(z.read("raw/video-events.ndjson"))["event"]
             self.assertTrue(item["uncertain_quarter"])
             self.assertEqual(item["start_local"], (self.plan.pilot_start + QUARTER).isoformat())
-            self.assertEqual((item["auto"], item["study_class"], item["revision"]), ("LV", "HV", 1))
+            # A legacy HV decision remains in the audit but cannot supply a detailed truck class.
+            self.assertEqual((item["auto"], item["manual"], item["study_class"], item["revision"]),
+                             ("LV", "HV", "UNKNOWN", 1))
             self.assertEqual(json.loads(z.read("manifest.json"))["raw_video_files"], 1)
             self.assertFalse(any(b"operator:private" in z.read(n) for n in z.namelist()))
         path.write_bytes(b"edit")
         self.assertEqual(self.client.get(HSR + "/package?media=true").status_code, 409)
+
+    def test_three_wheeler_review_across_video_schemes(self):
+        self.evidence()
+        response = self.client.post("/api/field/cam01/review", json=dict(
+            shift_id=self.shift, session_id=self.sid, track_id=1, revision=0, label="3W", reviewer="Tester"
+        ))
+        self.assertEqual(response.status_code, 200, response.text)
+        legacy = {k: k for k in ("LV", "MV", "HV", "MC", "UNKNOWN")}
+        detailed = self.plan.mapping.video_classes
+        for mapping, expected in ((detailed, "UNKNOWN"), (legacy, "UNKNOWN"), ({**legacy, "3W": "3W"}, "3W")):
+            with self.subTest(expected=expected, mapping=mapping):
+                self.plan.mapping.video_classes = mapping
+                self.save()
+                self.assertEqual(load_plan(self.home)[0].mapping.video_classes, mapping)
+                result = self.client.get(HSR + "/package?index=true")
+                self.assertEqual(result.status_code, 200, result.content[:200])
+                with ZipFile(BytesIO(result.content)) as z:
+                    item = json.loads(z.read("raw/video-events.ndjson"))["event"]
+                    self.assertEqual((item["manual"], item["study_class"]), ("3W", expected))
+                    issues = json.loads(z.read("quality.json"))["issues"]
+                    self.assertEqual(issues.get("unmapped_three_wheeler_events", 0), int(expected == "UNKNOWN"))
+                verify = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/hsr-survey.py"))["verify"]
+                report = verify(BytesIO(result.content), assessment=True)
+                self.assertEqual(report["evidence_totals"]["TMC"]["unknown"], int(expected == "UNKNOWN"))
 
     def test_missing_geometry_and_duplicate_movements_block_export(self):
         self.evidence()

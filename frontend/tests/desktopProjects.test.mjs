@@ -213,3 +213,92 @@ test('Optional settings survive step changes, and creating a project still requi
   await view.button('Validate and create').onClick()
   assert.doesNotMatch(view.html(), />Create project</)
 })
+
+test('Project setup renders the supplied ITC scheme and preserves legacy mappings without adding 3W by default', async () => {
+  for (const video_classes of [{MC:'MC',CAR:'CAR',VAN:'VAN',UNKNOWN:'UNKNOWN'}, {LV:'LV',MV:'MV',HV:'HV',MC:'MC',UNKNOWN:'UNKNOWN'}]) {
+    const template = {
+      plan: { project_id: 'HSR-01', name: 'Survey', sites: [{ id: 'site', kind: 'TMC' }],
+        holidays: [], adr_weekend: [], mapping: { video_classes, tube_classes: {} } },
+      settings: { reserve_gib: 60, cameras: [{ site: 'site', camera_id: 'cam22', main: 'example' }] },
+    }
+    const view = await mount(['view','setup'], {template})
+    await view.button('New HSR project').onClick()
+    const html = view.html()
+    if ('LV' in video_classes) {
+      assert.match(html,/3W \(three-wheeler\)/)
+      assert.doesNotMatch(html,/Video · VAN/)
+    } else {
+      assert.match(html,/Video · VAN/)
+      assert.doesNotMatch(html,/Video · LV|Video · 3W/)
+    }
+    await view.button('Validate and create').onClick()
+    await view.button('Validate settings').onClick()
+    assert.deepEqual(JSON.parse(view.requests.at(-1)[1].body).plan.mapping.video_classes,video_classes)
+  }
+})
+
+async function pointSetup() {
+  const sites=['F02-ATC-1','F01-TMC-1','F02-TMC-1','F02-TMC-2','F04-TMC-1','F06-TMC-1','F09-TMC-1','F09-TMC-2']
+    .map(id=>({id,name:id,kind:id.includes('ATC')?'ATC':id.startsWith('F09')?'OD':'TMC',latitude:24.5,longitude:54.5}))
+  const template={
+    plan:{project_id:'HSR-01',name:'Survey',sites,holidays:[],adr_weekend:[],mapping:{video_classes:{},tube_classes:{}}},
+    settings:{reserve_gib:60,cameras:sites.slice(1).map(({id},i)=>({site:id,camera_id:'cam0'+(i+1),
+      movement:{gates:[{name:'A'},{name:'B'}]}}))},
+  }
+  const view=await mount(['view','setup'],{template})
+  await view.button('New HSR project').onClick()
+  const control=(type,label)=>view.control(type,p=>p['aria-label']===label)
+  const select=(label,value)=>control('select',label).onChange({target:{value}})
+  return {view,sites,control,site:id=>select('Survey location',id),point:ref=>select('TTM point',ref),
+    enter:(label,value)=>control('input',label).onChange({target:{value}}),
+    validate:async()=>{
+      await view.button('Validate and create').onClick()
+      await view.button('Validate settings').onClick()
+    }}
+}
+
+test('The HSR location editor leaves the original sites intact and limits TTM choices to each figure',async()=>{
+  const {view,site,sites,control,validate}=await pointSetup()
+  assert.doesNotMatch(view.html(),/TTM point/)
+  for(const [id,refs] of [['F01-TMC-1',[1,2]],['F02-TMC-1',[3,4]],['F04-TMC-1',[5]],['F06-TMC-1',[6]],['F09-TMC-1',[7,8]]]){
+    site(id)
+    const selector=control('select','TTM point')
+    assert.equal(selector.value,'')
+    assert.deepEqual(selector.children.flat().map(c=>c.props.value),['',...refs.map(n=>'TMC-'+n)])
+    if(id.startsWith('F02'))assert.match(view.html(),/Jubail figure labels are ambiguous/)
+    if(id.startsWith('F09'))assert.match(view.html(),/figure and register order differ/)
+  }
+  assert.doesNotMatch(view.html(),/data-workspace-draft/)
+  await validate()
+  assert.deepEqual(JSON.parse(view.requests.at(-1)[1].body).plan.sites,sites)
+})
+
+test('TTM register claims need a surveyor reference and CRS, preserve coordinates and never inherit another location’s evidence',async()=>{
+  const {view,site,point,enter,control,validate,sites}=await pointSetup()
+  site('F09-TMC-1'); point('TMC-8')
+  assert.match(view.html(),/data-workspace-draft="Projects"/)
+  enter('Confirmed CRS','Survey grid A')
+  enter('Surveyor confirmation reference','TBD')
+  const before=view.requests.length
+  await validate()
+  assert.equal(view.requests.length,before)
+  assert.match(view.html(),/surveyor confirmation for F09-TMC-1/)
+  await view.button('Survey plan').onClick()
+  enter('Surveyor confirmation reference','Survey log 5')
+  enter('Road arm for A','Northbound')
+  site('F09-TMC-2')
+  assert.equal(control('select','TTM point').value,'')
+  assert.ok(control('select','TTM point').children.flat().find(c=>c.props.value==='TMC-8').props.disabled)
+  await validate()
+  const saved=JSON.parse(view.requests.at(-1)[1].body).plan.sites
+  assert.deepEqual(saved,sites.map(s=>s.id!=='F09-TMC-1'?s:{...s,tmc_point:{
+    reference:'TMC-8',crs:'Survey grid A',confirmation:'Survey log 5',gate_arms:{A:'Northbound'},
+  }}))
+  await view.button('Survey plan').onClick()
+  site('F09-TMC-1'); point('TMC-7')
+  assert.equal(control('input','Surveyor confirmation reference').value,'')
+  assert.equal(control('input','Confirmed CRS').value,'')
+  point('')
+  await validate()
+  assert.equal(JSON.parse(view.requests.at(-1)[1].body).plan.sites.find(s=>s.id==='F09-TMC-1').tmc_point,null)
+})

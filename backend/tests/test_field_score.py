@@ -110,6 +110,45 @@ class FieldScorerTests(unittest.TestCase):
     def score(self, **kw):
         return MODULE["score"](self.package, self.ref, self.links, **(self.flags | kw))
 
+    def test_three_wheeler_is_a_broad_review_only(self):
+        self.refs[1][-1] = "3W"
+        self.events[3][11] = "3W"
+        self.write()
+        self.assertIn("3W", MODULE["LABELS"])
+        self.assertNotIn("3W", MODULE["DETAILED_CLASSES"])
+        result = self.score()["assisted_including_human_reviews"]
+        self.assertEqual(result["per_class"]["3W"]["recall"], 1)
+
+    def test_detailed_scoring_rejects_coarse_labels_and_includes_missed_references(self):
+        self.write()
+        with self.assertRaisesRegex(ValueError, "itc_events.csv"):
+            self.score(taxonomy="itc")
+        convert = {"LV": "CAR", "HV": "BUS", "MV": "VAN"}
+        for event in self.events:
+            for i in (10, 11):
+                event[i] = convert.get(event[i], event[i])
+        self.write()
+        with ZipFile(self.package) as z:
+            manifest = json.loads(z.read("manifest.json"))
+            data = z.read("events.csv")
+        manifest["files"]["itc_events.csv"] = manifest["files"]["events.csv"]
+        with ZipFile(self.package, "w") as z:
+            z.writestr("manifest.json", json.dumps(manifest))
+            z.writestr("itc_events.csv", data)
+        with self.assertRaisesRegex(ValueError, "Invalid human class"):
+            self.score(taxonomy="itc")
+        for reference in self.refs:
+            reference[-1] = convert.get(reference[-1], reference[-1])
+        self.ref.write_bytes(encode(MODULE["REFERENCE"], self.refs))
+        report = self.score(taxonomy="itc")
+        self.assertIn("itc_events.csv", report["input_sha256"])
+        self.assertEqual(report["taxonomy"], "itc")
+        self.assertNotIn("HV", report["automatic"]["per_class"])
+        self.assertEqual(report["automatic"]["per_class"]["BUS"]["recall"], 0.5)
+        self.assertEqual(report["automatic"]["classification_coverage_on_known_references"], 2 / 5)
+        self.assertEqual(report["automatic"]["correct_fraction_on_known_references"], 1 / 5)
+        self.assertEqual(report["assisted_including_human_reviews"]["correct_fraction_on_known_references"], 3 / 5)
+
     def test_one_credit_per_passage_and_direction_separate_from_class(self):
         self.matches.reverse()
         self.write()

@@ -373,6 +373,7 @@ def check(client, sources, args, *, operator=None):
 
         status = client.get("/api/field/hsr").json()
         assert status["can_export"] and not status["scheduler_enabled"], status
+        assert status["classification_scheme"] == "Detailed", status
         for site in status["sites"]:
             assert site["partial"] + site["complete"] > 0, site
         (sources.home / "hsr-status.json").write_text(json.dumps(status, indent=2))
@@ -384,6 +385,15 @@ def check(client, sources, args, *, operator=None):
             assert z.testzip() is None
             manifest = json.loads(z.read("manifest.json"))
             assert manifest["raw_video_files"] == sum(r["segments"] for r in done)
+            from collections import Counter
+            classes = Counter()
+            with z.open("raw/video-events.ndjson") as events:
+                for record in events:
+                    event = json.loads(record)["event"]
+                    assert event["study_class"] in status["video_classes"]
+                    assert event["study_class"] == ("UNKNOWN" if event["conflict"] else event["itc_auto"])
+                    classes[event["study_class"]] += 1
+            print("Detailed movement classes", dict(classes), flush=True)
             print("HSR pilot", manifest["quality"], flush=True)
     print(
         "Pilot completed. Check the observed lag and coverage separately before sizing equipment.", flush=True
@@ -542,7 +552,7 @@ def main():
                     detector_backend=args.detector_backend, segment_seconds=args.segment_seconds)
     if args.hsr:
         from datetime import datetime, timedelta
-        from traffic_api.hsr_project import DUBAI, quarter, Project, Site, example_geometry
+        from traffic_api.hsr_project import DUBAI, ITC_CLASSES, Mapping, quarter, Project, Site, example_geometry
 
         start = quarter(datetime.now(DUBAI))
         sites = []
@@ -566,6 +576,7 @@ def main():
         survey = Project(
             project_id="PILOT",
             name="Loopback simulation",
+            mapping=Mapping(video_classes={key: key for key in ITC_CLASSES}),
             sites=sites,
             atc_start=monday,
             tmc_tuesday=monday + timedelta(days=1),

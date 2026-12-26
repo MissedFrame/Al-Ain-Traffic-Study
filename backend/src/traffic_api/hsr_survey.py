@@ -11,12 +11,12 @@ from zipfile import ZipFile
 from . import field_export as review, field_media_archive as archive
 from .field_store import FieldStore, HEARTBEAT_LIMIT
 from .field_workload import protected_export
-from .field_movements import survey_settings
-from .hsr_project import DUBAI, QUARTER, clock_windows, load_plan, quarter
+from .field_movements import field_routes, survey_settings
+from .hsr_project import DUBAI, QUARTER, clock_windows, effective_class, load_plan, quarter
 from .hsr_schedule import armed, ready_windows
 from .hsr_reporting import atc_rows, atc_status, build_package, import_atc
 from .hsr_package import json_bytes
-from .hsr_submission import checklist
+from .hsr_submission import checklist, video_checks
 from .hsr_storage import INDEX_ZIP_LIMIT
 from . import hsr_video_index
 
@@ -51,13 +51,7 @@ def coverage(spans, duration=900):
 def routes(spec):
     if not spec or not spec.movement:
         return {}
-    gates = spec.movement["gates"]
-    entries = spec.movement.get("routes") or [
-        dict(origin=a["name"], destination=b["name"], turn="weaving")
-        for a in gates
-        for b in gates
-        if a != b and a.get("role") != "exit" and b.get("role") != "entry"
-    ]
+    entries = field_routes(spec.movement)
     # Short, unique, stable row keys. Route descriptions are kept in the site register.
     return {(r["origin"], r["destination"]): f"R{i:03} {r['turn']}" for i, r in enumerate(entries, 1)}
 
@@ -66,7 +60,7 @@ def _record(stream, row):
     stream.write((json.dumps(row, allow_nan=False, separators=(",", ":")) + "\n").encode())
 
 
-def _video(home, config, site, spec, starts, windows, files, streams, problems):
+def _video(home, config, site, spec, starts, windows, files, streams, problems, video_mapping):
     cid = site.camera_id
     spans = defaultdict(list)
     quality = {}
@@ -274,13 +268,14 @@ def _video(home, config, site, spec, starts, windows, files, streams, problems):
                     ).rowcount:
                         raise review.NotReady("Duplicate movement in the survey evidence.")
                     track = table.execute(
-                        "SELECT auto,manual,revision,reviewer,conflict,reason,support FROM tracks WHERE session=? AND tid=?",
+                        "SELECT auto,itc_auto,native_label,itc_reason,native_votes,manual,revision,"
+                        "reviewer,reviewer_evidence,conflict,reason,support FROM tracks WHERE session=? AND tid=?",
                         (event["session_id"], event["track_id"]),
                     ).fetchone()
                     if not track:
                         raise review.NotReady("Movement requires a verified source track.")
                     event.update(dict(track))
-                    event["study_class"] = track["manual"] or track["auto"]
+                    event["study_class"] = effective_class(event, video_mapping)
                     total["uncertain_quarters"] += int(event["uncertain_quarter"])
                     total["unreviewed_movements"] += int(not track["revision"])
                     total["unknown_movements"] += int(event["study_class"] == "UNKNOWN")
@@ -318,6 +313,7 @@ def collect(home, plan, config, *, streams=None, files=None):
         tube[row["link_id"], row["start_local"], row["direction"]].add(row["vehicle_class"])
         observed.add(row["vehicle_class"])
     required = set(plan.mapping.tube_classes) or observed
+    excluded = plan.itc.excluded()
     intervals = []
     rows = []
     windows = set()
@@ -338,6 +334,9 @@ def collect(home, plan, config, *, streams=None, files=None):
                 states = []
                 for direction in site.directions:
                     found = tube.pop((site.id, start.isoformat(), direction), set())
+                    if (site.id, start.isoformat(), direction) in excluded:
+                        found = set()
+                        item["excluded_quarters"] = item.get("excluded_quarters", 0) + 1
                     in_scope_codes.update(found)
                     state = "missing" if not found else "complete" if required <= found else "partial"
                     states.append(state)
@@ -358,7 +357,8 @@ def collect(home, plan, config, *, streams=None, files=None):
             item["clock_windows"] = [w.evidence() for w in periods]
             calibrated = not issues and bool(spec)
             usable = {s for s in starts if any(w.start <= s < w.end and w.valid for w in periods)}
-            spans, quality, incomplete = _video(home, config, site, spec, set(starts), periods, files, streams, issues)
+            spans, quality, incomplete = _video(home, config, site, spec, set(starts), periods, files, streams,
+                                                issues, plan.mapping.video_classes)
             blocked |= incomplete
             unresolved = sum(
                 quality[k]
@@ -400,6 +400,9 @@ def collect(home, plan, config, *, streams=None, files=None):
                         )
         rows.append(item)
     messages = []
+    submission = checklist(plan, rows)
+    video_checks(plan, submission["blockers"])
+    messages.extend(msg for key, msg in submission["blockers"].items() if key.startswith("ttm_"))
     if plan.pilot_start:
         messages.append("Simulation only. Pilot coverage is outside the submission schedule.")
     elif not plan.full_scope:
@@ -408,17 +411,11 @@ def collect(home, plan, config, *, streams=None, files=None):
         messages.append(errors[0])
     if tube:
         messages.append(f"{len(tube)} tube direction intervals outside the plan.")
-    verified = bool(
-        plan.mapping.approval_reference
-        and plan.mapping.tube_classes
-        and observed <= required
-        and not plan.pilot_start
-    )
     codes_checked = bool(plan.mapping.tube_classes and not plan.pilot_start
                          and observed == in_scope_codes == set(plan.mapping.tube_classes))
-    if not verified:
+    if not plan.mapping.approval_reference:
         messages.append("Class mapping is provisional.")
-    elif not codes_checked:
+    elif not codes_checked and any(s.kind == "ATC" for s in plan.sites):
         messages.append("Check mapped counter codes against in-scope observations, including explicit zeros.")
     if enabled:
         messages.append("Disarm the survey schedule before exporting.")
@@ -440,11 +437,17 @@ def collect(home, plan, config, *, streams=None, files=None):
         schedule_ready=ready,
         scheduler_enabled=enabled,
         can_export=not blocked and not capturing and not enabled,
-        # Older clients display this flag as verified. Never infer it from an empty subset.
-        mapping_verified=verified and codes_checked,
+        # Legacy clients must never interpret source-code membership as ITC verification.
+        mapping_verified=False,
+        classification_scheme="Detailed" if "CAR" in plan.mapping.video_classes else "Legacy",
+        video_classes=plan.mapping.video_classes,
+        counter_classes=plan.mapping.tube_classes,
+        count_checks=len(plan.itc.count_checks),
+        field_logs=len(plan.itc.field_logs),
+        excluded_quarters=len(excluded),
         mapping_reference_entered=bool(plan.mapping.approval_reference),
         mapping_observations_checked=codes_checked,
-        submission=checklist(plan, rows),
+        submission=submission,
         sites=rows,
         tube_classes=sorted(required),
         windows=[dict(start=a.isoformat(), end=b.isoformat()) for a, b in sorted(windows)],

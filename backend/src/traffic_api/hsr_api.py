@@ -2,9 +2,10 @@
 
 import sqlite3
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from . import hsr_schedule, hsr_survey
+from . import hsr_schedule, hsr_survey, hsr_evidence_form
 from .hsr_project import ClockCheck, ID, load_plan
 from .hsr_counter import ingest_counter
 from .hsr_storage import check_copy, require_export_space, with_storage
@@ -21,6 +22,11 @@ class Upload(BaseModel):
 class Schedule(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     enabled: bool
+
+
+class EvidenceUpload(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    content: str = Field(min_length=1, max_length=8 * 1024**2)
 
 
 def survey_router(home, control, headers):
@@ -51,6 +57,29 @@ def survey_router(home, control, headers):
                 scheduler_enabled=active,
                 message="Check hsr.json, camera assignments and the field catalog.",
             )
+
+    @router.get("/evidence")
+    def evidence():
+        try:
+            return JSONResponse(hsr_evidence_form.form(home), headers={
+                **headers, "Content-Disposition": 'attachment; filename="HSR-review.json"',
+            })
+        except (ValueError, OSError, sqlite3.Error):
+            raise HTTPException(409, "Check the survey plan before downloading its evidence form.") from None
+
+    @router.post("/evidence", dependencies=[Depends(control)])
+    def store_evidence(body: EvidenceUpload, response: Response):
+        response.headers.update(headers)
+        try:
+            return {"message": hsr_evidence_form.apply_form(home, body.content.encode("utf-8"))}
+        except ValidationError as exc:
+            error = exc.errors(include_input=False)[0]
+            location = ".".join(map(str, error["loc"])) or "project"
+            raise HTTPException(422, f"Check {location} in the evidence form. {error['msg']}") from None
+        except (OSError, sqlite3.Error, OverflowError, RecursionError, UnicodeError):
+            raise HTTPException(409, "Check the survey location and evidence file.") from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
 
     @router.post("/tubes", dependencies=[Depends(control)])
     def upload(body: Upload, response: Response):

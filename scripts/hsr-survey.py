@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import nullcontext
+import csv
 import hashlib
 from zipfile import ZipFile, BadZipFile
 from datetime import date
@@ -12,7 +13,7 @@ import sqlite3
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "backend/src"))
+sys.path[:0] = [str(ROOT / "backend/src"), str(ROOT)]
 
 from traffic_api.field_store import field_home
 from traffic_api.hsr_project import template, load_plan
@@ -91,6 +92,8 @@ def main():
     assessment.add_argument("--zip", required=True, type=Path)
     assessment.add_argument("--reference", type=Path, help="Project-specific header and class reference JSON")
     assessment.add_argument("--report", type=Path, help="Create a new JSON report without replacing existing files")
+    assessment.add_argument("--require-ready", action="store_true",
+                            help="Exit 1 if any internal check or full reference comparison is outstanding")
     args = parser.parse_args()
     if args.action == "assess":
         try:
@@ -108,9 +111,11 @@ def main():
             print(report)
             if result["specification"] and not result["specification"]["matched"]:
                 parser.exit(1, "Reference differences found. See the draft report.\n")
+            if args.require_ready and not result.get("checks_complete"):
+                parser.exit(1, "Internal checks remain open. See the draft report.\n")
         except FileExistsError:
             parser.error("Choose a new report path.")
-        except (ValueError, TypeError, KeyError, OSError, BadZipFile, RuntimeError) as exc:
+        except (ValueError, TypeError, KeyError, OSError, BadZipFile, RuntimeError, csv.Error) as exc:
             parser.error(f"Cannot reconcile this package and reference. {exc}")
         return
     if args.action == "verify":

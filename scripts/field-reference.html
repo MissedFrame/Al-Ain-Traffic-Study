@@ -38,8 +38,12 @@ video{width:100%;max-height:65vh;display:block;object-fit:contain}svg{position:a
 </section>
 <aside>
 <div><h2>Record a passage</h2><p>Select its direction, then its class.</p></div>
+<select id="taxonomy" aria-label="Classification scheme">
+<option value="itc">ITC detail · draft</option><option value="field">Legacy field groups</option></select>
 <select id="dir" aria-label="Passage direction"><option value="negative_to_positive">− to +</option><option value="positive_to_negative">+ to −</option></select>
 <div id="mark"></div>
+<small id="detailGuide">Use CAR for a car or taxi and BUS for a passenger bus. Confirm the 3.5 t gross maximum for a box VAN.
+Check the axle count on rigid and articulated trucks. Reserve OTHER for an identified type outside the agreed classes.</small>
 <div><h2 id="count"></h2><div id="history"></div></div>
 <div class="actions"><button id="undo">Undo last</button><button id="draft">Save draft CSV</button></div>
 <label><input id="complete" type="checkbox" disabled> I independently counted all crossings in this shift.</label>
@@ -76,6 +80,7 @@ function review(index, checked) {
 }
 
 function render() {
+  $('taxonomy').disabled = rows.length > 0
   $('count').textContent = rows.length + (rows.length === 1 ? ' passage' : ' passages')
   $('undo').disabled = !rows.length
   $('history').replaceChildren()
@@ -127,12 +132,19 @@ function record(label) {
 $('scope').textContent = manifest.camera_id + ' · ' + manifest.clips.length + ' clips'
 $('identity').textContent = 'Shift ' + manifest.shift_id + ' · ' + manifest.start_utc + ' to ' + manifest.end_utc
 manifest.clips.forEach((clip,i) => select.add(new Option('Clip '+(i+1)+' · '+clip.start.slice(11,19)+' UTC',String(i))))
-for (const label of labels) {
-  const b = document.createElement('button')
-  b.textContent = label
-  b.onclick = () => record(label)
-  $('mark').append(b)
+function showClasses() {
+  const detailed = $('taxonomy').value === 'itc'
+  $('detailGuide').hidden = !detailed
+  $('mark').replaceChildren()
+  for (const label of detailed ? detailedLabels : legacyLabels) {
+    const b = document.createElement('button')
+    b.textContent = label
+    b.onclick = () => record(label)
+    $('mark').append(b)
+  }
 }
+$('taxonomy').onchange = showClasses
+showClasses()
 select.onchange = () => change(select.selectedIndex)
 $('prev').onclick = () => change(select.selectedIndex - 1)
 $('next').onclick = () => change(select.selectedIndex + 1)

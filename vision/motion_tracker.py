@@ -198,7 +198,8 @@ class MotionTracker:
     def __init__(self, max_lost_seconds: float = 1.5, min_hits: int = 3,
                  min_confidence: float = 0.27, *, recovery_min_confidence: float | None = None,
                  confirmed_relative_center_limit: float | None = None, car_truck_continuity: bool = False,
-                 live_continuity: bool = False, live_divider=None, dense_traffic: bool = False):
+                 live_continuity: bool = False, live_divider=None, dense_traffic: bool = False,
+                 protect_recent: bool = False):
         if not math.isfinite(max_lost_seconds) or max_lost_seconds <= 0:
             raise ValueError("max_lost_seconds must be finite and positive")
         if min_hits < 1:
@@ -217,6 +218,9 @@ class MotionTracker:
             raise ValueError("car_truck_continuity must be boolean")
         if type(dense_traffic) is not bool:
             raise ValueError("dense_traffic must be boolean")
+        if type(protect_recent) is not bool:
+            raise ValueError("protect_recent must be boolean")
+        self.protect_recent = protect_recent
         self.dense_traffic = dense_traffic
         self.max_lost_seconds = float(max_lost_seconds)
         self.min_hits = int(min_hits)
@@ -289,6 +293,10 @@ class MotionTracker:
             "max_tracks": self.max_tracks,
             "classes": sorted(CLASSES),
         }
+        if self.protect_recent:
+            configuration["protect_recent"] = dict(
+                policy_id="recent_motor_priority_v1", min_predicted_iou=.70, min_last_iou=.50,
+                competitor_iou=.45, max_disjoint_iou=.10, motor_recovery_only=True)
         if self.dense_traffic:
             configuration["dense_traffic"] = dict(
                 policy_id="recent_motor_association_v1",
@@ -371,7 +379,7 @@ class MotionTracker:
             if confidence < self.min_confidence:
                 if self.recovery_min_confidence is None or confidence < self.recovery_min_confidence:
                     continue
-                if self.dense_traffic and label not in _MOTOR_LABELS:
+                if (self.dense_traffic or self.protect_recent) and label not in _MOTOR_LABELS:
                     continue
                 low_confidence.append(len(parsed))
             parsed.append((detection, measurement, box, label, confidence))
@@ -738,7 +746,7 @@ class MotionTracker:
         measured = np.asarray([parsed[index][1] for index in detection_indices], dtype=np.float64)
         iou = _pairwise_iou(predicted[:, None, :], measured[None, :, :])
         eligible = (costs < .9) & (iou >= _RECOVERY_IOU)
-        if self.dense_traffic:
+        if self.dense_traffic or self.protect_recent:
             # Include pending births and alternate raw motor labels. Detector
             # flicker must not create a second weak car observation for a
             # truck already present in the primary set.
@@ -816,6 +824,30 @@ class MotionTracker:
             scale = np.maximum(predicted[:, None, 2:4], measurements[None, :, 2:4])
             close = np.all(np.abs(delta) <= self.confirmed_relative_center_limit * scale, axis=2)
             eligible &= ~confirmed | close
+        if self.protect_recent and tracks[0].confirmed and len(tracks) > 1:
+            # A maximum-cardinality assignment can give a van's box to a
+            # disjoint lost car and move the van to an adjacent new arrival.
+            # Veto only disjoint claims on a unique, tightly supported match.
+            # Never add a match or substitute a predicted observation.
+            recent = ages[:, None] <= self.recent_overlap_seconds
+            motor = np.asarray([t.label in _MOTOR_LABELS for t in tracks])[:, None]
+            # An established truck can be detected as a car. Allow the
+            # ordinary cross-label pass to evaluate this observation under
+            # its own uniqueness, overlap and lifetime requirements.
+            plausible = eligible & motor
+            if self.live_continuity:
+                road = np.asarray([t.label in _ROAD_LABELS for t in tracks])[:, None]
+                vehicle = np.asarray([parsed[i][3] in _ROAD_LABELS for i in detection_indices])
+                mature = np.asarray([t.hits >= _VAN_MIN_HITS for t in tracks])[:, None]
+                plausible |= road & vehicle & mature
+                if self.live_divider:
+                    plausible &= self._same_side(tracks, detection_indices, parsed)
+            strong = plausible & recent & (predicted_iou >= _VAN_IOU) & (last_box_iou >= .50)
+            overlap = np.maximum(predicted_iou, last_box_iou)
+            contenders = motor & (overlap >= _HEAVY_AMBIGUITY_IOU)
+            unique = strong & (contenders.sum(axis=1)[:, None] == 1)
+            protected = unique.any(axis=0) & (contenders.sum(axis=0) == 1)
+            eligible &= ~(protected & (overlap < .10))
         stale = confirmed & (ages[:, None] > self.stale_track_gate_after_seconds)
         x_limit = np.minimum(
             0.15,

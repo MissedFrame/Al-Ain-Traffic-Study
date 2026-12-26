@@ -188,6 +188,7 @@ class CrossingReview:
                             confidence=view.confidence,
                             quality=round(view.quality, 6),
                             matched_class=match.study_class if match else None,
+                            native_label=match.raw_label if match else None,
                             match_confidence=match.confidence if match else None,
                         )
                     )

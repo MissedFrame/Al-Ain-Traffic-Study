@@ -12,7 +12,8 @@ from vision.live_uvh import MOTOR_LABELS
 
 POLICY = "uvh26_dense_recovery_v1"
 PRECISION_POLICY = "uvh26_hsr_precision_v1"
-DENSE_PRECISION_POLICY = "uvh26_dense_precision_v1"
+DENSE_PRECISION_POLICY = "uvh26_dense_precision_v2"
+RECOVERY_FLOOR = 0.25
 DENSE_PRECISION_FRACTION = 0.50
 MAX_EXTENT = 0.20
 CROP_FRACTION = 0.625
@@ -44,6 +45,7 @@ def precision_digest(hz):
 def dense_precision_digest(hz):
     spec = dict(
         policy=DENSE_PRECISION_POLICY, base=precision_digest(hz),
+        tracking="recent_motor_priority_v1", confirmed_recovery_floor=RECOVERY_FLOOR,
         crop_fraction=DENSE_PRECISION_FRACTION, gates="finite_band_if_configured",
         selection="separated_support_slots_primary_first_then_passage_then_population",
         support="replace_second_crop_by_strong_primary_only_if_too_early_for_third",

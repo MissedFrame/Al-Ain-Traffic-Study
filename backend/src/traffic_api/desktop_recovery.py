@@ -116,7 +116,7 @@ def _watch(stack, path):
 
 def _draft_files(home, kind):
     """Projects can have tube surveys and imports can have sealed video before first startup."""
-    require(not os.path.lexists(home / field.REVIEW), INVALID)
+    require(not any(os.path.lexists(home / name) for name in (field.REVIEW, field.TMC)), INVALID)
     files = {key: home / key for key in (field.CONFIG, field.PLAN) if os.path.lexists(home / key)}
     files.update(field.survey_databases(home))
     archive = home / "recordings"
@@ -150,6 +150,8 @@ def _capture(home, target, kind, stack, watches):
         databases = [home / field.DB, *field.survey_databases(home).values()]
         if os.path.lexists(home / field.REVIEW):
             databases.append(home / field.REVIEW)
+        if os.path.lexists(home / field.TMC):
+            databases.append(home / field.TMC)
         for db in databases:
             _, check = _watch(stack, db)
             watches.append(check)

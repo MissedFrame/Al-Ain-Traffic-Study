@@ -79,6 +79,20 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(cfg.cameras[0].scene_profile, "hsr_precision")
         self.assertIsNone(cfg.cameras[1].scene_profile)
 
+    def test_ttm_checkpoint_roundtrip_and_register_guards(self):
+        a, b = self.draft["plan"]["sites"][:2]
+        point = dict(reference="TMC-1", crs="survey grid", confirmation="drawing-17")
+        a.update(tmc_point=point, latitude=24.28, longitude=54.2)
+        b.update(tmc_point=point, latitude=24.29, longitude=54.3)
+        self.assertEqual(self.client.post(API + "/validate", json=self.draft).status_code, 422)
+        b["tmc_point"] = dict(point, reference="TMC-7")
+        self.assertEqual(self.client.post(API + "/validate", json=self.draft).status_code, 422)
+        b["tmc_point"] = dict(point, reference="TMC-2")
+        self.assertEqual(self.client.post(API, json=self.draft).status_code, 201)
+        plan, _ = load_plan(self.target)
+        self.assertEqual([s.tmc_point.reference for s in plan.sites[:2]], ["TMC-1", "TMC-2"])
+        self.assertEqual(plan.sites[0].tmc_point.confirmation, "drawing-17")
+
     def test_legacy_setup_and_clock_history_roundtrip(self):
         self.draft["plan"].pop("clock_checks")
         self.client.post(API + "/validate", json=self.draft).raise_for_status()

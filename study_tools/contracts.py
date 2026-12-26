@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 MAX_BYTES = 4 * 1024 * 1024
 MAX_ROWS = 10000
-CLASSES = ('LV', 'MV', 'HV', 'MC')
+CLASSES = ('LV', 'MV', 'HV', 'MC', 'CAR', 'VAN', 'BUS', 'RIGID2', 'RIGID3', 'ARTIC3PLUS', 'OTHER')
 FIELDS = {'schema_version','study_id','revision','name','site','timezone','data_kind',
           'protocol','permissions','references','predictions','recording_segments',
           'calibrations','speed_samples','survey','readiness_request','source_selection'}

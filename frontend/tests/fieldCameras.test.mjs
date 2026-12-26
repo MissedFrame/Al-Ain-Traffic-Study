@@ -15,6 +15,8 @@ const compile = fileName => ts.transpileModule(readFileSync(new URL('../src/' + 
 }).outputText
 const code = compile('FieldCameras.tsx')
 const surveyCode = compile('HsrSurvey.tsx')
+const overlay = {}
+Function('exports', compile('desktopOverlay.ts'))(overlay)
 const wall = {}
 Function('exports', compile('fieldWallState.ts'))(wall)
 const readiness = {}
@@ -22,6 +24,7 @@ Function('require', 'exports', compile('SurveyReadiness.tsx'))(require, readines
 function load(hooks, fetch, window) {
   const components = {}
   const resolve = name => name === 'react' ? hooks : name === './HsrSurvey' ? components
+    : name === './desktopOverlay' ? overlay
     : name === './fieldWallState' ? wall
     : name === './SurveyReadiness' ? readiness : name.endsWith('.css') ? {} : ui[name] ?? require(name)
   Function('require', 'exports', surveyCode)(resolve, components)
@@ -422,7 +425,7 @@ test('Worker readiness and tracking replay are independent of backfilled footage
 test('Scene comparisons show the selected and last completed camera profiles separately', () => {
   const row = camera()
   const common = { requests: 3, batch_size: 1, compact_prepare: true, capacity_profile: true, crossing_review: false }
-  for (const [scene_profile, label] of [['dense', 'Dense traffic'], ['overhead', 'Overhead · VisDrone'], ['coverage', 'Extra UVH views'], ['hsr_precision', 'HSR precision'], ['dense_precision', 'Dense precision'], ['parallel_precision', 'Parallel inference'], ['overhead_precision', 'Overhead precision']]) {
+  for (const [scene_profile, label] of [['dense', 'Dense traffic'], ['overhead', 'Overhead · VisDrone'], ['coverage', 'Extra UVH views'], ['hsr_precision', 'HSR precision'], ['dense_precision', 'Dense precision'], ['parallel_precision', 'Parallel inference'], ['overhead_precision', 'Overhead precision'], ['overhead_consensus', 'Overhead consensus']]) {
     Object.assign(row.analysis, common, { scene_profile, latest_result_profile: common })
     assert.ok(validFieldStatus(status(row)))
     const html = render(status(row))
@@ -683,6 +686,26 @@ async function surveyView(survey, failWrite = false) {
 }
 const posts = view => view.requests.filter(r => r.method === 'POST')
 
+test('ITC evidence form only posts a selected file after confirmation on a disarmed plan', async () => {
+  const data = { ...plan, classification_scheme: 'Detailed', video_classes: { BUS: 'BUS', UNKNOWN: 'UNKNOWN' },
+    counter_classes: { Truck: 'RIGID2' }, count_checks: 1, field_logs: 0, excluded_quarters: 0 }
+  const view = await surveyView(data)
+  assert.ok(view.tree().some(n => n.props.href === '/api/field/hsr/evidence'))
+  const select = view.tree().find(n => n.props.type === 'file')
+  const content = '{"project_id":"test"}'
+  select.props.onChange({ target: { files: [new File([content], 'review.json')] } })
+  view.button('Review update').onClick()
+  assert.equal(posts(view).length, 0)
+  view.button('Apply evidence').onClick()
+  await view.tick()
+  assert.equal(posts(view)[0].path, '/api/field/hsr/evidence')
+  assert.deepEqual(JSON.parse(posts(view)[0].body), { content })
+  view.close()
+  const armed = await surveyView({ ...data, scheduler_enabled: true })
+  assert.equal(armed.tree().find(n => n.props.type === 'file').props.disabled, true)
+  armed.close()
+})
+
 test('Recording shortfall disables arming but preserves disarm and distinguishes export shortfalls', async () => {
   const storage = {
     status: 'insufficient', planned_bytes: 100, existing_bytes: 10, recording_bytes: 90,
@@ -891,6 +914,9 @@ test('A movement can be selected for human review even without a line crossing o
   assert.equal(view.button('Next'), undefined)
   view.tree().filter(n => n.type === 'select').at(-1).props.onChange({ target: { value: '0' } })
   assert.equal(view.button('Save decision').disabled, true)
+  for (const code of ['MC','CAR','VAN','RIGID2','3W','UNKNOWN']) {
+    assert.ok(view.tree().some(n => n.type === 'option' && n.props.value === code))
+  }
   assert.ok(view.tree().some(n => n.props.src?.includes('/review/frame?shift_id=morning&session_id=session&track_id=10')))
   assert.equal(posts(view).length, 0)
   view.close()

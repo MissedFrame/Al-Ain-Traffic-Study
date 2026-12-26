@@ -62,6 +62,17 @@ class LibraryTests(unittest.TestCase):
         self.assertFalse((self.src.home / "reviews.sqlite3").exists())
         self.assertEqual(self.client.post(a + "/cam01/review", json=self.src.intent).status_code, 409)
 
+    def test_tmc_actions_use_the_registered_archive_routes_and_local_roles(self):
+        path = self.paths[0] + "/cam01/tmc/jobs/" + "b" * 64 + "/"
+        for action in ("retry", "reopen"):
+            self.assertEqual(self.client.post(path + action, json={}, params=self.src.query).status_code, 422)
+            self.assertEqual(self.client.get(path + action, params=self.src.query).status_code, 404)
+        self.assertEqual(self.client.post(path + "unregistered", json={}).status_code, 404)
+        with self.access._db(write=True) as db:
+            db.execute("UPDATE users SET role='viewer'")
+        for action in ("retry", "reopen"):
+            self.assertEqual(self.client.post(path + action, json={}, params=self.src.query).status_code, 403)
+
     def test_desktop_permissions_and_capture_isolation(self):
         base = self.paths[0]
         for path in ["/control", "/hsr/schedule", "/hsr/tubes", "/cam01/preview"]:

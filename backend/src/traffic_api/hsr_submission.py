@@ -3,6 +3,39 @@
 from collections import defaultdict
 from datetime import datetime, timedelta
 
+from .hsr_itc_evidence import field_rows, requirements
+
+
+def video_checks(plan, blocks):
+    """Apply current video checks to live status and verified historical drafts.
+
+    The original package checklist must remain reproducible when an older
+    export is assessed against the version of the tables it contains.
+    """
+    from .tmc_itc import class_map, evidence_present, register_issues
+
+    video = {s.id for s in plan.sites if s.camera_id}
+    if not video:
+        return
+    blocks.update(register_issues(plan))
+    if (not plan.pilot_start and plan.adr_weekend and video.intersection({"F01-TMC-1", "F01-TMC-2"})
+            and not evidence_present(plan.weekend_reference)):
+        blocks["adr_weekend"] = "Record the agreement for the additional ADR weekend dates."
+    for name, value, message in requirements(plan):
+        if name != "counter_validation" and isinstance(value, str) and not evidence_present(value):
+            blocks[name] = message
+    if any(row.location_id in video and not (evidence_present(row.reviewer) and evidence_present(row.reference))
+           for row in plan.itc.count_checks):
+        blocks["video_samples"] = "Identify the reviewer and evidence for each independent video count."
+    if any(row.location_id in video and not (evidence_present(row.supervisor) and evidence_present(row.reference))
+           for row in plan.itc.field_logs):
+        blocks["video_logs"] = "Identify the supervisor and record for each video survey day."
+    if not any(s.kind == "ATC" for s in plan.sites) and plan.mapping.approval_reference:
+        # A video-only rehearsal or partial return has no counter codes.
+        blocks.pop("map", None)
+    if plan.mapping.approval_reference and not class_map(plan):
+        blocks["video_mapping"] = "Check the detailed video class mapping, reference and any agreed grouping."
+
 
 def checklist(plan, sites, *, quality=None, media=False, counter_links=()):
     """Surface outstanding requirements separately from permission to export a draft."""
@@ -12,7 +45,7 @@ def checklist(plan, sites, *, quality=None, media=False, counter_links=()):
             blocks[key] = message
 
     flag("pilot", plan.pilot_start is not None, "Pilot dates are for testing only.")
-    flag("scope", not plan.full_scope, "Confirm all 22 links, six turning sites and two weaving sites.")
+    flag("scope", not plan.full_scope, "Check 22 links, directions, six turning sites, two weaving sites and survey week.")
     flag("calendar", not plan.calendar_confirmed or any(
         a.date() <= day <= (b - timedelta(microseconds=1)).date()
         for s in plan.sites for a, b in plan.windows(s) for day in plan.holidays
@@ -20,8 +53,16 @@ def checklist(plan, sites, *, quality=None, media=False, counter_links=()):
     flag("map", not plan.mapping.approval_reference or not plan.mapping.tube_classes,
          "Supply the agreed class mapping and its approval reference.")
     flag("locations", any(s.latitude is None for s in plan.sites), "Supply coordinates for every site.")
-    flag("site_log", any(not s.field_notes for s in plan.sites),
+    logged = {entry.location_id for entry in plan.itc.field_logs}
+    flag("site_log", any(not s.field_notes and s.id not in logged for s in plan.sites),
          "Record conditions, incidents and roadworks or reference the field log at every site.")
+    flag("daily_log", any(not row[-1] for row in field_rows(plan)),
+         "Document weather, works, incidents and supervision on every survey day.")
+    for name, value, message in requirements(plan):
+        flag(name, value is None, message)
+    flag("outages", bool(plan.itc.outages), "Resolve excluded equipment failures and missing quarters.")
+    flag("count_checks", {r.location_id for r in plan.itc.count_checks} != {s.id for s in plan.sites},
+         "Supply independent classified count samples for every site.")
     flag("coverage", any(s["complete"] != s["expected"] for s in sites),
          "Resolve partial and missing survey quarters.")
     flag("camera", any(s.get("issues") or s.get("calibrated") is False for s in sites),

@@ -107,6 +107,10 @@ review. Previously completed recordings show the original classifier and
 results. Use `--legacy-tinyclip` with setup to restore TinyCLIP assets for pending
 historical recordings. The live camera detector uses its YOLOv8n CPU profile.
 
+## Review a short clip with the ITC vehicle models
+
+See [Review a local vehicle count](ITC_VIDEO_RECOGNITION.md) for the separate model setup and PowerShell launcher. This offline workflow accepts one local MP4 up to 180 seconds and saves a review page with supporting evidence.
+
 ## Compare UVH-26 with saved TinyCLIP results
 
 Run **Set Up UVH-26 Benchmark** once in VS Code. It downloads and verifies the

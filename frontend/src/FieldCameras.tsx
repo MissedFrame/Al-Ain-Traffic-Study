@@ -3,6 +3,7 @@ import { Icon } from './ui/icons'
 import { StatusChip, statusFromText } from './ui/StatusChip'
 import { HsrSurvey } from './HsrSurvey'
 import { fieldCameraIds, queueAdvice, queueDelays, type QueueDelays } from './fieldWallState'
+import { classNames, detailCodes, legacyCodes, needsReference, reviewGuidance, voteSummary } from './desktopOverlay'
 import './FieldCameras.css'
 
 const endpoint = '/api/field'
@@ -298,12 +299,14 @@ function GroupControls({ cameras, disabled, send }: Controls & { cameras: Camera
 type Shift = { shift_id: string; start_utc: string; segments: number; incomplete: number }
 type Candidate = {
   session_id: string; track_id: number; revision: number; automatic: string; manual: string | null
+  itc_auto: string; itc_class: string; itc_reason: string; native_label: string | null; native_votes: string
+  reviewer_evidence: string | null
   conflict: number; repeat_crossing?: number; reason: string; crossings: number; movements?: number; frame: { box: number[] } | null
   origin: string; started: string; reviewer: string | null
 }
 type ReviewPage = {
   scope: { shift_id: string; tracks: number; events: number; sessions: number; line: number[] | null }
-  total: number; reviewed: number; crossing_classes: Record<string, number>
+  total: number; reviewed: number; crossing_classes: Record<string, number>; itc_crossing_classes?: Record<string, number>
   items: Candidate[]; next_cursor: number | null
 }
 
@@ -344,6 +347,7 @@ function Closeout({ path, id, disabled }: { path: string; id: string; disabled: 
   const [selected, setSelected] = useState<Candidate | null>(null)
   const [actor, setActor] = useState('')
   const [label, setLabel] = useState('')
+  const [evidence, setEvidence] = useState('')
   const [feedback, setFeedback] = useState('')
   const [working, setWorking] = useState(false)
   const [image, setImage] = useState<'loading' | 'ready' | 'failed'>('loading')
@@ -361,6 +365,7 @@ function Closeout({ path, id, disabled }: { path: string; id: string; disabled: 
   function clear() {
     setSelected(null)
     setLabel('')
+    setEvidence('')
     setImage('loading')
   }
   const scope = (shiftId: string) => '?shift_id=' + encodeURIComponent(shiftId)
@@ -374,9 +379,10 @@ function Closeout({ path, id, disabled }: { path: string; id: string; disabled: 
     setOffset(cursor)
   }
   const save = () => action(async () => {
-    if (!selected || !label || !actor.trim()) return
+    if (!selected || !label || !actor.trim() || image !== 'ready' || (needsReference(label) && !evidence.trim())) return
     const result = await readField(path + '/review', { shift_id: shift, session_id: selected.session_id,
-      track_id: selected.track_id, revision: selected.revision, label, reviewer: actor.trim() })
+      track_id: selected.track_id, revision: selected.revision, label, reviewer: actor.trim(),
+      reviewer_evidence: evidence.trim() || null })
     await show(offset)
     setFeedback('Saved revision ' + result.revision + '. Automatic evidence is unchanged.')
   })
@@ -406,7 +412,9 @@ function Closeout({ path, id, disabled }: { path: string; id: string; disabled: 
       <p>{count.line ? quantity(count.events, 'crossing') + ' · ' + Object.entries(page.crossing_classes).map(([k, n]) => k + ' ' + n).join(' / ') : 'No counting line for this shift.'}</p>
       <p className="field-cameras__help">Decisions update this shift and future exports only. Check the manifest for gaps before using counts.</p>
       {!unavailable && <a href={path + '/package' + scope(shift)} download>Download shift ZIP</a>}
-      <strong>Unknowns, conflicts, repeat crossings and survey movements · {page.reviewed} of {page.total} reviewed</strong>
+      {count.line && page.itc_crossing_classes && <p>ITC detail · draft · {Object.entries(page.itc_crossing_classes)
+        .map(([key,n]) => key + ' ' + n).join(' / ')}</p>}
+      <strong>Crossings, conflicts, unknowns and survey movements · {page.reviewed} of {page.total} reviewed</strong>
       {page.items.length > 0 && <>
         <label>Track
           <select disabled={unavailable} value={selected ? String(page.items.indexOf(selected)) : ''}
@@ -426,7 +434,11 @@ function Closeout({ path, id, disabled }: { path: string; id: string; disabled: 
       </>}
       {selected && <>
         <p>{selected.origin} · {new Date(selected.started).toLocaleString()} · {selected.reason.replaceAll('_', ' ')}</p>
+        <p>Detector · {selected.native_label ?? 'Unresolved'} · ITC estimate {selected.itc_auto}
+          {' · '}{selected.itc_reason?.replaceAll('_', ' ')} · ITC detail {selected.itc_class}</p>
+        <p>{voteSummary(selected.native_votes)}</p>
         {selected.revision > 0 && <p>Revision {selected.revision} by {selected.reviewer} · {selected.manual}</p>}
+        {selected.reviewer_evidence && <p>{selected.reviewer_evidence}</p>}
         <img key={selected.session_id + '-' + selected.track_id}
           src={path + '/review/frame' + scope(shift) + '&session_id=' + encodeURIComponent(selected.session_id) + '&track_id=' + selected.track_id}
           alt={'Evidence for track ' + selected.track_id}
@@ -434,11 +446,21 @@ function Closeout({ path, id, disabled }: { path: string; id: string; disabled: 
         {image === 'failed' && <p>Image unavailable. Check the archive.</p>}
         <p className="field-cameras__help">{selected.frame ? 'Check the yellow box. Leave unclear vehicles unknown.' : 'No target box available. Confirm the target in the source before assigning a class.'}</p>
         <label>Reviewed by<input value={actor} maxLength={60} disabled={unavailable} onChange={e => setActor(e.target.value)} /></label>
-        <label>Human decision<select value={label} disabled={unavailable} onChange={e => setLabel(e.target.value)}>
+        <label>Human decision<select value={label} disabled={unavailable} onChange={e => { setLabel(e.target.value); setEvidence('') }}>
           <option value="">Choose a class</option>
-          {['LV', 'MV', 'HV', 'MC', '3W', 'UNKNOWN'].map(c => <option key={c} value={c}>{c === '3W' ? '3W · Three-wheeler' : c}</option>)}
+          <optgroup label="ITC detail · draft">
+            {detailCodes.map(c => <option key={c} value={c}>{c} · {classNames[c]}</option>)}
+          </optgroup>
+          <optgroup label="Legacy groups">
+            {legacyCodes.map(c => <option key={c} value={c}>{c} · {classNames[c]}</option>)}
+          </optgroup>
         </select></label>
-        <button type="button" disabled={unavailable || !actor.trim() || !label || image !== 'ready'} onClick={save}>Save decision</button>
+        <p className="field-cameras__help">{reviewGuidance(label)}</p>
+        <label>Evidence reference {needsReference(label) ? '(required)' : '(optional)'}
+          <input value={evidence} disabled={unavailable} maxLength={160} required={needsReference(label)}
+            onChange={e => setEvidence(e.target.value)} placeholder="Field log or document ID" /></label>
+        <button type="button" disabled={unavailable || !actor.trim() || !label || image !== 'ready'
+          || (needsReference(label) && !evidence.trim())} onClick={save}>Save decision</button>
       </>}
     </>}
     {working && <p role="status">Preparing shift evidence…</p>}

@@ -18,9 +18,16 @@ test('Manual CSV has deterministic unique IDs and preserves an uncertain class',
   assert.equal(csv,'camera_id,shift_id,reference_id,crossed_utc,direction,human_class\r\n' +
     'cam05,traffic-1,P0001,2026-12-20T17:47:28.870168Z,negative_to_positive,HV\r\n' +
     'cam05,traffic-1,P0002,2026-12-20T17:47:28.870168Z,positive_to_negative,UNKNOWN\r\n')
+  assert.equal(mark('negative_to_positive','3W',3)[5],'3W')
   assert.throws(() => mark('invalid','LV',3))
   assert.throws(() => mark('negative_to_positive','=1',3))
   assert.throws(() => tools.passage({...scope,shift_id:'=x'},clip,0,'negative_to_positive','LV',1))
+})
+
+test('An independent observer can distinguish detailed ITC vehicle types', () => {
+  for (const code of ['MC','CAR','VAN','BUS','RIGID2','RIGID3','ARTIC3PLUS','OTHER','UNKNOWN']) {
+    assert.equal(tools.passage(scope,clip,0,'negative_to_positive',code,1)[5],code)
+  }
 })
 
 test('A draft is visibly distinct and fails the scorer header requirement', () => {

@@ -27,7 +27,7 @@ PROGRAM = ["output/desktop/Operator", "output/desktop/Recorder", "output/desktop
                "desktop-import-check.py", "desktop_validation.py", "desktop-workspace-check.py",
                "field-reference.py", "field-reference.html", "field-reference.cjs", "field-score.py",
                "desktop-qualify.py", "hsr-survey.py", "hsr-counter-check.py", "hsr-endurance.py",
-               "hsr-calibrate.py", "hsr-watch.py",
+               "hsr-calibrate.py", "hsr-watch.py", "hsr-speed.py",
                "desktop-recovery.py", "field-backup.py", "study_backup.py", "desktop-endurance.py", "workstation-tools.py")]]
 SKIP = {"__pycache__", ".git", ".pytest_cache", ".ruff_cache", ".env", ".venv", "node_modules"}
 
@@ -98,7 +98,7 @@ def pack(output, paths, runtime):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", default="1.0.7")
+    parser.add_argument("--version", default="1.0.4")
     parser.add_argument("--drive-d", action="store_true", help="Build the D-drive edition with local shortcuts.")
     parser.add_argument("--output", type=Path, default=ROOT / "output/Windows-Setup")
     parser.add_argument("--runtime-only", action="store_true")
@@ -123,7 +123,7 @@ def main():
         return
     docs = ["docs/" + n for n in ("WINDOWS_WORKSTATION.md","DESKTOP_RECOVERY.md","DESKTOP_ENDURANCE.md","DESKTOP_IMPORT.md","FIELD_CAMERAS.md","HSR_SURVEY.md")]
     docs += ["docs/" + n for n in ("DISTRIBUTED_WORKERS.md", "DENSE_RECOVERY.md", "CAMERA_QUALIFICATION.md",
-                                 "HSR_SUBMISSION.md", "HSR_COUNTERS.md", "HSR_ACCURACY.md", "HSR_OD.md",
+                                 "ITC_1_0_4.md", "HSR_SUBMISSION.md", "HSR_COUNTERS.md", "HSR_ACCURACY.md", "HSR_OD.md",
                                  "FIELD_SCORING.md", "DENSE_PRECISION.md", "CONCURRENT_INFERENCE.md", "OVERHEAD_PRECISION.md")]
     program = pack(folder / "Workstation.zip", PROGRAM + docs, False)
     subprocess.run([str(ROOT/".toolchain/dotnet/dotnet.exe"), "publish", str(ROOT/"desktop/Setup"),

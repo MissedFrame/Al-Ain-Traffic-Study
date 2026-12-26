@@ -1,6 +1,6 @@
 [project]
 name = "al-ain-traffic-api"
-version = "0.1.0"
+version = "1.0.4"
 description = "API for the Al Ain traffic data collection study"
 requires-python = ">=3.12,<3.13"
 dependencies = [
@@ -10,6 +10,7 @@ dependencies = [
   "psycopg[binary]>=3.2,<4",
   "pandas>=2.2,<3",
   "openpyxl>=3.1,<4",
+  "pillow>=11,<14",
   "reportlab>=4.3,<5",
   "sqlalchemy>=2.0,<3",
   "uvicorn[standard]>=0.34,<1",

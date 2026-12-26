@@ -5,7 +5,9 @@ from datetime import date, datetime, time, timedelta, timezone
 from hashlib import sha256
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from study_classification.itc import DETAILED_CLASSES as ITC_CLASSES
 
 from .field_movements import example_geometry
 from .field_store import CameraID, FieldConfig, load_config
@@ -28,6 +30,7 @@ AREAS = [
     ("1B3 E311 at E75", 2, 2),
 ]
 CLASSES = ("LV", "MV", "HV", "MC", "3W", "UNKNOWN")
+ATC_CLASSES = tuple(code for code in ITC_CLASSES if code not in ("OTHER", "UNKNOWN"))
 ID = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$")]
 
 
@@ -118,6 +121,30 @@ def clock_windows(plan, site, spec):
                           check.sync_uncertainty_ms, getattr(check, "reference", None), valid)
 
 
+class TmcPoint(Strict):
+    """An explicit link to the TTM survey register and the retained surveyor's evidence."""
+
+    reference: str = Field(pattern=r"^TMC-[1-8]$")
+    crs: str = Field(min_length=2, max_length=80)
+    confirmation: str = Field(min_length=2, max_length=120)
+    gate_arms: dict[str, str] = Field(default_factory=dict, max_length=12)
+
+    @field_validator("gate_arms")
+    @classmethod
+    def verify_arms(cls, values):
+        mapping = {identifier(k): identifier(v) for k, v in values.items()}
+        if len(mapping) != len(values):
+            raise ValueError("Each gate can be assigned to only one arm.")
+        return mapping
+
+    @field_validator("crs", "confirmation")
+    @classmethod
+    def evidence(cls, value):
+        if value.strip().upper() in {"N/A", "TBD", "UNKNOWN", "PENDING", "NONE"} or "://" in value or "@" in value:
+            raise ValueError("Provide a verified CRS and a local survey drawing reference.")
+        return identifier(value)
+
+
 class Site(Strict):
     id: ID
     name: str = Field(min_length=1, max_length=100)
@@ -126,6 +153,7 @@ class Site(Strict):
     latitude: float | None = Field(default=None, ge=-90, le=90)
     longitude: float | None = Field(default=None, ge=-180, le=180)
     field_notes: str | None = Field(default=None, min_length=1, max_length=120)
+    tmc_point: TmcPoint | None = Field(default=None, exclude_if=lambda v: v is None)
     directions: list[ID] = Field(default_factory=list, max_length=12)
 
     @model_validator(mode="after")
@@ -135,6 +163,12 @@ class Site(Strict):
             raise ValueError("Provide both site coordinates in decimal degrees")
         if self.field_notes is not None:
             identifier(self.field_notes)
+        if self.tmc_point:
+            from .tmc_itc import SITES
+
+            refs = {s["reference"] for k, s in SITES.items() if k[:3] == self.id[:3]}
+            if self.kind=="ATC" or self.id not in SITES or self.tmc_point.reference not in refs:
+                raise ValueError("The TTM reference must belong to the same numbered HSR figure.")
         if self.kind == "ATC":
             if self.camera_id or not self.directions or len(set(self.directions)) != len(self.directions):
                 raise ValueError("A tube link needs unique directions and no camera")
@@ -152,7 +186,8 @@ class Mapping(Strict):
     def check(self):
         # Keep existing approved mappings intact when reopening an older project.
         keys = set(self.video_classes)
-        if keys not in (set(CLASSES), set(CLASSES) - {"3W"}) or self.video_classes["UNKNOWN"] != "UNKNOWN":
+        schemes = (set(CLASSES), set(CLASSES) - {"3W"}, set(ITC_CLASSES))
+        if keys not in schemes or self.video_classes["UNKNOWN"] != "UNKNOWN":
             raise ValueError("Provide all video classes and preserve UNKNOWN")
         for mapping in (self.video_classes, self.tube_classes):
             for k, v in mapping.items():
@@ -161,6 +196,128 @@ class Mapping(Strict):
         if self.approval_reference is not None:
             identifier(self.approval_reference)
         return self
+
+
+def effective_class(event, mapping):
+    """Return the source decision, before grouping. Never expand a coarse label."""
+    if event.get("manual"):
+        return event["manual"] if event["manual"] in mapping else "UNKNOWN"
+    if event.get("conflict"):
+        return "UNKNOWN"
+    if "CAR" in mapping:
+        if event.get("auto") == "3W":
+            return "UNKNOWN"
+        return event.get("itc_auto") or "UNKNOWN"
+    label = event.get("auto")
+    return label if label in mapping else "UNKNOWN"
+
+
+class QuarterReference(Strict):
+    location_id: ID
+    start_local: datetime
+
+    @field_validator("start_local")
+    @classmethod
+    def aligned(cls, value):
+        if value.utcoffset() != timedelta(hours=4) or quarter(value) != value:
+            raise ValueError("Use an exact Dubai quarter hour with +04:00 offset")
+        return value
+
+
+class Outage(QuarterReference):
+    direction: ID
+    reason: str
+
+    _text = field_validator("reason")(identifier)
+
+
+class CountCheck(QuarterReference):
+    movement: str
+    reviewer: str
+    reference: str
+    counts: dict[str, Annotated[int, Field(ge=0, le=999999999)]] = Field(min_length=1, max_length=128)
+
+    _text = field_validator("movement", "reviewer", "reference")(identifier)
+
+
+class FieldLog(Strict):
+    location_id: ID
+    day: date
+    weather: str
+    incidents: str
+    roadworks: str
+    supervisor: str
+    reference: str
+
+    _text = field_validator("weather", "incidents", "roadworks", "supervisor", "reference")(identifier)
+
+
+class SurveyEvidence(Strict):
+    """Operator declarations. External approval is never inferred from these entries."""
+    firm_reference: str | None = None
+    police_noc: str | None = None
+    method_reference: str | None = None
+    dates_reference: str | None = None
+    layout_reference: str | None = None
+    od_reference: str | None = None
+    variation_reference: str | None = None
+    notice_reference: str | None = None
+    notified_at: datetime | None = None
+    counter_validation: str | None = None
+    video_validation: str | None = None
+    tolerances_reference: str | None = None
+    max_class_difference: int | None = Field(default=None, ge=0)
+    max_total_difference: int | None = Field(default=None, ge=0)
+    field_logs: list[FieldLog] = Field(default_factory=list, max_length=500)
+    outages: list[Outage] = Field(default_factory=list, max_length=50000)
+    count_checks: list[CountCheck] = Field(default_factory=list, max_length=20000)
+
+    @field_validator("*")
+    @classmethod
+    def safe_reference(cls, value):
+        if isinstance(value, str):
+            if "://" in value or "@" in value:
+                raise ValueError("Use an evidence ID, never a URL or credentials")
+            return identifier(value)
+        if isinstance(value, datetime) and value.utcoffset() is None:
+            raise ValueError("Include a UTC offset for the notification time")
+        return value
+
+    def excluded(self):
+        return {(o.location_id, o.start_local.isoformat(), o.direction): o.reason for o in self.outages}
+
+    def validate_schedule(self, plan):
+        sites = {s.id: s for s in plan.sites}
+        if len(self.excluded()) != len(self.outages):
+            raise ValueError("Duplicate counter outage")
+        seen = set()
+        for row in self.field_logs:
+            site = sites.get(row.location_id)
+            if not site or not any(a.date() <= row.day <= (b - timedelta(microseconds=1)).date()
+                                   for a, b in plan.windows(site)):
+                raise ValueError("Field log is outside the site schedule")
+            key = (site.id, row.day)
+            if key in seen:
+                raise ValueError("Duplicate daily site log")
+            seen.add(key)
+        seen = set()
+        for row in [*self.outages, *self.count_checks]:
+            site = sites.get(row.location_id)
+            if not site or not any(a <= row.start_local < b for a, b in plan.windows(site)):
+                raise ValueError("Evidence outside scheduled site quarters")
+            if isinstance(row, Outage):
+                if row.direction not in site.directions:
+                    raise ValueError("Outage requires a scheduled ATC direction")
+                continue
+            if site.kind == "ATC" and row.movement not in site.directions:
+                raise ValueError("Independent counts require a valid direction")
+            mapping = plan.mapping.tube_classes if site.kind == "ATC" else plan.mapping.video_classes
+            if set(row.counts) != set(mapping.values()) - {"UNKNOWN"}:
+                raise ValueError("Include every reported class with explicit zeros, excluding UNKNOWN")
+            key = (site.id, row.start_local, row.movement)
+            if key in seen:
+                raise ValueError("Duplicate independent count")
+            seen.add(key)
 
 
 class Project(Strict):
@@ -177,6 +334,7 @@ class Project(Strict):
     sync_valid_hours: int = Field(default=72, ge=1, le=168)
     clock_checks: list[ClockCheck] = Field(default_factory=list, max_length=256)
     mapping: Mapping = Field(default_factory=Mapping)
+    itc: SurveyEvidence = Field(default_factory=SurveyEvidence)
     od_review: list[ODReview] = Field(default_factory=list, max_length=10000)
     tube_columns: dict[str, str] = Field(default_factory=dict)
     # A pilot is always a rehearsal, regardless of approval metadata.
@@ -199,6 +357,9 @@ class Project(Strict):
         cameras = [s.camera_id for s in self.sites if s.camera_id]
         if len(ids) != len(set(ids)) or len(cameras) != len(set(cameras)):
             raise ValueError("Duplicate survey locations or camera assignments")
+        points = [s.tmc_point.reference for s in self.sites if s.tmc_point]
+        if len(points) != len(set(points)):
+            raise ValueError("Each TTM video reference belongs to only one junction.")
         latest = {}
         for check in self.clock_checks:
             stamp = datetime.fromisoformat(check.sync_checked_at)
@@ -216,6 +377,7 @@ class Project(Strict):
             t = self.pilot_start
             if t.utcoffset() != timedelta(hours=4) or quarter(t) != t:
                 raise ValueError("Pilot must start at a Dubai quarter hour")
+        self.itc.validate_schedule(self)
         return self
 
     def windows(self, site):
@@ -240,10 +402,14 @@ class Project(Strict):
                 start += QUARTER
 
     @property
+    def standard_schedule(self):
+        return (self.atc_start <= self.tmc_tuesday <= self.atc_start + timedelta(days=5)
+                and all(len(s.directions) >= 2 for s in self.sites if s.kind == "ATC"))
+
+    @property
     def full_scope(self):
-        return not self.pilot_start and {s.id: s.kind for s in self.sites} == {
-            s["id"]: s["kind"] for s in register()
-        }
+        matches = {s.id: s.kind for s in self.sites} == {s["id"]: s["kind"] for s in register()}
+        return not self.pilot_start and matches and (self.standard_schedule or bool(self.itc.variation_reference))
 
     def storage(self, home):
         return home / "surveys" / self.project_id / "tubes"
@@ -324,6 +490,7 @@ def template(monday):
     return Project(
         project_id=f"HSR-{monday}",
         name="HSR traffic survey",
+        mapping=Mapping(video_classes={k: k for k in ITC_CLASSES}, tube_classes={k: k for k in ATC_CLASSES}),
         sites=sites,
         atc_start=monday,
         tmc_tuesday=monday + timedelta(days=1),

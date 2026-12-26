@@ -39,6 +39,8 @@ class DesktopIngress:
         from .desktop_import import import_router
         from .desktop_projects import project_router
         from .desktop_review import review_router
+        from .tmc_api import tmc_router
+        from .tmc_delivery import campaign_router
         from .desktop_tests_library import TestRunRoutes, catalog
 
         # Tests and demos use a private state root. The actual launcher always
@@ -53,6 +55,8 @@ class DesktopIngress:
         # The outer gate checks every route, including media and static files.
         api.include_router(field_router(home, lambda: None, _control))
         api.include_router(review_router(home))
+        api.include_router(tmc_router(home, access))
+        api.include_router(campaign_router(home, access))
         api.include_router(import_router(home, state_dir / "imports", _control, select=select))
         api.include_router(project_router(home, state_dir / "projects", _control, select=select))
         api.include_router(access.router())

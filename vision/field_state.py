@@ -3,11 +3,13 @@
 from collections import Counter
 from datetime import datetime, timezone
 from itertools import count
+import json
 from uuid import uuid4
 
 from backend.src.traffic_api.field_movements import counting_line as counting_line
 from backend.src.traffic_api.field_profile import OVERHEAD_PROFILES
 from backend.src.traffic_api.passage_engine import VEHICLE_LABELS, _advance_validated
+from study_classification.itc import detail
 from vision import field_coverage as coverage
 from vision import field_dense as dense
 from vision.field_geometry import FrameGeometry
@@ -61,9 +63,14 @@ class CameraState:
         self.movement = MovementState(config, ORIGIN, LABELS) if config else None
         self.session = str(uuid4())
         scene = self.survey.get("scene_profile", "standard")
-        self.tracker = MotionTracker(live_continuity=True, dense_traffic=scene == "dense")
         self.parallel_precision = scene == "parallel_precision"
         self.dense_precision = scene == "dense_precision"
+        self.tracker = MotionTracker(
+            live_continuity=True,
+            dense_traffic=scene == "dense",
+            protect_recent=self.dense_precision,
+            recovery_min_confidence=dense.RECOVERY_FLOOR if self.dense_precision else None,
+        )
         self.precision = self.dense_precision or scene == "hsr_precision"
         self.consensus = scene == "overhead_consensus"
         self.dense_recovery = self.precision or scene == "dense_recovery" or self.consensus
@@ -210,6 +217,7 @@ class SegmentResult:
                     reason="unsampled",
                     supporting_views=0,
                     crossings=0,
+                    **detail("UNKNOWN", 0, {}),
                 )
             row = self.rows[key] = state.active[key]
             # Count real, confirmed observations only. Never synthesize the
@@ -271,10 +279,16 @@ class SegmentResult:
             track = state.votes.tracks.get(key) if extra else state.votes.tracks[key]
             label, reason = track.decision if track else ("UNKNOWN", "supplement_only")
             support = track.support if track else 0
+            # Reuse the classifier's own independent views. An endpoint can
+            # replace the final view, never add another vote at the same time.
+            views = (track.evidence()[1] if track.endpoint else track.views) if track else ()
+            native = {t: v.raw_label for t, v in views}
             if state.coverage:
                 recovered = state.votes.recovery(key, frame.objects[key][0])
                 if recovered:
                     label, reason, support = recovered
+                    for stamp, view, _ in state.votes.support[key]:
+                        native[stamp] = view.raw_label
             # PENDING remains unresolved in counts until there is enough evidence.
             label = "UNKNOWN" if label == "PENDING" else label
             row = self.rows[key] = state.active[key]
@@ -283,9 +297,9 @@ class SegmentResult:
                 decision = aerial.consensus_decision(row)
                 if decision:
                     label, reason, support = decision
-            self._assign(row, label, reason, support)
+            self._assign(row, label, reason, support, native=Counter(native.values()))
 
-    def _assign(self, row, label, reason, support):
+    def _assign(self, row, label, reason, support, *, native=None):
         state = self.state
         previous = row["study_class"]
         if label != previous:
@@ -297,12 +311,19 @@ class SegmentResult:
             if state.movement:
                 state.movement.counts[previous] -= row["movements"]
                 state.movement.counts[label] += row["movements"]
-        row.update(study_class=label, reason=reason, supporting_views=support)
+        # Overhead consensus can change between UVH frames. Preserve the last
+        # actual native votes and recompute detail against the current broad label.
+        if native is None:
+            native = json.loads(row.get("native_votes", "{}"))
+        row.update(study_class=label, reason=reason, supporting_views=support,
+                   **detail(label, support, native))
 
     def result(self):
         state = self.state
         for group in (self.events, self.movements, self.gate_events):
             for event in group:
+                # The final detailed class joins by track at handover, after
+                # subsequent segments and human decisions can revise it.
                 event["study_class"] = self.rows[event["track_id"]]["study_class"]
         extra = {k: v for k, v in state.survey.items() if k != "movement"}
         if state.precision:
