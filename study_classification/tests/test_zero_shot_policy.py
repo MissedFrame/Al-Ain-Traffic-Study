@@ -63,10 +63,15 @@ class VoteTests(unittest.TestCase):
 
 
 class NotAVehicleTests(unittest.TestCase):
-    def test_a_track_whose_typical_view_looks_more_like_background_than_any_class_is_not_classified(self):
+    def test_a_track_whose_every_view_looks_more_like_background_than_any_class_is_not_classified(self):
+        road = dict(CAR=0.004, background=-2.0)
+        decision = policy.decide([view(**road), view(**road), view(**road)])
+        self.assertEqual(decision, {'study_class': 'UNKNOWN', 'capture_class': None, 'reason': 'background_beats_vehicle'})
+
+    def test_one_view_that_shows_a_vehicle_keeps_the_track(self):
         road = dict(CAR=0.004, background=-2.0)
         decision = policy.decide([view(CAR=0.9), view(**road), view(**road)])
-        self.assertEqual(decision, {'study_class': 'UNKNOWN', 'capture_class': None, 'reason': 'background_beats_vehicle'})
+        self.assertEqual(decision, {'study_class': 'LV', 'capture_class': 'CAR', 'reason': 'highest_total_score'})
 
     def test_a_weakly_scored_vehicle_is_kept_when_background_scores_weaker_still(self):
         faint = dict(CAR=0.004, background=logit(0.004) - 0.5)
@@ -82,10 +87,47 @@ class NotAVehicleTests(unittest.TestCase):
                                   ((900, distant), (1_600, distant), (2_500, distant), (40_000, near), (90_000, near))])
         self.assertEqual(decision, {'study_class': 'LV', 'capture_class': 'PICKUP', 'reason': 'highest_total_score'})
 
-    def test_the_larger_views_decide_whether_there_is_a_vehicle_wherever_they_fall_in_the_track(self):
+    def test_a_small_view_that_shows_a_vehicle_counts_as_much_as_a_large_one(self):
         vehicle, road = dict(CAR=0.9), dict(CAR=0.004, background=0.0)
         decision = policy.decide([view(crop_area=area, **seen) for area, seen in
-                                  ((900, vehicle), (40_000, road), (1_600, vehicle), (90_000, road), (60_000, road))])
+                                  ((900, vehicle), (40_000, road), (90_000, road), (60_000, road))])
+        self.assertEqual(decision, {'study_class': 'LV', 'capture_class': 'CAR', 'reason': 'highest_total_score'})
+
+
+class NearTieWithCarTests(unittest.TestCase):
+    def test_a_pickup_or_a_van_that_barely_leads_the_car_description_is_a_car(self):
+        for lookalike in ('PICKUP', 'VAN'):
+            with self.subTest(lookalike=lookalike):
+                decision = policy.decide([view(**{lookalike: 0.92, 'CAR': 0.90}), view(**{lookalike: 0.81, 'CAR': 0.80})])
+                self.assertEqual(decision, {'study_class': 'LV', 'capture_class': 'CAR', 'reason': 'near_tie_with_car'})
+
+    def test_a_pickup_or_a_van_clearly_ahead_of_the_car_description_keeps_its_class(self):
+        self.assertEqual(policy.decide([view(PICKUP=0.9, CAR=0.6), view(PICKUP=0.8, CAR=0.7)]),
+                         {'study_class': 'LV', 'capture_class': 'PICKUP', 'reason': 'highest_total_score'})
+        self.assertEqual(policy.decide([view(VAN=0.9, CAR=0.6)]),
+                         {'study_class': 'MV', 'capture_class': 'VAN', 'reason': 'highest_total_score'})
+
+    def test_the_lead_is_the_mean_over_every_view_of_the_track(self):
+        ahead, behind = view(VAN=0.9, CAR=0.8), view(VAN=0.3, CAR=0.36)
+        self.assertEqual(policy.decide([ahead, behind, behind])['capture_class'], 'CAR')
+        self.assertEqual(policy.decide([ahead, ahead, behind])['capture_class'], 'VAN')
+
+    def test_a_lead_exactly_at_the_margin_keeps_the_class(self):
+        lead = policy.CLEAR_LEAD_OVER_CAR
+        self.assertEqual(policy.decide([view(VAN=0.5 + lead, CAR=0.5)])['capture_class'], 'VAN')
+
+    def test_other_classes_are_not_measured_against_the_car_description(self):
+        for code, study_class in (('MOTORCYCLE', 'MC'), ('MINIBUS', 'MV'), ('BUS', 'HV')):
+            with self.subTest(code=code):
+                decision = policy.decide([view(**{code: 0.91, 'CAR': 0.90})])
+                self.assertEqual(decision, {'study_class': study_class, 'capture_class': code, 'reason': 'highest_total_score'})
+
+    def test_a_van_the_truck_type_contest_names_is_not_measured_against_the_car_description(self):
+        decision = policy.decide([view(RIGID_TRUCK_2_AXLE=0.9, CAR=0.89, VAN=0.88, truck_type={'VAN': 3.0})])
+        self.assertEqual(decision, {'study_class': 'MV', 'capture_class': 'VAN', 'reason': 'truck_type_contest'})
+
+    def test_background_is_asked_before_the_near_tie(self):
+        decision = policy.decide([view(PICKUP=0.92, CAR=0.90, background=9.0)])
         self.assertEqual(decision['reason'], 'background_beats_vehicle')
 
 
@@ -147,7 +189,7 @@ class TruckTypeTests(unittest.TestCase):
 
 class ReasonTests(unittest.TestCase):
     def test_every_reason_is_listed_for_the_class_it_can_accompany(self):
-        self.assertEqual(policy.REASONS['LV'], frozenset({'highest_total_score'}))
+        self.assertEqual(policy.REASONS['LV'], frozenset({'highest_total_score', 'near_tie_with_car'}))
         self.assertEqual(policy.REASONS['MC'], frozenset({'highest_total_score'}))
         self.assertEqual(policy.REASONS['MV'], frozenset({'highest_total_score', 'truck_type_contest'}))
         self.assertEqual(policy.REASONS['HV'], frozenset({'highest_total_score', 'truck_type_contest', 'no_readable_truck_view'}))
@@ -258,10 +300,13 @@ class CropTests(unittest.TestCase):
 class PolicyDescriptionTests(unittest.TestCase):
     def test_the_description_records_every_setting_that_changes_a_decision(self):
         description = policy.policy()
-        self.assertEqual(description['policy_id'], 'zero_shot_track_v2')
+        self.assertEqual(description['policy_id'], 'zero_shot_track_v3')
         self.assertEqual(description['max_views_per_track'], 5)
         self.assertNotIn('vehicle_score_floor', description)
-        self.assertEqual(description['not_a_vehicle_views'], 'median_over_larger_half_by_crop_area')
+        self.assertEqual(description['not_a_vehicle_views'], 'every_view')
+        self.assertEqual(description['near_tie_with_car_classes'], ['PICKUP', 'VAN'])
+        self.assertEqual(description['near_tie_with_car_lead'], 0.03)
+        self.assertEqual(description['near_tie_with_car_statistic'], 'mean_over_views_of_class_score_minus_car_score')
         self.assertEqual(description['truck_type_classes'], list(policy.TRUCK_CLASSES))
         self.assertEqual(description['truck_type_answers'], list(TRUCK_ANSWERS))
         self.assertEqual(description['truck_type_readable_short_side_px'], 48)

@@ -3,7 +3,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from functools import cache
 import math
-from statistics import fmean, median
+from statistics import fmean
 
 from dataset_tools.capture_classes import load_capture_taxonomy
 
@@ -11,7 +11,7 @@ from . import CLASS_ORDER
 from .zero_shot_scorer import (
     DEFAULT_CONTESTS, DEFAULT_PROMPTS, ZERO_SHOT_SCORE_KIND, class_logits, class_scores, load_contests, load_prompts)
 
-POLICY_ID = 'zero_shot_track_v2'
+POLICY_ID = 'zero_shot_track_v3'
 REPORTING_SCHEME = 'alain-lvmvhv-mc-v1-draft'
 UNDECIDED = 'UNKNOWN'
 # Five views scored the same as every view on both benchmark clips, at a fifth of the work.
@@ -26,8 +26,15 @@ TRUCK_CLASSES = ('RIGID_TRUCK_2_AXLE', 'RIGID_TRUCK_3_PLUS_AXLE', 'RIGID_TRUCK_A
 ARTICULATED_CLASS = 'ARTICULATED_TRUCK'
 # The contest tells rigid from articulated and never counts axles, so every rigid truck gets the class that says so.
 RIGID_CLASS = 'RIGID_TRUCK_AXLES_NOT_VISIBLE'
+CAR_CLASS = 'CAR'
+# A car scores almost as high on these descriptions as on its own, so a narrow lead for one of them is not evidence.
+CAR_LOOKALIKES = ('PICKUP', 'VAN')
+# Chosen on the four labelled clips, where leads of 0.02 and 0.03 scored within one track of each other.
+CLEAR_LEAD_OVER_CAR = 0.03
 VOTE_REASON, CONTEST_REASON, UNREADABLE_REASON = 'highest_total_score', 'truck_type_contest', 'no_readable_truck_view'
+NEAR_TIE_REASON = 'near_tie_with_car'
 REASONS = {**dict.fromkeys(CLASS_ORDER, frozenset({VOTE_REASON})),
+           'LV': frozenset({VOTE_REASON, NEAR_TIE_REASON}),
            'MV': frozenset({VOTE_REASON, CONTEST_REASON}),
            'HV': frozenset({VOTE_REASON, CONTEST_REASON, UNREADABLE_REASON}),
            UNDECIDED: frozenset({'no_scored_views', 'background_beats_vehicle', 'tied_study_classes',
@@ -70,6 +77,8 @@ def contests():
     if (any(CONTEST_REASON not in REASONS.get(class_map()[answer], ()) for answer in answers)
             or UNREADABLE_REASON not in REASONS.get(class_map()[RIGID_CLASS], ())):
         raise ValueError('A truck-type answer maps to a study class that cannot carry the contest as its reason')
+    if NEAR_TIE_REASON not in REASONS.get(class_map()[CAR_CLASS], ()):
+        raise ValueError('The car class maps to a study class that cannot carry a near tie as its reason')
     return loaded
 
 
@@ -89,7 +98,9 @@ def policy():
             'sufficient_short_side_px': SUFFICIENT_SHORT_SIDE_PX, 'min_edge_clearance_px': MIN_EDGE_CLEARANCE_PX,
             'crop_margin': CROP_MARGIN,
             'not_a_vehicle': 'best_class_mean_prompt_logit_below_highest_background_prompt_logit',
-            'not_a_vehicle_views': 'median_over_larger_half_by_crop_area',
+            'not_a_vehicle_views': 'every_view',
+            'near_tie_with_car_classes': list(CAR_LOOKALIKES), 'near_tie_with_car_lead': CLEAR_LEAD_OVER_CAR,
+            'near_tie_with_car_statistic': 'mean_over_views_of_class_score_minus_car_score',
             'truck_type_classes': list(TRUCK_CLASSES), 'truck_type_answers': list(contests()[TRUCK_TYPE]),
             'truck_type_answer_score': 'log_of_mean_exponential_of_prompt_logits',
             'truck_type_views': 'mean_over_larger_half_by_box_area_of_readable_views_else_of_all_views',
@@ -191,14 +202,19 @@ def read_view(prompt_logits, prompt_classes, further_labels, *, crop_area, box_w
 
 
 def shows_a_vehicle(views):
-    """Whether the best class describes the track's typical crop at least as well as the best background description.
+    """Whether the best class describes at least one crop of the track as well as the best background description.
 
-    The typical crop is the median of the larger half: a distant vehicle looks like road surface, so only the
-    larger crops say whether there is one. Both sides are logits of the same crop, so the comparison holds at
-    any camera height, which an absolute score did not.
+    Glare, distance or a camera overhead can make most crops of a real vehicle look like background, while
+    scenery the detector followed rarely has a single crop that a class describes better. Both sides are logits
+    of the same crop, so the comparison holds at any camera height, which an absolute score did not.
     """
-    typical = larger_half([view.crop_area for view in views])
-    return median(views[position].vehicle_logit - views[position].background_logit for position in typical) >= 0
+    return any(view.vehicle_logit >= view.background_logit for view in views)
+
+
+def barely_leads_car(capture_class, views):
+    """Whether a class a car is easily mistaken for won the vote without clearly outscoring the car description."""
+    return (capture_class in CAR_LOOKALIKES
+            and fmean(view.class_scores[capture_class] - view.class_scores[CAR_CLASS] for view in views) < CLEAR_LEAD_OVER_CAR)
 
 
 def truck_type(views):
@@ -221,9 +237,10 @@ def truck_type(views):
 def decide(views):
     """Return one track's study class, capture class and reason from its scored views.
 
-    A track whose typical crop a background description fits better than any class shows no vehicle and stays
+    A track whose every crop a background description fits better than any class shows no vehicle and stays
     undecided. Otherwise each view votes for its best class with that class's score, which is independent per
-    class. A track the vote places in a truck class then has its type settled by the truck-type contest.
+    class. A pickup or van that wins without clearly outscoring the car description is a car. A track the vote
+    places in a truck class then has its type settled by the truck-type contest.
     """
     if not views:
         return _undecided('no_scored_views')
@@ -237,6 +254,8 @@ def decide(views):
     leaders = [capture_class for capture_class, total in support.items() if highest - total <= _TIE_TOLERANCE]
     capture_class = leaders[0] if len(leaders) == 1 else None
     reason = VOTE_REASON
+    if barely_leads_car(capture_class, views):
+        capture_class, reason, leaders = CAR_CLASS, NEAR_TIE_REASON, [CAR_CLASS]
     if capture_class in TRUCK_CLASSES:
         capture_class, reason = truck_type(views)
         leaders = [capture_class]

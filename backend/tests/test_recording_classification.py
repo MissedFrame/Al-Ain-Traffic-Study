@@ -87,7 +87,7 @@ class RecordingClassificationTests(unittest.TestCase):
         digest = self.write(zero_shot, filename=ZERO_SHOT_RECEIPT)
         self.assertEqual(classification_snapshot(self.root, self.run, self.facts), (
             {'state': 'exploratory', 'model_id': 'google/siglip2-base-patch16-256',
-             'policy_id': 'zero_shot_track_v2', 'observed_facts_sha256': 'd' * 64,
+             'policy_id': 'zero_shot_track_v3', 'observed_facts_sha256': 'd' * 64,
              'counts': {'LV': 0, 'MV': 1, 'HV': 0, 'MC': 0, 'UNKNOWN': 1},
              'capture_counts': self.capture_counts(VAN=1, NO_CAPTURE_CLASS=1)}, digest))
         self.assertEqual(self.facts, saved)
