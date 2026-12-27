@@ -14,6 +14,7 @@ The application was built on Windows. This page records what has been run on Lin
 | Simulated camera with UVH-26 class estimates (`replay()` in `scripts/replay-live-analysis.py`) | Runs on a local file with CUDA; see below |
 | Classifier benchmark ([CLASSIFIER_BENCHMARK.md](CLASSIFIER_BENCHMARK.md)) | Runs: dataset build on the OpenVINO CPU environment, detectors and crop classifiers with CUDA |
 | Zero-shot recording classifier ([decision 0003](decisions/0003-zero-shot-recording-classifier.md)) | Runtime setup, model and decision run with CUDA; the sealed recording run is covered by unit tests only, because Review Studio does not start |
+| Automatic recording review batch ([FIELD_WHEEL_BODY.md](FIELD_WHEEL_BODY.md), `scripts/field-analyze.py`) | Runs with CUDA on a 4 GB GPU; see below. The Review Studio import that calls the same review does not start |
 | Backend, vision and tool unit tests | The suites touched so far pass; a full run has not been done |
 
 ## Prerequisites
@@ -94,6 +95,33 @@ vision-openvino/.venv/bin/python -B vision/worker.py --input-file /absolute/path
     --cpu-core-type performance --opencv-threads 1 --input-size 640 --inference-requests 1 \
     --tracker motion --pipelined-output > worker.ndjson
 ```
+
+## Review recordings automatically in a batch
+
+The automatic recording review in [FIELD_WHEEL_BODY.md](FIELD_WHEEL_BODY.md) runs from `scripts/field-analyze.py`. Its Windows setup uses the `.toolchain` Python and a PowerShell script; on Linux the same pinned files are installed with the environments above. Every download is checked against the SHA-256 pinned in the code or in the model manifest, and an existing file that does not match is refused.
+
+```bash
+python3 scripts/setup-uvh26.py --device cuda
+printf '{"schema_version": 1, "device": "cuda"}' > .toolchain/studio-uvh26-runtime.json
+vision-openvino/.venv/bin/python scripts/setup-field-wheel-body.py --models output/wheel-models
+vision-openvino/.venv/bin/python scripts/setup-accuracy-model.py --model yolov8s
+vision-openvino/.venv/bin/python scripts/setup-field-overhead.py
+uv pip install --python .toolchain/uvh26/.venv/bin/python --target .toolchain/field-review/deps \
+    --no-deps -r scripts/field-review-requirements.txt
+```
+
+`scripts/setup-accuracy-model.py` is the counterpart of `scripts/setup-accuracy-model.ps1`. It installs only the checkpoint the review loads. Add `--export` to also build the CPU ONNX model; the export is not bit-identical between hosts, so its digest goes to `models/weights/candidates/<model>-local.json` and the tracked manifest stays as it is. The overhead installer is needed only for the `aerial` and `overhead` profiles.
+
+Write the plan as described in [FIELD_WHEEL_BODY.md](FIELD_WHEEL_BODY.md#repeatable-local-batch) with absolute video paths: a path that contains `..` is refused, which rules out a plan-relative path that climbs out of the plan's folder. Then check the plan and run it:
+
+```bash
+vision-openvino/.venv/bin/python scripts/field-analyze.py --plan plan.json --output output/recording-run --dry-run
+vision-openvino/.venv/bin/python scripts/field-analyze.py --plan plan.json --output output/recording-run
+```
+
+The first pass runs the detector on the CPU and UVH-26 in a CUDA child; the review then runs in `.toolchain/uvh26/.venv` with `.toolchain/field-review/deps` and the OpenVINO environment's packages appended to its import path. `review_batch` in `backend/src/traffic_api/field_recording.py` and `scripts/field-recording-review.py` resolve the interpreter and the `site-packages` folder by host layout. On a GTX 1650 Ti with 4 GiB the review peaked between 2.1 and 2.4 GiB of CUDA memory on twelve clips of up to five minutes, in every profile except `overhead`, which has not been run here.
+
+Both stages take the checkout's own non-blocking GPU reservation (`.toolchain/.traffic-gpu.lock`) and fail at once when another analysis of this checkout holds it. Where other jobs share the GPU through a different lock, wrap the command in that lock and give each recording its own one-item plan and output folder, so the lock is released between recordings. A batch of one-item plans reloads the models for every recording; `primary_seconds` and `review_seconds` in `summary.json` exclude that startup.
 
 ## Not ported
 

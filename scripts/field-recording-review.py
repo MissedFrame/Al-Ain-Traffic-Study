@@ -6,6 +6,10 @@ import sys
 from time import perf_counter
 
 ROOT = Path(__file__).resolve().parents[1]
+OPENVINO_PACKAGES = (
+    "Lib/site-packages" if os.name == "nt"
+    else f"lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages"
+)
 
 
 def main():
@@ -13,7 +17,10 @@ def main():
     # The UVH environment owns CUDA Torch. Only append optional packages, so
     # OpenVINO's CPU Torch can never take precedence over the CUDA build.
     sys.path.extend([str(ROOT / ".toolchain/field-review/deps"),
-                     str(ROOT / "vision-openvino/.venv/Lib/site-packages")])
+                     str(ROOT / "vision-openvino/.venv" / OPENVINO_PACKAGES)])
+    # Only the Windows launcher puts the checkout on the import path.
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
     os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", YOLO_OFFLINE="true")
     import torch
     from study_classification.field_automatic import Models, run

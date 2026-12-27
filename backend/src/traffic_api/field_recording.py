@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 from .field_movements import counting_line
-from .python_runtime import python_command
+from .python_runtime import environment_python, python_command
 
 ROOT = Path(__file__).resolve().parents[3]
 MODES = {
@@ -53,7 +53,7 @@ def ready(*, overhead=False):
 
 def review_batch(jobs):
     """Run under the field engine's GPU reservation or the batch caller's exclusive lock."""
-    python = ROOT / ".toolchain/uvh26/.venv/Scripts/python.exe"
+    python = environment_python(ROOT / ".toolchain/uvh26/.venv")
     command = python_command(python, [str(ROOT / "scripts/field-recording-review.py")])
     subprocess.run(
         command, cwd=ROOT, check=True,

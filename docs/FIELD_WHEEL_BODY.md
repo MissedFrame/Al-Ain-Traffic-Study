@@ -35,7 +35,7 @@ The continuity pass checks for a cab and a whole vehicle alternating between two
 
 ### Windows workstation setup
 
-Use the normal project OpenVINO environment and CUDA UVH-26 runtime. The extra packages live in an isolated directory appended after the CUDA environment. The review child uses the same local device and verified weights. Run these commands from the checkout root to provision a new workstation.
+Use the normal project OpenVINO environment and CUDA UVH-26 runtime. The extra packages live in an isolated directory appended after the CUDA environment. The review child uses the same local device and verified weights. Run these commands from the checkout root to provision a new workstation. For a Linux host, see [Review recordings automatically in a batch](LINUX_DEVELOPMENT.md#review-recordings-automatically-in-a-batch).
 
 ```powershell
 $python = '.toolchain/python/cpython-3.12-windows-x86_64-none/python.exe'
