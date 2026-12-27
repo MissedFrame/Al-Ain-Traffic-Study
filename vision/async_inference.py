@@ -34,6 +34,7 @@ class _Pending:
     started_at: float
     preprocess_ms: float
     conversion_ms: float
+    reusable: bool = False
 
 
 class OpenVinoRequests:
@@ -43,6 +44,7 @@ class OpenVinoRequests:
         self.detector=detector
         self.predictor=detector._model.predictor
         self.field_mode=field_mode
+        self.spare_input=None
         if not self.predictor.done_warmup:
             raise RuntimeError('Initialize the predictor with the first real frame before async inference')
         self.compiled=self.predictor.model.compiled
@@ -61,7 +63,13 @@ class OpenVinoRequests:
         elif self.full:raise RuntimeError('Inference pipeline capacity exceeded')
         import torch
         started=time.perf_counter()
-        tensor=self.predictor.preprocess([captured.bgr]).contiguous()
+        prepare=getattr(self.predictor,'prepare_field_input',None) if self.field_mode else None
+        tensor=prepare(captured.bgr,self.spare_input) if prepare is not None else None
+        reusable=tensor is not None
+        if reusable:
+            self.spare_input=None
+        else:
+            tensor=self.predictor.preprocess([captured.bgr]).contiguous()
         if tensor.device.type!='cpu' or tensor.dtype!=torch.float32:
             raise RuntimeError('Async inference requires a float32 CPU tensor')
         array=tensor.numpy()
@@ -71,7 +79,7 @@ class OpenVinoRequests:
         previous=self.collect() if replace_oldest else None
         request=self.free.popleft()
         # Keep ownership even if start_async raises after partially starting.
-        item=_Pending(captured,request,tensor,array,started,preprocess_ms,conversion_ms)
+        item=_Pending(captured,request,tensor,array,started,preprocess_ms,conversion_ms,reusable)
         self.pending.append(item)
         request.start_async({self.compiled.input():array},share_inputs=True)
         return previous
@@ -106,11 +114,17 @@ class OpenVinoRequests:
                'output':'','occurrence':captured.timestamp}
         detected=(self.detector._create_detection_from_boxes(frame,results[0].boxes) if results
                   else self.detector._create_empty_detection(frame))
+        # The request has completed and no postprocessor still borrows this
+        # input. Keep just one spare for the next replacement, scoped to a clip.
+        if item.reusable:
+            self.spare_input=item.tensor
+            item.reusable=False
         return PreparedDetections(captured,detected,{'preprocess':item.preprocess_ms,'forward':forward_ms,
             'postprocess':(time.perf_counter()-began)*1000},item.started_at,item.conversion_ms)
 
     def close(self):
         global _FAILED_DRAIN_OWNER
+        self.spare_input=None
         if self.closed and not self.pending:return
         self.closed=True
         if self.pending:_FAILED_DRAIN_OWNER=self

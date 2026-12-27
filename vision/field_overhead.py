@@ -1,15 +1,18 @@
 """Optional VisDrone FP32 detector for overhead field cameras only.
 
 The ONNX output is normalized cx, cy, w, h followed by ten class scores.
-Only a tracking label is mapped here. Survey classes still require UVH evidence.
+Ordinary profiles keep detector categories for review only. The opt-in consensus
+trial can also classify consistently observed cars and motorcycles missed by UVH.
 """
 from collections import deque
 from contextlib import closing
-from hashlib import file_digest
+from hashlib import file_digest, sha256
+import json
 from time import perf_counter
 from types import SimpleNamespace
 
 from vision.async_inference import PreparedDetections
+from backend.src.traffic_api.field_profile import OVERHEAD_PROFILES
 
 DIGEST = "9fcba665e90280a903e96decf7d527a48e550519c40817d4eb3923f86f53ca87"
 MODEL = "visdrone-yolov8n-det-fp32-640.onnx"
@@ -23,6 +26,12 @@ REVIEW_CATEGORIES = {3: "car", 4: "van", 5: "truck", 8: "bus", 9: "motorcycle"}
 REVIEW_CONFIDENCE = .65
 REVIEW_SEPARATION_US = 200_000
 REVIEW_SPAN_US = 500_000
+CONSENSUS_POLICY = "visdrone_uvh26_consensus_v1"
+CONSENSUS_REASON = "visdrone_consensus"
+CONSENSUS_CLASSES = {"car": "LV", "motorcycle": "MC"}
+CONSENSUS_SCORE = .70
+CONSENSUS_VIEWS = 5
+CONSENSUS_SPAN_US = 1_000_000
 SIDE = 640
 MIN_SCORE = 0.35
 TILE_MIN_SCORE = 0.45
@@ -129,11 +138,21 @@ def attach_categories(metadata, prediction, shape):
             obj["_visdrone"] = det.category
 
 
-def observe_category(row, obj, fid, elapsed):
+def consensus_digest(uvh_policy):
+    spec = dict(policy=CONSENSUS_POLICY, detector=DIGEST, primary=uvh_policy,
+                classes=CONSENSUS_CLASSES, min_views=CONSENSUS_VIEWS, min_score=CONSENSUS_SCORE,
+                separation=REVIEW_SEPARATION_US, span=CONSENSUS_SPAN_US, uvh="unmatched_only")
+    return sha256(json.dumps(spec, sort_keys=True).encode("ascii")).hexdigest()
+
+
+def observe_category(row, obj, fid, elapsed, *, consensus=False):
     """Track consistent, separated, unclipped VisDrone observations in constant space."""
     category = obj["_visdrone"]
     old = row.get("_visdrone", {})
     if old is None:
+        return
+    if consensus and obj["confidence"] < CONSENSUS_SCORE:
+        # Ignore weak detections, but never credit them towards the minimum.
         return
     if not category or (old and old["category"] != category):
         row["_visdrone"] = None  # Any conflicting category makes the cue unavailable permanently.
@@ -165,13 +184,28 @@ def review_hint(history, evidence):
                 span_us=span, min_confidence=history["min_confidence"])
 
 
+def consensus_decision(row):
+    """Use the exact VisDrone output plane, never the merged car/van tracker label."""
+    evidence = row.get("uvh_evidence")
+    hint = review_hint(row.get("_visdrone"), evidence)
+    if (not hint or not row.get("label_consistent") or row["label"] != hint["category"]
+            or hint["category"] not in CONSENSUS_CLASSES or hint["min_confidence"] < CONSENSUS_SCORE
+            or hint["views"] < CONSENSUS_VIEWS or hint["span_us"] < CONSENSUS_SPAN_US
+            or evidence["primary"] < 3 or evidence["base_reason"] != "no_matched_views"):
+        return None
+    return CONSENSUS_CLASSES[hint["category"]], CONSENSUS_REASON, hint["views"]
+
+
 def validate_category(row, state):
     """Reject malformed tracker diagnostics at a field checkpoint boundary."""
     if "review_hint" in row:
         raise ValueError("Review hints must be derived, not restored")
+    consensus = state.survey.get("scene_profile") == "overhead_consensus"
+    if row.get("reason") == CONSENSUS_REASON and (not consensus or not row.get("_visdrone")):
+        raise ValueError("Missing overhead consensus provenance")
     if "_visdrone" not in row:
         return
-    if state.survey.get("scene_profile") not in ("overhead", "overhead_precision"):
+    if state.survey.get("scene_profile") not in OVERHEAD_PROFILES:
         raise ValueError("Unexpected overhead evidence")
     h = row["_visdrone"]
     if h is None:
@@ -180,6 +214,8 @@ def validate_category(row, state):
             or type(h.get("views")) is not int or not 0 <= h["views"] <= state.frame_id):
         raise ValueError("Invalid VisDrone observations")
     if not h["views"] and set(h) == {"category", "views"}:
+        if row.get("reason") == CONSENSUS_REASON:
+            raise ValueError("Empty overhead consensus history")
         return
     fields = {"first_frame", "last_frame", "first_us", "last_us"}
     if (not h["views"] or set(h) != fields | {"category", "views", "min_confidence"}
@@ -191,6 +227,9 @@ def validate_category(row, state):
             or type(h["min_confidence"]) not in (int, float)
             or not REVIEW_CONFIDENCE <= h["min_confidence"] <= 1):
         raise ValueError("Invalid VisDrone observation span")
+    if row.get("reason") == CONSENSUS_REASON and consensus_decision(row) != (
+            row["study_class"], row["reason"], row["supporting_views"]):
+        raise ValueError("Unsubstantiated overhead decision")
 
 
 def tile_windows(width, height):

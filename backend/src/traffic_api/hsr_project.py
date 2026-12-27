@@ -27,7 +27,7 @@ AREAS = [
     ("1B2 E311 at E14", 4, 0),
     ("1B3 E311 at E75", 2, 2),
 ]
-CLASSES = ("LV", "MV", "HV", "MC", "UNKNOWN")
+CLASSES = ("LV", "MV", "HV", "MC", "3W", "UNKNOWN")
 ID = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$")]
 
 
@@ -150,7 +150,9 @@ class Mapping(Strict):
 
     @model_validator(mode="after")
     def check(self):
-        if set(self.video_classes) != set(CLASSES) or self.video_classes["UNKNOWN"] != "UNKNOWN":
+        # Keep existing approved mappings intact when reopening an older project.
+        keys = set(self.video_classes)
+        if keys not in (set(CLASSES), set(CLASSES) - {"3W"}) or self.video_classes["UNKNOWN"] != "UNKNOWN":
             raise ValueError("Provide all video classes and preserve UNKNOWN")
         for mapping in (self.video_classes, self.tube_classes):
             for k, v in mapping.items():

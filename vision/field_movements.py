@@ -11,8 +11,13 @@ from backend.src.traffic_api.passage_engine import _advance_validated
 class MovementState:
     def __init__(self, config, origin, labels):
         self.config, self.origin = config, origin
-        self.gates = [(g, counting_line(g["line"])) for g in config["gates"]]
         self.routes = {(r["origin"], r["destination"]): r["turn"] for r in config.get("routes", [])}
+        # A commissioned same-gate route can reverse within a few pixels.
+        # Its two stable sides remain sufficient evidence of a U-turn.
+        self.gates = [
+            (g, counting_line(g["line"], allow_short_returns=(g["name"], g["name"]) in self.routes))
+            for g in config["gates"]
+        ]
         self.limit_us = round(config.get("max_travel_seconds", 120) * 1_000_000)
         self.sides, self.last, self.entries = {}, {}, {}
         self.counts = Counter({label: 0 for label in labels})

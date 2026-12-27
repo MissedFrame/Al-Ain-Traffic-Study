@@ -114,12 +114,19 @@ class OpenVinoRuntimeTests(unittest.TestCase):
             predictor = detector._model.predictor
             predictor.imgsz = (640, 640)
             rng = np.random.default_rng(55)
+            spare = predictor.prepare_field_input(np.zeros((1080, 1920, 3), dtype=np.uint8), None)
             for h, w in ((1080, 1920), (641, 397), (640, 640)):
                 im = rng.integers(0, 256, size=(h, w, 3), dtype=np.uint8)
                 expected = super(type(predictor), predictor).preprocess([im])
                 actual = predictor.preprocess([im])
                 self.assertTrue(actual.is_contiguous())
                 self.assertTrue(torch.equal(actual, expected))
+                recycled = predictor.prepare_field_input(im, spare)
+                if h == 1080:
+                    self.assertIs(recycled, spare)
+                    self.assertTrue(torch.equal(recycled, expected))
+                else:
+                    self.assertIsNone(recycled)
             self.assertTrue(torch.equal(predictor.preprocess(actual), actual))
             first = backend(torch.full((1, 3, 640, 640), .25))[0]
             second = backend(torch.full((1, 3, 640, 640), 1.5))[0]

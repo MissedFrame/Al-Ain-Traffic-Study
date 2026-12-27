@@ -358,7 +358,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument(
-        "--gaps", metavar="CAMERA", help="List possible recovery intervals for cam01 through cam10"
+        "--gaps", metavar="CAMERA", help="List possible recovery intervals for cam01 through cam22"
     )
     action.add_argument("--manifest", type=Path, help="Preview one local manifest of staged recordings")
     parser.add_argument(

@@ -141,7 +141,7 @@ class FieldControlTests(unittest.TestCase):
             {
                 "cameras": [
                     dict(camera_id=f"cam{i:02}", name=f"Approach {i}", main=f"rtsp://192.168.14.{i}/main")
-                    for i in range(1, 11)
+                    for i in range(1, 23)
                 ],
                 "archive": str(self.home / "new-archive"),
             }
@@ -149,8 +149,22 @@ class FieldControlTests(unittest.TestCase):
         with patch("traffic_api.field_service.shutil.disk_usage", return_value=SimpleNamespace(free=1024**3)):
             free, need = check_capacity(fleet, self.home)
         self.assertEqual(free, 1024**3)
-        self.assertEqual(need, 10 * 1024**3 + 1_036_800_000_000)
+        self.assertEqual(need, 10 * 1024**3 + 2_280_960_000_000)
         self.assertFalse((self.home / "new-archive").exists())
+
+    def test_twenty_two_camera_boundary_for_configuration_and_controls(self):
+        def camera(i):
+            return dict(camera_id=f"cam{i:02}", name=f"Approach {i}", main=f"rtsp://192.168.14.{i}/main")
+
+        fleet = [camera(i) for i in range(1, 23)]
+        self.assertEqual(len(FieldConfig(cameras=fleet).cameras), 22)
+        for item in fleet:
+            Command(camera_id=item["camera_id"], action="record")
+        for invalid in (fleet + [camera(23)], [camera(23)], [camera(0)], fleet[:-1] + [camera(11)]):
+            with self.assertRaises(ValueError):
+                FieldConfig(cameras=invalid)
+        with self.assertRaises(ValueError):
+            Command(camera_id="cam23", action="record")
 
     def test_worker_loading_is_informational_and_startup_failure_is_reported(self):
         self.segment()

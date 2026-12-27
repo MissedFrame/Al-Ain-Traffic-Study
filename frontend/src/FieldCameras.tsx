@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Icon } from './ui/icons'
 import { StatusChip, statusFromText } from './ui/StatusChip'
 import { HsrSurvey } from './HsrSurvey'
-import { queueAdvice, queueDelays, type QueueDelays } from './fieldWallState'
+import { fieldCameraIds, queueAdvice, queueDelays, type QueueDelays } from './fieldWallState'
 import './FieldCameras.css'
 
 const endpoint = '/api/field'
@@ -25,7 +25,7 @@ const workerStates = {
   recovering: 'Restoring tracking', unavailable: 'Unavailable',
 }
 type FieldProfile = {
-  scene_profile?: 'coverage' | 'dense' | 'dense_recovery' | 'hsr_precision' | 'parallel_precision' | 'dense_precision' | 'overhead_precision' | 'overhead'
+  scene_profile?: 'coverage' | 'dense' | 'dense_recovery' | 'hsr_precision' | 'parallel_precision' | 'dense_precision' | 'overhead_precision' | 'overhead' | 'overhead_consensus'
   batch_size?: number; requests?: number; crossing_review?: boolean
   compact_prepare?: boolean; detector_backend?: 'openvino' | 'cuda'
 }
@@ -76,7 +76,7 @@ function validProfile(p: FieldProfile) {
     && (p.detector_backend === undefined || p.detector_backend === 'openvino' || p.detector_backend === 'cuda')
 }
 
-export const sceneNames = { coverage: 'Extra UVH views', dense: 'Dense traffic', dense_recovery: 'Dense recovery', hsr_precision: 'HSR precision', parallel_precision: 'Parallel inference', dense_precision: 'Dense precision', overhead_precision: 'Overhead precision', overhead: 'Overhead · VisDrone' }
+export const sceneNames = { coverage: 'Extra UVH views', dense: 'Dense traffic', dense_recovery: 'Dense recovery', hsr_precision: 'HSR precision', parallel_precision: 'Parallel inference', dense_precision: 'Dense precision', overhead_precision: 'Overhead precision', overhead: 'Overhead · VisDrone', overhead_consensus: 'Overhead consensus · VisDrone' }
 
 function profileSettings({ requests, batch_size, crossing_review, compact_prepare, detector_backend, scene_profile }: FieldProfile) {
   if (requests === undefined || batch_size === undefined) return 'Inference settings unavailable'
@@ -103,8 +103,8 @@ function profileLabel(profile: Camera['analysis']) {
 export function validFieldStatus(data: FieldStatus) {
   const text = (value: unknown) => value == null || typeof value === 'string'
   return data && typeof data.configured === 'boolean' && typeof data.online === 'boolean'
-    && text(data.message) && Array.isArray(data.cameras) && data.cameras.length <= 10
-    && data.cameras.every(c => c && typeof c.camera_id === 'string' && /^cam(0[1-9]|10)$/.test(c.camera_id)
+    && text(data.message) && Array.isArray(data.cameras) && data.cameras.length <= fieldCameraIds.length
+    && data.cameras.every(c => c && fieldCameraIds.includes(c.camera_id)
       && typeof c.name === 'string' && text(c.error) && text(c.last_frame_at) && text(c.last_segment_at) && text(c.epoch)
       && Number.isFinite(c.until ?? 0)
       && (c.preview_at == null || (typeof c.preview_at === 'string' && Number.isFinite(Date.parse(c.preview_at))))
@@ -120,8 +120,10 @@ export function validFieldStatus(data: FieldStatus) {
       && [c.analysis.lag_seconds, c.analysis.backlog_seconds, c.analysis.oldest_pending_seconds,
         c.analysis.processing_fps, c.analysis.worker_processing_fps, c.analysis.worker_seconds_per_video_second,
         c.analysis.result_delay_seconds].every(v => v == null || (Number.isFinite(v) && v >= 0))
-      && [c.analysis.worker_pool_size, c.analysis.worker_pool_online, c.analysis.worker_pool_unavailable,
-        c.analysis.worker_camera_count].every(v => v == null || (Number.isSafeInteger(v) && v >= 0 && v <= 11))
+      && [c.analysis.worker_pool_size, c.analysis.worker_pool_online, c.analysis.worker_pool_unavailable]
+        .every(v => v == null || (Number.isSafeInteger(v) && v >= 0 && v <= 11))
+      && (c.analysis.worker_camera_count == null || (Number.isSafeInteger(c.analysis.worker_camera_count)
+        && c.analysis.worker_camera_count >= 0 && c.analysis.worker_camera_count <= fieldCameraIds.length))
       && (c.analysis.worker_prepared === undefined || typeof c.analysis.worker_prepared === 'boolean')
       && (c.analysis.capacity_profile === undefined || typeof c.analysis.capacity_profile === 'boolean')
       && (c.analysis.worker_state == null || (typeof c.analysis.worker_state === 'string' && Object.hasOwn(workerStates, c.analysis.worker_state)))
@@ -143,7 +145,7 @@ export function validFieldStatus(data: FieldStatus) {
 // A restored clip catalog can populate Review Studio before the recorder has
 // ever published a snapshot. Never feed those entries into live camera metrics.
 export function parseFieldStatus(data: Omit<FieldStatus, 'cameras'> & { cameras: (Camera | Archived)[] }): FieldStatus | undefined {
-  if (!data || !Array.isArray(data.cameras) || data.cameras.length > 10) return
+  if (!data || !Array.isArray(data.cameras) || data.cameras.length > fieldCameraIds.length) return
   const cameras: Camera[] = []
   const archived: CatalogCamera[] = []
   for (const row of data.cameras) {
@@ -152,7 +154,7 @@ export function parseFieldStatus(data: Omit<FieldStatus, 'cameras'> & { cameras:
       if (row.catalog_only !== true || !data.configured || data.online || row.state !== 'stopped'
           || row.desired_running !== false || row.preview !== false || row.until !== null
           || row.analysis?.enabled !== false || row.analysis.state !== 'offline'
-          || typeof row.camera_id !== 'string' || !/^cam(0[1-9]|10)$/.test(row.camera_id)
+          || !fieldCameraIds.includes(row.camera_id)
           || typeof row.name !== 'string' || !Number.isSafeInteger(row.segments) || row.segments <= 0) return
       archived.push({ camera_id: row.camera_id, name: row.name, segments: row.segments })
     } else cameras.push(row)
@@ -434,7 +436,7 @@ function Closeout({ path, id, disabled }: { path: string; id: string; disabled: 
         <label>Reviewed by<input value={actor} maxLength={60} disabled={unavailable} onChange={e => setActor(e.target.value)} /></label>
         <label>Human decision<select value={label} disabled={unavailable} onChange={e => setLabel(e.target.value)}>
           <option value="">Choose a class</option>
-          {['LV', 'MV', 'HV', 'MC', 'UNKNOWN'].map(c => <option key={c} value={c}>{c}</option>)}
+          {['LV', 'MV', 'HV', 'MC', '3W', 'UNKNOWN'].map(c => <option key={c} value={c}>{c === '3W' ? '3W · Three-wheeler' : c}</option>)}
         </select></label>
         <button type="button" disabled={unavailable || !actor.trim() || !label || image !== 'ready'} onClick={save}>Save decision</button>
       </>}
@@ -529,7 +531,7 @@ function CameraTile({ camera, online, disabled, send, permissions }: Controls & 
         {!!analysis.recovery_pending && <><br/>{analysis.recovery_pending} recovery clips queued</>}
       </p>}
     <dl className="field-camera__classes" aria-label="Latest session vehicle classes">
-      {['LV', 'MV', 'HV', 'MC', 'UNKNOWN'].map(key => <div key={key}><dt>{key === 'UNKNOWN' ? 'Unknown' : key}</dt>
+      {['LV', 'MV', 'HV', 'MC', '3W', 'UNKNOWN'].map(key => <div key={key}><dt>{key === 'UNKNOWN' ? 'Unknown' : key}</dt>
         <dd>{session ? (analysis.counts[key] ?? 0).toLocaleString() : '—'}</dd></div>)}
     </dl>
     {session && analysis.tracks > 0 && analysis.counts.UNKNOWN === analysis.tracks &&
@@ -620,7 +622,7 @@ export function FieldOverview({ data, stale, disabled, send, permissions, delays
           <p>Create or open a project to set up cameras.</p>
           <a className="field-cameras__primary" href="/?workspace=projects">Open Projects</a>
         </> :
-          <p>Configure up to ten cameras in <code>data/field/cameras.json</code> and run <strong>Start Field Cameras</strong> in VS Code.</p>)}
+          <p>Configure up to {fieldCameraIds.length} cameras in <code>data/field/cameras.json</code> and run <strong>Start Field Cameras</strong> in VS Code.</p>)}
         {configured && message && <p>{message}</p>}
       </div>
     </div> : <>

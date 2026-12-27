@@ -27,6 +27,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "backend/src")]
 from scripts.study_backup import BackupError, fresh, plain, private_directory, require, safe_name, signature
 from dataset_tools.paths import _absolute_path_without_reparse
 from traffic_api.field_media_archive import _index, _name, _regular, iter_segments
+from traffic_api.field_profile import CAMERA_IDS
 from traffic_api.field_store import FieldConfig, binding, camera_identity, field_home, load_config
 from traffic_api.hsr_project import MAX_PLAN_BYTES, Project
 from traffic_api.study_recorder import _lock
@@ -292,7 +293,7 @@ def create(home, destination):
         archive = directory(config.archive_root(home))
         ids = {spec.camera_id for spec in config.cameras}
         for path in archive.iterdir():
-            if re.fullmatch("cam(?:0[1-9]|10)", path.name):
+            if path.name in CAMERA_IDS:
                 require(path.name in ids, "Archive includes cameras missing from the current configuration.")
         projects = survey_databases(home)
         databases = {DB: home / DB, **projects}

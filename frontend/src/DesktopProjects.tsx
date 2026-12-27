@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Icon } from './ui/icons'
+import { fieldCameraIds } from './fieldWallState'
 import { canReturnHome, confirmWorkspaceSwitch } from './workspaceSwitch'
 import { DraftChecks, StorageEstimate, type StoragePlan, type Submission } from './SurveyReadiness'
 import './DesktopProjects.css'
@@ -7,7 +8,7 @@ import './DesktopProjects.css'
 const root = '/api/desktop/projects'
 const field = '/api/field'
 const kinds = { ATC: 'Tube counts', TMC: 'Turning', OD: 'Weaving' }
-const labels = ['LV', 'MV', 'HV', 'MC', 'UNKNOWN']
+const labels = ['LV', 'MV', 'HV', 'MC', '3W', 'UNKNOWN']
 const split = (s: string) => s.split(',').map(v => v.trim()).filter(Boolean)
 const fmt = (n: number) => n.toLocaleString('en-US')
 type Site = {
@@ -21,7 +22,7 @@ type Survey = {
   mapping_reference_entered?: boolean; mapping_observations_checked?: boolean
 }
 type Camera = {
-  scene_profile?: 'dense_recovery' | 'hsr_precision' | 'parallel_precision' | 'dense_precision' | 'overhead' | 'overhead_precision' | null
+  scene_profile?: 'coverage' | 'dense' | 'dense_recovery' | 'hsr_precision' | 'parallel_precision' | 'dense_precision' | 'overhead' | 'overhead_precision' | 'overhead_consensus' | null
   name: string; camera_id: string; site: string; main: string; sub: string | null; max_mbps: number; line: number[]
   calibration_id: string | null; sync_checked_at: string | null; clock_offset_ms: number | null; sync_uncertainty_ms: number | null
   movement: {
@@ -350,7 +351,7 @@ function Setup({ initial, dismiss, created }: { initial: Draft; dismiss(): void;
       <details className="dp-option">
         <summary>Reporting codes and approval · {codes.length} tube {codes.length === 1 ? 'code' : 'codes'}</summary>
         <p>Use approved labels only. Unknown vehicles stay unresolved.</p>
-        <div className="dp-form">{labels.map(k => <label key={k}>Video · {k}<input value={plan.mapping.video_classes[k]} disabled={k === 'UNKNOWN'}
+        <div className="dp-form">{labels.map(k => <label key={k}>Video · {k === '3W' ? '3W (three-wheeler)' : k}<input value={plan.mapping.video_classes[k] ?? ''} placeholder={k === '3W' ? 'No mapping' : undefined} disabled={k === 'UNKNOWN'}
           onChange={e => update({mapping:{ ...plan.mapping, video_classes:{ ...plan.mapping.video_classes, [k]:e.target.value } }})}/></label>)}
           <label>Approval reference<input value={plan.mapping.approval_reference ?? ''} onChange={e => update({mapping:{ ...plan.mapping, approval_reference:e.target.value || null }})}/></label>
         </div>
@@ -385,14 +386,17 @@ function Setup({ initial, dismiss, created }: { initial: Draft; dismiss(): void;
         <p>{camera.movement.kind === 'turning' ? 'Turning movements' : 'Weaving OD'} · Use private RTSP addresses. Both ends of a route must be visible in this view.</p>
         <fieldset disabled={!included.has(camera.site)}>
           <div className="dp-form">
-            <label>Camera ID<select value={camera.camera_id} onChange={e => assign(e.target.value)}>{Array.from({length:10}, (_,i) =>
-              <option key={i}>{'cam' + String(i+1).padStart(2,'0')}</option>)}</select></label>
+            <label>Camera ID<select value={camera.camera_id} onChange={e => assign(e.target.value)}>{fieldCameraIds.map(id =>
+              <option key={id}>{id}</option>)}</select></label>
             <label>Peak Mbit/s<input type="number" min="0.1" max="100" step=".1" value={camera.max_mbps} onChange={e => change({max_mbps:+e.target.value})}/></label>
             <label>Analysis profile<select value={camera.scene_profile ?? ''} onChange={e => change({scene_profile:(e.target.value || null) as Camera['scene_profile']})}>
               <option value="">Production</option>
+              <option value="coverage">Extra UVH views · trial</option>
+              <option value="dense">Dense traffic · trial</option>
               <option value="parallel_precision">Parallel inference · trial</option>
               <option value="dense_precision">Dense precision · trial</option>
               <option value="overhead">Overhead single pass · trial</option>
+              <option value="overhead_consensus">Overhead consensus · trial</option>
               <option value="overhead_precision">Overhead precision · trial</option>
               <option value="hsr_precision">HSR precision · trial</option>
               <option value="dense_recovery">Dense recovery · trial</option>
@@ -400,6 +404,9 @@ function Setup({ initial, dismiss, created }: { initial: Draft; dismiss(): void;
             {camera.scene_profile === 'parallel_precision' && <p>Detection and tracking overlap. Classification timing stays the same.</p>}
             {camera.scene_profile === 'dense_precision' && <p>Extra views near lines and gates. Review conflicting labels.</p>}
             {camera.scene_profile === 'overhead' && <p>Install VisDrone on every worker. Check counts and classes on local footage.</p>}
+            {camera.scene_profile === 'overhead_consensus' && <p>Install VisDrone on every worker. When UVH finds no match, five consistent overhead views can classify a car or motorcycle. Review these estimates.</p>}
+            {camera.scene_profile === 'dense' && <p>Use stricter tracking and extra classification views in crowded traffic.</p>}
+            {camera.scene_profile === 'coverage' && <p>Collect extra classification views for young tracks and vehicles near a counting line.</p>}
             {camera.scene_profile === 'overhead_precision' && <p>Install VisDrone on every worker. Overlapping crops take longer. Check for missed or duplicate passages.</p>}
             {camera.scene_profile === 'hsr_precision' && <p>Extra views near lines and gates. Review recovered labels and repeat crossings.</p>}
             {camera.scene_profile === 'dense_recovery' && <p>Extra UVH-26 views for small vehicles. Check processing delay and recovered classes.</p>}

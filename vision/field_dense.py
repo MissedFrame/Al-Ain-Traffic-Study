@@ -20,12 +20,14 @@ EDGE_MARGIN = 0.01
 LINE_BAND = coverage.GATE_BAND
 
 
-def digest(hz):
+def digest(hz, *, mixed_middle=False):
     spec = dict(
         policy=POLICY, base=coverage.digest(hz), max_extent=MAX_EXTENT,
         crop_fraction=CROP_FRACTION, edge_margin=EDGE_MARGIN, line_band=LINE_BAND,
         selection="confirmed_small_vehicles_3x3_line_priority",
     )
+    if mixed_middle:
+        spec["support_selection"] = "retain_earliest_opposite_source_middle_view_v1"
     return sha256(json.dumps(spec, sort_keys=True).encode("ascii")).hexdigest()
 
 

@@ -3,11 +3,13 @@ import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 from pathlib import Path
+from datetime import timedelta
 from tempfile import TemporaryDirectory
 import numpy as np
 import test_field_worker as fixture
 from vision import field_overhead as aerial
 from vision.field_coverage import review_row
+from vision.field_state import CameraState, ORIGIN, counting_line
 
 
 class AerialDetectionTests(unittest.TestCase):
@@ -110,6 +112,84 @@ class AerialDetectionTests(unittest.TestCase):
 
 
 class ReviewEvidenceTests(unittest.TestCase):
+    def test_consensus_survives_worker_restart_and_later_dissent_revises_the_count(self):
+        f = fixture.FieldWorkerTests()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        self.addCleanup(f.tearDown)
+        f.gpu.predict = lambda frame: []
+        options = dict(scene_profile="overhead_consensus", checkpoint_enabled=True)
+
+        def ordered(source, telemetry):
+            for frame in source:
+                yield frame, f.engine.detector
+
+        def categories(metadata, prediction, shape):
+            for obj in metadata["objects"]:
+                obj["_visdrone"] = "car" if metadata["frame_id"] <= 36 else "van"
+
+        f.engine.overhead = NS(ordered=ordered)
+        with patch.object(aerial, "attach_categories", side_effect=categories):
+            first = f.engine.process(f.request(length=32, **options))
+            self.assertEqual(first["crossing_counts"]["LV"], 1)
+            self.assertEqual(first["tracks_detail"][0]["reason"], "visdrone_consensus")
+            f.engine.cameras.clear()
+            second = f.engine.process(f.request(length=4, seq=1, restore_checkpoint=first["checkpoint"], **options))
+            self.assertEqual(second["session_id"], first["session_id"])
+            self.assertEqual(second["crossing_counts"]["LV"], 1)
+            third = f.engine.process(f.request(length=4, seq=2, restore_checkpoint=second["checkpoint"], **options))
+            self.assertEqual(third["crossings"], 1)
+            self.assertEqual(third["crossing_counts"]["UNKNOWN"], 1)
+            self.assertNotIn("class_evidence", third["tracks_detail"][0])
+
+    def test_consensus_requires_independent_visdrone_evidence_and_no_uvh_matches(self):
+        for category, expected in (("car", "LV"), ("motorcycle", "MC"), ("van", None),
+                                   ("truck", None), ("bus", None)):
+            row = self.row() | dict(label=category, label_consistent=True)
+            row["uvh_evidence"]["base_reason"] = "no_matched_views"
+            item = dict(confidence=.85, box=[.2,.3,.45,.45], _visdrone=category)
+            for frame in (1, 2, 6, 11, 16, 21):
+                aerial.observe_category(row, item, frame, 40_000*(frame-1), consensus=True)
+            self.assertIsNone(aerial.consensus_decision(row))
+            aerial.observe_category(row, item, 26, 1_000_000, consensus=True)
+            outcome = aerial.consensus_decision(row)
+            self.assertEqual(outcome, (expected, "visdrone_consensus", 6) if expected else None)
+            for change in (dict(unmatched=3), dict(veto="supplemental_conflict"), dict(primary=2, unmatched=3)):
+                self.assertIsNone(aerial.consensus_decision(row | {"uvh_evidence":row["uvh_evidence"] | change}))
+            self.assertIsNone(aerial.consensus_decision(row | {"label_consistent":False}))
+            aerial.observe_category(row, item | {"_visdrone":None}, 27, 1_040_000, consensus=True)
+            self.assertIsNone(aerial.consensus_decision(row))
+
+    def test_consensus_revises_crossing_totals_and_withdraws_between_uvh_samples(self):
+        for profile in ("overhead", "overhead_consensus"):
+            state = CameraState("cam", "epoch", counting_line([0,.5,1,.5]), {"scene_profile":profile})
+            segment = state.segment()
+            def observe(fid, elapsed, category):
+                bottom = .45 if fid <= 2 else .55
+                obj = dict(track_id=f"{state.session}:1", label="car", observed=True, confirmed=True,
+                           box=[.3,bottom-.3,.6,bottom], confidence=.82, _visdrone=category)
+                metadata = dict(frame_id=fid, session_id=state.session, objects=[obj], tracking=dict(ended_ids=[]))
+                return segment.observe(metadata, ORIGIN+timedelta(microseconds=elapsed), elapsed)
+            for fid in range(1, 6):
+                elapsed = (fid-1)*250_000
+                boxes = observe(fid, elapsed, "car")
+                segment.score(NS(epoch=state.session, frame_id=fid, elapsed_us=elapsed, objects=boxes), [])
+            data = segment.result()
+            self.assertEqual(data["crossings"], 1)
+            if profile == "overhead":
+                self.assertEqual(data["counts"]["UNKNOWN"], 1)
+                continue
+            self.assertEqual(data["crossing_counts"]["LV"], 1)
+            self.assertEqual(data["tracks_detail"][0]["class_evidence"]["category"], "car")
+            self.assertEqual(data["policy_id"], aerial.CONSENSUS_POLICY)
+            aerial.validate_category(state.active[1], state)
+            with self.assertRaises(ValueError):
+                aerial.validate_category(state.active[1] | {"study_class":"MC"}, state)
+            self.assertIsNone(observe(6, 1_020_000, "van"))
+            self.assertEqual(state.crossings["UNKNOWN"], 1)
+            self.assertEqual(state.counts["LV"], 0)
+            self.assertEqual(segment.result()["events"][0]["study_class"], "UNKNOWN")
+
     def row(self):
         return dict(first_frame=1, last_frame=26, track_id=1, study_class="UNKNOWN", reason="no_matched_views",
                     supporting_views=0, uvh_evidence=dict(primary=3, extra=1, unmatched=4))

@@ -109,9 +109,9 @@ def verify_pictures(home):
                 if row and not row.startswith(b"#")]
 
     counts = {}
-    for i in range(1, 11):
-        cid = f"cam{i:02}"
-        original = pictures(home / f"source-{i:02}-main.mp4")
+    for camera in load_config(home).cameras:
+        cid = camera.camera_id
+        original = pictures(home / f"source-{cid[3:]}-main.mp4")
         actual = []
         for segment in iter_segments(home / "recordings" / cid):
             actual.extend(pictures(segment["path"]))

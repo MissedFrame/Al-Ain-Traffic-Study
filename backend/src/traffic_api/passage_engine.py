@@ -45,7 +45,7 @@ def validate_config(value: dict) -> dict:
     if not isinstance(value, dict) or set(value) != _FIELDS:
         raise ValueError('Counting configuration fields do not match the supported contract')
     if (value['algorithm'] != 'line_crossing_v1' or value['anchor'] != 'bottom_center'
-            or value['repeat_policy'] != 'every_stable_crossing'
+            or value['repeat_policy'] not in ('every_stable_crossing', 'clear_before_return')
             or value['eligible_labels'] != list(VEHICLE_LABELS)):
         raise ValueError('Unsupported counting policy')
     start, end = _point(value['start']), _point(value['end'])
@@ -129,6 +129,36 @@ def _side(distance):
     return 1 if distance > _EPS else -1 if distance < -_EPS else 0
 
 
+def _clearance(config, width, height):
+    """Distance along the line normal, scaled to the observed vehicle."""
+    a, b = config['start'], config['end']
+    dx, dy = abs(b[0]-a[0]), abs(b[1]-a[1])
+    extent = (dy*width + dx*height) / math.hypot(dx, dy)
+    return max(2*config['deadband'], .35*extent)
+
+
+def _discontinuous_return(config, state, frame_id, point, distance, width, height):
+    """Don't interpolate a reverse crossing through a likely change of vehicle."""
+    if frame_id - state['last_frame'] < 3 or state.get('await_clear'):
+        return False
+    history = state.get('recent_distances', ())
+    if len(history) != 3 or distance * history[-1] >= 0:
+        return False
+    # The last three observations moved steadily away on one side. A
+    # straight return or continuous visible turn still counts normally.
+    sign = _side(history[-1])
+    a, b, c = (d * sign for d in history)
+    if not (config['deadband'] < a < b < c and c - a > config['deadband']):
+        return False
+    if abs(distance - history[-1]) <= _clearance(config, width, height):
+        return False
+    p, q = config['start'], config['end']
+    dx, dy = q[0]-p[0], q[1]-p[1]
+    x, y = state['last_point']
+    lateral = abs((point[0]-x)*dx + (point[1]-y)*dy) / math.hypot(dx, dy)
+    return lateral > _clearance(config, height, width)
+
+
 def _intersection(config, before, after):
     """Return travel fraction only if BOTH finite segments intersect."""
     a, b = config['start'], config['end']
@@ -189,12 +219,17 @@ def _advance_validated(config, state, *, box, frame_id, timestamp, confirmed, co
         reset = gap <= 0 or gap > config['max_gap_seconds']
         if gap < 0:
             state['pending'] = []  # Do not release future-dated evidence after clock rollback.
+    distance = _distance(config, point)
+    protected = config['repeat_policy'] == 'clear_before_return'
+    if protected and not reset:
+        reset = _discontinuous_return(config, state, frame_id, point, distance, x2-x1, y2-y1)
     if reset:
         ordinal, pending = state['ordinal'], state['pending']
         state = {'version':1, 'ordinal':ordinal, 'pending':pending,
                  'stable_side':0, 'candidate_side':0, 'streak':0,
                  'edge':None, 'nonzero':None, 'contact':None}
-    distance = _distance(config, point)
+    if protected:
+        state['recent_distances'] = [*state.get('recent_distances', ())[-2:], distance]
     raw_side = _side(distance)
     previous = state.get('nonzero')
     if raw_side == 0:
@@ -217,12 +252,29 @@ def _advance_validated(config, state, *, box, frame_id, timestamp, confirmed, co
         state['nonzero'] = {'point':point, 'at':_stamp(now), 'frame':frame_id, 'side':raw_side}
         state['contact'] = None
     band_side = _side(distance) if abs(distance) > config['deadband']+_EPS else 0
+    if protected:
+        # Keep first-passage timing unchanged. Count the clearance streak even
+        # while confirming a transition, so a fast genuine return is possible.
+        clear = band_side if abs(distance) > _clearance(config, x2-x1, y2-y1) else 0
+        state['clear_hits'] = (state.get('clear_hits', 0)+1 if clear and state.get('clear_side') == clear
+                               else int(bool(clear)))
+        state['clear_hits'] = min(state['clear_hits'], config['stable_observations'])
+        state['clear_side'] = clear
+        if state.get('await_clear'):
+            # Oscillation must not advance the stable side or leave a latent
+            # edge. Only sustained travel into the destination rearms this ID.
+            state['edge'] = None
+            if clear == state['stable_side'] and state['clear_hits'] >= config['stable_observations']:
+                state['await_clear'] = False
+            band_side = 0
     if band_side and band_side != state['stable_side']:
         state['streak'] = state['streak']+1 if state['candidate_side'] == band_side else 1
         state['candidate_side'] = band_side
         if state['streak'] >= config['stable_observations']:
             edge = state['edge']
             if state['stable_side'] and edge and edge['from_side'] == state['stable_side'] and edge['to_side'] == band_side:
+                if protected:
+                    state['await_clear'] = state['clear_hits'] < config['stable_observations']
                 state['ordinal'] += 1
                 state['pending'].append({'crossing_index':state['ordinal'],
                     'direction':'negative_to_positive' if band_side > 0 else 'positive_to_negative',

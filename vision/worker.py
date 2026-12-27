@@ -258,6 +258,7 @@ def _load_otvision(weights: Path, *, cpu_threads: int = 4, device: str = 'cpu', 
                    input_size: int = 640,
                    input_height: int | None = None,
                    cpu_core_type: str = 'any',
+                   cpu_streams: int | None = None,
                    inference_requests: int = 1,
                    onnx_use_tf32: int = 0,
                    model_factory: Callable[..., Any] | None = None) -> tuple[Any, Any, dict[str, Any]]:
@@ -332,7 +333,7 @@ def _load_otvision(weights: Path, *, cpu_threads: int = 4, device: str = 'cpu', 
         with contextlib.redirect_stdout(sys.stderr):
             runtime = configure_openvino_cpu(detector, weights, cpu_threads or 4, input_size=input_size,
                                               core_type=cpu_core_type,inference_requests=inference_requests,
-                                              input_height=input_height)
+                                              input_height=input_height, streams=cpu_streams)
     elif weights.suffix.lower() == ".onnx" and (cpu_threads > 0 or device == 'cuda'):
         from onnx_runtime import configure_onnx
 

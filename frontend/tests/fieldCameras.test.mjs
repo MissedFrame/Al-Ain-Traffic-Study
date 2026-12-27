@@ -199,14 +199,27 @@ test('Ten camera tiles display independent class counts, timing and same-origin 
   assert.doesNotMatch(html, /NaN|undefined|rtsp:/)
 })
 
+test('All 22 cameras fit the wall, controls and worker telemetry without duplicate shortcuts', () => {
+  const all = status(...Array.from({length: 22}, (_, i) => camera('cam' + String(i + 1).padStart(2, '0'))))
+  all.cameras[21].analysis.worker_camera_count = 22
+  assert.equal(parseFieldStatus(all).cameras.length, 22)
+  const view = renderWall(all)
+  assert.equal(view.match(/data-camera-id=/g).length, 22)
+  assert.equal(view.match(/aria-keyshortcuts="[0-9]"/g).length, 10)
+  assert.match(view, /data-camera-id="cam22"/)
+  assert.match(render(all), /href="\/api\/field\/cam22\/export"/)
+  all.cameras[21].analysis.worker_camera_count = 23
+  assert.equal(parseFieldStatus(all), undefined)
+})
+
 test('Invalid IDs, duplicates, missing analysis, malformed counters and excess camera count fail closed', () => {
-  for (const id of ['../cam01', 'cam00', 'cam11', 'all', 'cam02?secret', 'https://invalid.host/']) {
+  for (const id of ['../cam01', 'cam00', 'cam23', 'cam1', 'all', 'cam02?secret', 'https://invalid.host/']) {
     assert.equal(validFieldStatus(status(camera(id))), false)
   }
   assert.equal(validFieldStatus(status(camera(), camera())), false)
   assert.equal(validFieldStatus(status({ ...camera(), analysis: null })), false)
   assert.equal(validFieldStatus(status({ ...camera(), gaps: -1 })), false)
-  assert.equal(validFieldStatus(status(...Array(11).fill(camera()))), false)
+  assert.equal(validFieldStatus(status(...Array(23).fill(camera()))), false)
 })
 
 test('Wall metadata accepts only valid sealed clip IDs, timestamps and finite capacity', () => {
@@ -429,7 +442,7 @@ test('Invalid profile extensions and telemetry fail closed', () => {
     Object.assign(row.analysis, { latest_result_profile: null }, value)
     assert.equal(validFieldStatus(status(row)), false)
   }
-  for (const bad of [{ worker_state: 'constructor' }, { capacity_profile: 1 }, { recovered_segments: 1.5 },
+  for (const bad of [{ worker_state: 'constructor' }, { worker_pool_size: 12 }, { capacity_profile: 1 }, { recovered_segments: 1.5 },
     { backlog_seconds: -1 }, { oldest_pending_seconds: '0' }, { result_delay_seconds: -1 },
     { processing_fps: Infinity }, { processing_fps: '12' }, { lag_seconds: -1 }]) {
     const row = camera()

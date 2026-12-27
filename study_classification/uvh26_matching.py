@@ -129,6 +129,11 @@ def match_frame(tracks: Mapping[int, Box], detections: Iterable[Detection], *,
         if confidence < _MIN_DETECTION_SCORE:
             continue
         for track_id, track_box in tracks.items():
+            # Both IoU and rider containment need positive intersection area.
+            # Reject disjoint or just-touching boxes before computing either.
+            if (track_box[2] <= box[0] or box[2] <= track_box[0]
+                    or track_box[3] <= box[1] or box[3] <= track_box[1]):
+                continue
             score, iou, rider_containment = _association(track_box, box, two_wheeler=key == "twowheeler")
             if score > 0:
                 by_track[track_id].append((score, detection_id))

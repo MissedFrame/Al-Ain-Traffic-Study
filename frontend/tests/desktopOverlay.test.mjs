@@ -25,6 +25,14 @@ const packet = {
 const defaults = {boxes:true, ids:true, classes:true, focus:false, reviewed:false}
 const decode = (changes={}) => lib.decodeOverlay({...packet,...changes},clip,'s1','cam05')
 
+test('Three-wheelers have a distinct review overlay color and class', () => {
+  const data = decode({tracks:[{...packet.tracks[0],manual:'3W'},packet.tracks[1]]})
+  assert.equal(data.tracks.get(7).manual,'3W')
+  assert.ok(lib.palette['3W'])
+  assert.notEqual(lib.palette['3W'],lib.palette.MC)
+  assert.notEqual(lib.palette['3W'],lib.palette.UNKNOWN)
+})
+
 test('Only the exact presented PTS produces an overlay, including the 11 µs startup pair', () => {
   const pts = decode().pts_us
   assert.deepEqual(pts.map(t => lib.presentedFrame(pts,t/1e6)),[0,1,2,3])

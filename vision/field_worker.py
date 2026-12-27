@@ -34,7 +34,7 @@ if __name__ == "__main__":
     sys.path[:0] = [str(ROOT), str(ROOT / "vision")]
 
 from backend.src.traffic_api.field_movements import survey_settings
-from backend.src.traffic_api.field_profile import DEFAULT_BATCH_SIZE, scene_options, with_profile_defaults
+from backend.src.traffic_api.field_profile import DEFAULT_BATCH_SIZE, MAX_CAMERAS, OVERHEAD_PROFILES, scene_options, with_profile_defaults
 from backend.src.traffic_api.field_transport import MAX_MESSAGE
 from vision.field_state import CameraState, ORIGIN, counting_line
 from vision.field_inference import DeviceFailure, FieldCuda, OrderedVotes, ordered_detections, overlap_detections
@@ -278,7 +278,7 @@ class FieldEngine:
         telemetry["uvh_batches"] += 1
         return replies
 
-    def process(self, request):
+    def process(self, request, *, observation_sink=None):
         began = perf_counter()
         camera = request.get("camera_id")
         if not isinstance(camera, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", camera):
@@ -311,14 +311,14 @@ class FieldEngine:
                 raise ValueError("Scene comparisons require OpenVINO, batch one and no crossing review.")
             survey = {**survey_settings(request), **scene}
             provenance = self.provenance
-            if scene.get("scene_profile") in ("overhead", "overhead_precision"):
+            if scene.get("scene_profile") in OVERHEAD_PROFILES:
                 from vision.field_overhead import DIGEST, OverheadDetector
 
                 if self.overhead is None:
                     self.overhead = OverheadDetector(ROOT, self.requests)
                 provenance = {**self.provenance, "detector_sha256": DIGEST}
             state = self.cameras.get(camera)
-            if state is None and len(self.cameras) >= 10:
+            if state is None and len(self.cameras) >= MAX_CAMERAS:
                 raise ValueError("Camera capacity exceeded")
             if request.get("restore_checkpoint") is not None:
                 from vision.field_checkpoint import restore_camera
@@ -353,7 +353,8 @@ class FieldEngine:
                 if file_digest(media, "sha256").hexdigest() != digest:
                     raise ValueError("Segment digest mismatch")
                 media.seek(0)
-                result, candidates = self._run(state, media, duration, telemetry, review)
+                kwargs = {} if observation_sink is None else {"observation_sink": observation_sink}
+                result, candidates = self._run(state, media, duration, telemetry, review, **kwargs)
                 media.seek(0)
                 if file_digest(media, "sha256").hexdigest() != digest:
                     raise ValueError("Segment changed during analysis")
@@ -388,7 +389,8 @@ class FieldEngine:
             self.cameras.pop(camera, None)
             raise
 
-    def _run(self, state, media, duration, telemetry, review_enabled, *, geometry_only=False):
+    def _run(self, state, media, duration, telemetry, review_enabled, *, geometry_only=False,
+             observation_sink=None):
         result = state.segment()
         start, offset = state.next_us, state.frame_id
         reader = self.worker.LatestFrameReader(
@@ -409,7 +411,7 @@ class FieldEngine:
             source = (replace(f, frame_id=offset + f.frame_id) for f in _decoded(reader, cancelled))
             if scene == "overhead_precision":
                 predictions = self.overhead.ordered(source, telemetry, precision=True)
-            elif scene == "overhead":
+            elif scene in OVERHEAD_PROFILES:
                 predictions = self.overhead.ordered(source, telemetry)
             else:
                 predictions = ordered_detections(source, self.detector, self.requests, telemetry)
@@ -426,7 +428,9 @@ class FieldEngine:
                     metadata = self.analyze(
                         captured, detector, state.tracker, state.ids, state.session
                     ).metadata
-                    if scene in ("overhead", "overhead_precision"):
+                    if observation_sink is not None:
+                        observation_sink(elapsed, metadata)
+                    if scene in OVERHEAD_PROFILES:
                         from vision.field_overhead import attach_categories
                         attach_categories(metadata, detector, captured.bgr.shape)
                     stages = metadata.get("stages_ms", {})
@@ -473,7 +477,7 @@ def replay_geometry(state, media, duration_seconds, detector, *, requests=3, ove
     import av
     from vision import worker
 
-    if state.survey.get("scene_profile") in ("overhead", "overhead_precision") and overhead is None:
+    if state.survey.get("scene_profile") in OVERHEAD_PROFILES and overhead is None:
         raise ValueError("Historical overhead replay requires its original detector")
     if not math.isfinite(duration_seconds) or not 0 < duration_seconds <= 86400:
         raise ValueError("Invalid replay duration")
@@ -484,19 +488,35 @@ def replay_geometry(state, media, duration_seconds, detector, *, requests=3, ove
     return result.result()
 
 
-def detector_weights(root):
-    """Follow export_model.prepare while keeping legacy timestamped ONNX bytes intact."""
+def verified_detector(root):
+    """Return the approved path and the canonical digest of this specific graph."""
     import onnx
-    from vision.onnx_artifact import stable_bytes
+    from vision.onnx_artifact import reviewed_digests, stable_bytes
 
     profile = json.loads((root / "models/active-model.json").read_bytes())
     weights = root / "models/weights/yolov8n.onnx"
     if weights.is_symlink() or profile["weights"] != weights.relative_to(root).as_posix():
         raise ValueError("Unexpected field detector path")
+    accepted = {profile["weights_sha256"]}
+    if "manifest" in profile:
+        manifest = root / "models/model-manifest.json"
+        if manifest.is_symlink() or profile["manifest"] != manifest.relative_to(root).as_posix():
+            raise ValueError("Unexpected field detector manifest")
+        published = json.loads(manifest.read_bytes())
+        reference = published["onnx_export"]
+        if (reference["file"] != weights.relative_to(manifest.parent).as_posix()
+                or reference["sha256"] != profile["weights_sha256"]
+                or reference["source_sha256"] != published["sha256"]):
+            raise ValueError("Field detector manifest mismatch")
+        accepted = reviewed_digests(reference)
     canonical = sha256(stable_bytes(onnx.load(str(weights), load_external_data=False))).hexdigest()
-    if canonical != profile["weights_sha256"]:
+    if canonical not in accepted:
         raise ValueError("Pinned field detector mismatch")
-    return weights
+    return weights, canonical
+
+
+def detector_weights(root):
+    return verified_detector(root)[0]
 
 
 def _load_detector(worker, weights, requests, detector_backend):
@@ -513,8 +533,12 @@ def _load_detector(worker, weights, requests, detector_backend):
         ):
             raise RuntimeError("Expected the CUDA FP32 field detector with TF32 disabled")
         return detector
+    # Three in-flight requests keep two streams fed. With eight threads
+    # OpenVINO can otherwise select four streams and leave one idle.
+    wide = requests == 3 and (os.cpu_count() or 0) >= 16
     detector, _, runtime = worker._load_otvision(
-        weights, cpu_threads=6, device="cpu", engine="openvino", input_size=640, inference_requests=requests
+        weights, cpu_threads=8 if wide else 6, cpu_streams=2 if wide else None,
+        device="cpu", engine="openvino", input_size=640, inference_requests=requests,
     )
     if runtime["execution_provider"] != "OpenVINOCPU" or runtime["runtime_properties"]["precision"] != "FP32":
         raise RuntimeError("Expected the OpenVINO CPU FP32 live detector")
@@ -531,7 +555,7 @@ def load_engine(
     requests, compact_prepare = _resolve_profile(
         batch_size, requests, crossing_review, compact_prepare, detector_backend
     )
-    weights = detector_weights(ROOT)
+    weights, detector_digest = verified_detector(ROOT)
     cuda = FieldCuda(ROOT)
     engine = None
     try:
@@ -561,7 +585,7 @@ def load_engine(
 
         engine.provenance = dict(
             model_sha256=UVH26_MODEL["checkpoint_sha256"],
-            detector_sha256=json.loads((ROOT / "models/active-model.json").read_bytes())["weights_sha256"],
+            detector_sha256=detector_digest,
             software_sha256=signature(ROOT),
         )
         engine.warmup()
@@ -585,7 +609,11 @@ def serve(engine, reader, writer):
             request = json.loads(raw)
             if not isinstance(request, dict):
                 raise ValueError("Expected an object")
-            send(engine.process(request))
+            if "recording_review" in request:
+                from vision.field_recording import analyze_import
+                send(analyze_import(engine, request))
+            else:
+                send(engine.process(request))
         except Exception as error:
             print(f"Field analysis failed: {error!r}", file=sys.stderr, flush=True)
             retryable = isinstance(

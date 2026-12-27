@@ -1,0 +1,16 @@
+# Additional packages only. Torch, NumPy, Pillow, filelock and fsspec come from the CUDA UVH environment.
+transformers==4.53.3
+tokenizers==0.21.4
+safetensors==0.5.3
+sentencepiece==0.2.1
+protobuf==5.29.5
+huggingface-hub==0.34.4
+regex==2025.7.34
+tqdm==4.67.1
+requests==2.32.5
+urllib3==2.6.3
+certifi==2026.1.4
+charset-normalizer==3.4.3
+idna==3.10
+packaging==25.0
+colorama==0.4.6

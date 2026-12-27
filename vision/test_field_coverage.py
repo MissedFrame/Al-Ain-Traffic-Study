@@ -29,6 +29,18 @@ def sample(votes, stamp, *, extra=False, label="car", match="sedan", score=0.91,
 
 
 class SupplementalEvidenceTests(unittest.TestCase):
+    def test_dense_and_overhead_keep_a_corroborating_primary_view(self):
+        for scene in ("dense", "overhead_consensus"):
+            with self.subTest(scene=scene):
+                state = CameraState("cam", "epoch", None, {"scene_profile":scene})
+                self.assertEqual(state.dense_recovery, scene != "dense")
+                votes = state.votes
+                sample(votes, 40_000, extra=True)
+                sample(votes, 280_000, extra=True)
+                sample(votes, 320_000)
+                self.assertEqual(sample(votes, 560_000, extra=True), ("LV", "corroborated_field_views", 3))
+                self.assertIsNone(sample(votes, 810_000, extra=True, match="van"))
+
     def test_opposite_source_middle_can_rescue_an_otherwise_extra_only_trio(self):
         for change in (None, "conflict", "weak", "too_close", "legacy"):
             votes = CoverageVotes("episode", mixed_middle=change != "legacy")

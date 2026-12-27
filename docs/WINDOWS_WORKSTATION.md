@@ -4,7 +4,7 @@ The Windows application has one main window. Use the toolbar to switch pages wit
 
 | Page | What you can do |
 | --- | --- |
-| Camera wall | Monitor up to ten RTSP sources and check fleet health. |
+| Camera wall | Monitor up to 22 RTSP sources and check fleet health. |
 | Field controls | Manage recording, analysis, HSR schedules, tube data and exports. |
 | Review Studio | Inspect completed shifts and open [standalone recordings](DESKTOP_IMPORT.md). |
 | Projects | Create or select an HSR survey and check its progress. |

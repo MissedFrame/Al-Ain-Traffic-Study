@@ -1,6 +1,7 @@
 """Exercise real MP4 admission, archive handoff and recovery without a live camera."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -12,6 +13,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from traffic_api import desktop_import as imports
+from traffic_api import field_recording
 from traffic_api.desktop_access import AccessMiddleware, DesktopAccess
 from traffic_api.field_service import FieldService
 from traffic_api.field_store import load_config
@@ -87,6 +89,46 @@ class DesktopImportTests(unittest.TestCase):
         self.assertEqual(self.client.post(f"{API}/{data['id']}/open", json={}).status_code, 200)
         (home / "source.mp4").write_bytes(b"changed")
         self.assertEqual(self.client.post(f"{API}/{data['id']}/open", json={}).status_code, 409)
+
+    def test_automatic_profile_is_fixed_to_verified_camera_and_line(self):
+        payload = self.video().read_bytes()
+        with patch.object(imports, "ready", return_value=False):
+            self.assertFalse(self.client.get(API).json()["automatic_available"])
+            self.assertEqual(self.upload(payload, mode="standard").status_code, 409)
+        with patch.object(imports, "ready", return_value=True):
+            self.assertEqual(self.upload(payload, mode="side").status_code, 422)
+            self.assertEqual(self.upload(payload, mode="riders", line="0.1,0.2,0.9,0.3").status_code, 422)
+            self.assertEqual(self.upload(payload, mode="arbitrary").status_code, 422)
+            response = self.upload(payload, mode="aerial")
+        self.assertEqual(response.status_code, 201, response.text)
+        home = self.library / response.json()["id"]
+        self.assertEqual(load_config(home).cameras[0].scene_profile, "overhead_consensus")
+        item = imports._read(home, verify=True)
+        self.assertEqual(item["analysis_mode"], "aerial")
+        (home / "import.json").write_text(json.dumps(dict(item, analysis_mode="riders")))
+        self.assertRaises(ValueError, imports._read, home)
+
+    def test_fragmented_recording_checks_decoded_frames_without_header_count(self):
+        source = self.video()
+        destination = self.base / "fragmented.mp4"
+        subprocess.run(
+            [str(imports.FFMPEG), "-nostdin", "-v", "error", "-i", str(source), "-c:v", "copy",
+             "-movflags", "frag_keyframe+empty_moov", str(destination)],
+            check=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        item = imports.import_file(self.library, destination, mode="standard")
+        self.assertEqual(item["frames"], 24)
+        self.assertEqual(imports._read(self.library / item["id"], verify=True)["analysis_mode"], "standard")
+
+    def test_review_child_uses_reserved_gpu_even_with_openvino_parent(self):
+        jobs = [dict(folder="private", video="clip.mp4", mode="standard")]
+        with patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": ""}), \
+                patch.object(field_recording, "python_command", return_value=["python"]), \
+                patch.object(field_recording.subprocess, "run") as launch:
+            field_recording.review_batch(jobs)
+            self.assertEqual(launch.call_args.kwargs["env"]["CUDA_VISIBLE_DEVICES"], "0")
+            self.assertEqual(os.environ["CUDA_VISIBLE_DEVICES"], "")
+            self.assertEqual(json.loads(launch.call_args.kwargs["input"]), jobs)
 
     def test_invalid_input_never_published(self):
         for bad_name in ("../input.mp4", "X:\\secret.mp4", "test.mkv", "sub/input.mp4", "NUL.mp4"):

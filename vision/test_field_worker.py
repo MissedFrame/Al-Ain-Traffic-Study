@@ -128,11 +128,12 @@ class FieldWorkerTests(unittest.TestCase):
         self.assertEqual(len({row[-1] for row in self.gpu.transactions}), 1)
         self.assertNotIn(threading.current_thread(), {row[-1] for row in self.gpu.transactions})
 
-    def test_ten_independent_cameras_and_continuous_native_timestamps(self):
-        first = [self.engine.process(self.request(f"camera{i}", length=6)) for i in range(10)]
-        self.assertEqual(len({r["session_id"] for r in first}), 10)
-        for i in reversed(range(10)):
-            result = self.engine.process(self.request(f"camera{i}", seq=1, length=14))
+    def test_twenty_two_independent_cameras_and_continuous_native_timestamps(self):
+        ids = [f"cam{i:02d}" for i in range(1, 23)]
+        first = [self.engine.process(self.request(cid, length=6)) for cid in ids]
+        self.assertEqual(len({r["session_id"] for r in first}), 22)
+        for i in reversed(range(len(ids))):
+            result = self.engine.process(self.request(ids[i], seq=1, length=14))
             self.assertEqual(result["session_id"], first[i]["session_id"])
             self.assertEqual(result["counts"]["LV"], 1)
             self.assertEqual(result["crossings"], 1)
@@ -140,7 +141,8 @@ class FieldWorkerTests(unittest.TestCase):
             self.assertEqual(result["events"][0]["frame_after"], 7)
             self.assertEqual(result["events"][0]["elapsed_us"], 215000)
         with self.assertRaisesRegex(ValueError, "capacity"):
-            self.engine.process(self.request("eleventh"))
+            self.engine.process(self.request("cam23"))
+        self.assertEqual(set(self.engine.cameras), set(ids))
 
     def test_gap_new_epoch_and_geometry_do_not_bridge_tracks(self):
         requests = [
@@ -200,6 +202,38 @@ class FieldWorkerTests(unittest.TestCase):
         target.write_bytes(model("old", "Neg").SerializeToString())
         with self.assertRaisesRegex(ValueError, "detector mismatch"):
             field_worker.detector_weights(self.tmp)
+
+    def test_field_detector_uses_only_published_builds_for_the_active_profile(self):
+        import onnx
+        from vision.onnx_artifact import stable_bytes
+
+        target = self.tmp / "models/weights/yolov8n.onnx"
+        target.parent.mkdir(parents=True)
+        x, y = [onnx.helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, [1]) for name in "xy"]
+        graph = onnx.helper.make_graph([onnx.helper.make_node("Identity", ["x"], ["y"])], "test", [x], [y])
+        model = onnx.helper.make_model(graph)
+        onnx.helper.set_model_props(model, {"date": "original"})
+        target.write_bytes(model.SerializeToString())
+        actual = sha256(stable_bytes(model)).hexdigest()
+        profile = dict(weights="models/weights/yolov8n.onnx", weights_sha256="a" * 64,
+                       manifest="models/model-manifest.json")
+        (self.tmp / "models/active-model.json").write_text(json.dumps(profile))
+        reference = dict(file="weights/yolov8n.onnx", sha256="a" * 64, source_sha256="b" * 64,
+                         additional_builds=[dict(sha256=actual)])
+        published = dict(sha256="b" * 64, onnx_export=reference)
+        manifest = self.tmp / profile["manifest"]
+        manifest.write_text(json.dumps(published))
+        self.assertEqual(field_worker.verified_detector(self.tmp), (target, actual))
+        for wrong in (dict(sha256="0" * 64), dict(file="other.onnx"), dict(source_sha256="c" * 64)):
+            manifest.write_text(json.dumps(dict(published, onnx_export={**reference, **wrong})))
+            with self.assertRaisesRegex(ValueError, "manifest mismatch"):
+                field_worker.verified_detector(self.tmp)
+        (self.tmp / ".toolchain").mkdir(exist_ok=True)
+        (self.tmp / ".toolchain/local-model-manifest.json").write_text(json.dumps(published))
+        reference["additional_builds"] = []
+        manifest.write_text(json.dumps(published))
+        with self.assertRaisesRegex(ValueError, "detector mismatch"):
+            field_worker.verified_detector(self.tmp)
 
     def test_failure_discards_only_affected_camera_and_fails_closed(self):
         a = self.engine.process(self.request())

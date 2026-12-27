@@ -85,7 +85,7 @@ if (-not (Test-Path -LiteralPath .env)) { Copy-Item .env.example .env }
 
 The vision script downloads and verifies the baseline weights, exports YOLOv8n to ONNX and prepares the CPU environments. It leaves the camera off.
 
-Fresh installations verify a fixed SHA-256 for the YOLOv8n export in [the model manifest](models/model-manifest.json). The installer removes only the variable export date before comparing the model. It preserves equivalent older files byte for byte so existing studies keep their original model references. The ignored `.toolchain/local-model-manifest.json` records both the installed and normalized hashes. If the content differs, preserve the existing files and check the pinned environment before rebuilding. Studio also omits the variable date on fresh YOLOv8m exports.
+The YOLOv8n installer and field worker accept only the primary SHA-256 or an explicitly reviewed build in [the model manifest](models/model-manifest.json). The same checkpoint can produce slightly different fused weights on different processors. Verification removes only the variable export date and preserves existing files byte for byte. The ignored `.toolchain/local-model-manifest.json` records the installed and normalized hashes. It cannot authorize a new build. Field results and overlay replay use the normalized hash of the detector actually loaded. If verification fails, preserve the existing files and check the pinned environment before rebuilding. Studio also omits the variable date on fresh YOLOv8m exports.
 
 Edit the local `.env`. Replace both password placeholders in [the template](.env.example) with the same strong, URL-safe password for `traffic_app`. Set the database host to `127.0.0.1` on port `5432` and the database name to `traffic` in `DATABASE_URL`. Keep credentials private.
 
@@ -176,7 +176,7 @@ HSR field surveys use **three OpenVINO CPU detector requests and one UVH-26 imag
 
 Start with **Rehearse HSR Week (accelerated, synthetic counts)** in VS Code. Use **Test HSR Clips (90s turning and 180s weaving, GPU)** and **Test HSR Cameras (2 simulated HD feeds, GPU)** separately to check local inference and camera recovery. For a new installation, **Create HSR Survey Plan** creates a disarmed template only when `data/field` is absent. Use a [separate campaign directory](docs/HSR_SURVEY.md#prepare-a-private-campaign) if that folder already exists. Replace the example gates and camera addresses, verify dates and clocks, then confirm the schedule before recording.
 
-[HSR production settings and capacity trials](docs/HSR_CAPACITY.md) cover parallel image preparation, worker warm-up, workload-based assignment, recovery checkpoints and per-camera backlog and delay. These features are enabled for new field surveys. The VS Code eight-, nine- and ten-camera Full HD tests inherit the production defaults. CUDA detection remains optional. Existing camera catalogs retain their recorded settings until explicitly upgraded.
+[HSR production settings and capacity trials](docs/HSR_CAPACITY.md) cover parallel image preparation, worker warm-up, workload-based assignment, recovery checkpoints and per-camera backlog and delay. These features are enabled for new field surveys. The VS Code Full HD tests for 8, 9, 10 and 22 cameras inherit the production defaults. CUDA detection remains optional. Existing camera catalogs retain their recorded settings until explicitly upgraded.
 
 ### Compare camera profiles on Windows
 
@@ -191,7 +191,7 @@ With the local fixtures and desktop build available, run these VS Code tasks one
 
 ## Optional field camera pilot
 
-[Field camera setup and staged tests](docs/FIELD_CAMERAS.md) cover one to ten wired RTSP cameras, independent recording, delayed shared analysis and per-camera exports in **Live operations → Field cameras**. Each camera keeps recording through temporary catalog stalls. Operators can review unresolved crossings, export shift totals and verify local backups. See the [profile table](docs/HSR_CAPACITY.md#select-a-profile-on-an-analysis-system) to select the previous two-request profile or the older single-request detector. Batch four, extra review views and distributed workers are optional. Use **Compare Field Profiles (90s and 180s, GPU)** in VS Code to compare settings. Ten-camera real-time analysis and 24-hour field reliability are unverified.
+[Field camera setup and staged tests](docs/FIELD_CAMERAS.md) cover up to 22 wired RTSP cameras, independent recording, delayed shared analysis and per-camera exports in **Live operations → Field cameras**. Each camera keeps recording through temporary catalog stalls. Operators can review unresolved crossings, export shift totals and verify local backups. See the [profile table](docs/HSR_CAPACITY.md#select-a-profile-on-an-analysis-system) to select the previous two-request profile or the older single-request detector. Batch four, extra review views and distributed workers are optional. Use **Compare Field Profiles (90s and 180s, GPU)** in VS Code to compare settings. Test the full camera count and queue drain time on the target workstation before a survey.
 
 ## Test without a camera
 

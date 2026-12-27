@@ -80,6 +80,7 @@ class HsrCalibrationTests(unittest.TestCase):
     def test_documented_example_parses(self):
         csv = HEADER + MODULE["__doc__"].split(HEADER)[1].split("\n\n")[0]
         example = calibrate(StringIO(csv))["cameras"]["cam01"]["camera_settings"]
+        self.assertEqual(calibrate(StringIO(csv.replace("cam01", "cam22")))["cameras"]["cam22"]["camera_settings"], example)
         self.assertEqual(example["clock_offset_ms"], -82)
         self.assertEqual(example["sync_uncertainty_ms"], 42)
 
@@ -92,7 +93,7 @@ class HsrCalibrationTests(unittest.TestCase):
             a + b.replace("m1", "different"),
             a + b.replace(".100+04", ".111+04"),
             samples("cam01", [100_000] * 2),
-            a.replace("cam01", "cam11"),
+            a.replace("cam01", "cam23"),
             a.replace(",15", ",-1"),
             a.replace("Z", ""),
             a.replace("Z", "+24:00"),

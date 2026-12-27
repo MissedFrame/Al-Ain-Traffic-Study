@@ -21,9 +21,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from . import field_media_archive as archive
 from .field_workload import protected_export
+from .field_profile import OVERHEAD_PROFILES
 from .field_store import FieldStore, load_config, camera_identity
 
-CLASSES = ("LV", "MV", "HV", "MC", "UNKNOWN")
+CLASSES = ("LV", "MV", "HV", "MC", "3W", "UNKNOWN")
 DIRECTIONS = ("positive_to_negative", "negative_to_positive")
 DUBAI = timezone(timedelta(hours=4))
 LEGACY = "legacy"
@@ -79,7 +80,7 @@ class Decision(BaseModel):
     session_id: str = Field(min_length=1, max_length=100, pattern=r"^[a-zA-Z0-9_-]+$")
     track_id: int = Field(gt=0, le=2**63 - 1)
     revision: int = Field(ge=0, le=2**31 - 1)
-    label: Literal["LV", "MV", "HV", "MC", "UNKNOWN"]
+    label: Literal["LV", "MV", "HV", "MC", "3W", "UNKNOWN"]
     reviewer: str = Field(min_length=1, max_length=60, pattern=r"^[^@\r\n\t/\\:]+$")
 
     @field_validator("reviewer")
@@ -200,7 +201,7 @@ def _review_hint(track, result, detail):
     from vision.field_overhead import DIGEST
 
     profile = result.get("profile")
-    if (not isinstance(profile, dict) or profile.get("scene_profile") not in ("overhead", "overhead_precision")
+    if (not isinstance(profile, dict) or profile.get("scene_profile") not in OVERHEAD_PROFILES
             or result.get("detector_sha256") != DIGEST or hint.get("source") != "visdrone"
             or hint.get("category") not in ("car", "van", "truck", "bus", "motorcycle")):
         return None

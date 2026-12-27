@@ -19,13 +19,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "vision"), str(ROOT / "backend/src")]
 from dataset_tools.paths import _absolute_path_without_reparse as checked
 from traffic_api.field_media_archive import _regular, sealed_preview
-from traffic_api.field_profile import scene_options
+from traffic_api.field_profile import CAMERA_ID_PATTERN, OVERHEAD_PROFILES, scene_options
 from traffic_api.field_movements import survey_settings
 from vision.field_geometry import iter_geometry
 
 DATA_ROOT = ROOT.parent.parent if (ROOT / ".workstation").is_file() and ROOT.parent.name == "versions" else ROOT
 LIBRARY = DATA_ROOT / "data/desktop/test-runs"
-CAMERA = re.compile(r"cam(?:0[1-9]|10)")
+CAMERA = re.compile(CAMERA_ID_PATTERN)
 MAX_FILE = 9 * 1024**2
 
 
@@ -122,7 +122,7 @@ def cache_key(rows):
     for row in rows:
         saved = row["result"]
         requests, scene, survey = options(row)
-        tracker = scene if scene in ("dense", "overhead", "overhead_precision") else "normal"
+        tracker = scene if scene in ("dense", *OVERHEAD_PROFILES) else "normal"
         # Two and three requests use identical THROUGHPUT FP32 CPU compilation.
         # One request selects LATENCY and must keep a separate cache identity.
         key.append([row["sha"], row["seconds"], row["line"], saved.get("detector_sha256"),
@@ -207,13 +207,15 @@ class Detector:
         from vision import field_worker as worker, worker as tracking
         from vision.field_overhead import OverheadDetector, DIGEST
         requests, scene, survey = options(rows[0])
-        overhead = scene in ("overhead", "overhead_precision")
-        model = DIGEST if overhead else read(ROOT / "models/active-model.json")["weights_sha256"]
-        key = (model, requests)
+        overhead = scene in OVERHEAD_PROFILES
+        key = (overhead, requests)
         if key not in self.loaded:
-            self.loaded[key] = (OverheadDetector(ROOT, requests) if overhead else
-                                worker._load_detector(tracking, worker.detector_weights(ROOT), requests, "openvino"))
-        detector = self.loaded[key]
+            if overhead:
+                self.loaded[key] = DIGEST, OverheadDetector(ROOT, requests)
+            else:
+                weights, digest = worker.verified_detector(ROOT)
+                self.loaded[key] = digest, worker._load_detector(tracking, weights, requests, "openvino")
+        model, detector = self.loaded[key]
         first = rows[0]
         state = worker.CameraState(first["camera"], first["epoch"], worker.counting_line(json.loads(first["line"])), survey)
         for row in rows:
