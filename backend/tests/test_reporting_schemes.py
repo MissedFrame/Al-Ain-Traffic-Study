@@ -70,7 +70,22 @@ class ReportingSchemeTests(unittest.TestCase):
         self.assertEqual({column['code']: (column['count'], column['question_id'])
                           for column in self.columns(six_group, 'awaiting_definition')},
                          {'PICKUP': (2, 'pickup_class'), 'RIGID_TRUCK_2_AXLE': (3, 'two_axle_rigid_group'),
-                          'RIGID_TRUCK_AXLES_NOT_VISIBLE': (0, 'two_axle_rigid_group')})
+                          'RIGID_TRUCK_AXLES_NOT_VISIBLE': (0, 'two_axle_rigid_group'),
+                          'THREE_WHEELER': (0, 'three_wheeler_class')})
+
+    def test_three_wheelers_await_a_definition_in_both_lists_and_are_not_other_vehicles(self):
+        counts = {**self.classification['counts'], 'UNKNOWN': 6}
+        capture_counts = {**self.classification['capture_counts'], 'THREE_WHEELER': 2}
+        block = reporting_schemes({**self.classification, 'counts': counts, 'capture_counts': capture_counts})
+        question = next(item['question'] for item in self.taxonomy['open_questions'] if item['id'] == 'three_wheeler_class')
+        for scheme in block['schemes']:
+            with self.subTest(scheme=scheme['scheme']):
+                self.assertEqual([column for column in self.columns(scheme, 'awaiting_definition') if column['code'] == 'THREE_WHEELER'],
+                                 [{'kind': 'awaiting_definition', 'code': 'THREE_WHEELER', 'label': 'Three-wheeler', 'count': 2,
+                                   'question_id': 'three_wheeler_class', 'question': question}])
+                self.assertEqual(sum(column['count'] for column in scheme['columns']), 19)
+        other_vehicles = next(column for column in self.columns(block['schemes'][1], 'code') if column['code'] == 'OTHER')
+        self.assertEqual(other_vehicles['count'], 1)
 
     def test_rejects_capture_counts_that_do_not_cover_the_classified_motor_tracks(self):
         capture_counts = self.classification['capture_counts']

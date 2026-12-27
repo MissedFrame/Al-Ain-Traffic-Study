@@ -102,7 +102,7 @@ class SchemeCountTests(unittest.TestCase):
         self.capture_counts = {'MOTORCYCLE': 3, 'CAR': 40, 'PICKUP': 7, 'VAN': 5, 'MINIBUS': 2, 'BUS': 1,
                                'RIGID_TRUCK_2_AXLE': 4, 'RIGID_TRUCK_3_PLUS_AXLE': 6,
                                'RIGID_TRUCK_AXLES_NOT_VISIBLE': 8, 'ARTICULATED_TRUCK': 9, 'OTHER': 10,
-                               NO_CAPTURE_CLASS: 11}
+                               'THREE_WHEELER': 4, NO_CAPTURE_CLASS: 11}
 
     def columns_total(self, counts):
         return (sum(counts['codes'].values()) + sum(entry['count'] for entry in counts['awaiting_definition'])
@@ -112,8 +112,8 @@ class SchemeCountTests(unittest.TestCase):
         for scheme in self.taxonomy['reporting_schemes']:
             with self.subTest(scheme=scheme):
                 counts = scheme_counts(self.taxonomy, scheme=scheme, capture_counts=self.capture_counts)
-                self.assertEqual(counts['total'], 106)
-                self.assertEqual(self.columns_total(counts), 106)
+                self.assertEqual(counts['total'], 110)
+                self.assertEqual(self.columns_total(counts), 110)
                 self.assertEqual(counts['no_capture_class'], 11)
                 self.assertEqual(list(counts['codes']), list(self.taxonomy['reporting_schemes'][scheme]['codes']))
 
@@ -123,7 +123,18 @@ class SchemeCountTests(unittest.TestCase):
         self.assertEqual([(entry['capture_class'], entry['count'], entry['question_id'])
                           for entry in counts['awaiting_definition']],
                          [('PICKUP', 7, 'pickup_class'), ('RIGID_TRUCK_AXLES_NOT_VISIBLE', 8, 'axles_not_visible'),
-                          ('OTHER', 10, 'other_vehicles')])
+                          ('OTHER', 10, 'other_vehicles'), ('THREE_WHEELER', 4, 'three_wheeler_class')])
+
+    def test_three_wheeler_awaits_its_open_question_in_every_scheme_and_joins_no_other_class(self):
+        without_three_wheelers = {code: count for code, count in self.capture_counts.items() if code != 'THREE_WHEELER'}
+        for scheme in self.taxonomy['reporting_schemes']:
+            with self.subTest(scheme=scheme):
+                self.assertIsNone(reporting_code(self.taxonomy, scheme=scheme, capture_class='THREE_WHEELER'))
+                counts = scheme_counts(self.taxonomy, scheme=scheme, capture_counts=self.capture_counts)
+                self.assertEqual(counts['codes'],
+                                 scheme_counts(self.taxonomy, scheme=scheme, capture_counts=without_three_wheelers)['codes'])
+                self.assertEqual([(entry['count'], entry['question_id']) for entry in counts['awaiting_definition']
+                                  if entry['capture_class'] == 'THREE_WHEELER'], [(4, 'three_wheeler_class')])
 
     def test_pickup_awaits_its_open_question_in_both_client_lists(self):
         question = next(item['question'] for item in self.taxonomy['open_questions'] if item['id'] == 'pickup_class')
@@ -141,14 +152,15 @@ class SchemeCountTests(unittest.TestCase):
         self.assertEqual([(entry['capture_class'], entry['count'], entry['question_id'])
                           for entry in counts['awaiting_definition']],
                          [('PICKUP', 0, 'pickup_class'), ('RIGID_TRUCK_2_AXLE', 0, 'two_axle_rigid_group'),
-                          ('RIGID_TRUCK_AXLES_NOT_VISIBLE', 0, 'two_axle_rigid_group')])
+                          ('RIGID_TRUCK_AXLES_NOT_VISIBLE', 0, 'two_axle_rigid_group'),
+                          ('THREE_WHEELER', 0, 'three_wheeler_class')])
         self.assertEqual((counts['no_capture_class'], counts['total']), (0, 2))
 
     def test_four_class_scheme_reproduces_the_study_class_counts_of_mapped_classes(self):
         counts = scheme_counts(self.taxonomy, scheme=LEGACY_FOUR_CLASS, capture_counts=self.capture_counts)
         self.assertEqual(counts['codes'], {'LV': 47, 'MV': 7, 'HV': 28, 'MC': 3})
         self.assertEqual([(entry['capture_class'], entry['count']) for entry in counts['awaiting_definition']],
-                         [('OTHER', 10)])
+                         [('OTHER', 10), ('THREE_WHEELER', 4)])
 
     def test_rejects_unknown_keys_schemes_and_counts_that_are_not_whole_numbers(self):
         for scheme, capture_counts, pattern in (

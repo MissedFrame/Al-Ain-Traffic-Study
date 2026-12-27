@@ -87,7 +87,7 @@ class RecordingClassificationTests(unittest.TestCase):
         digest = self.write(zero_shot, filename=ZERO_SHOT_RECEIPT)
         self.assertEqual(classification_snapshot(self.root, self.run, self.facts), (
             {'state': 'exploratory', 'model_id': 'google/siglip2-base-patch16-256',
-             'policy_id': 'zero_shot_track_v3', 'observed_facts_sha256': 'd' * 64,
+             'policy_id': 'zero_shot_track_v4', 'observed_facts_sha256': 'd' * 64,
              'counts': {'LV': 0, 'MV': 1, 'HV': 0, 'MC': 0, 'UNKNOWN': 1},
              'capture_counts': self.capture_counts(VAN=1, NO_CAPTURE_CLASS=1)}, digest))
         self.assertEqual(self.facts, saved)
@@ -115,6 +115,19 @@ class RecordingClassificationTests(unittest.TestCase):
         self.write(zero_shot, filename=ZERO_SHOT_RECEIPT)
         self.assertEqual(automatic_classification(self.root, self.run, self.facts)['counts'],
                          {'LV': 1, 'MV': 0, 'HV': 0, 'MC': 0, 'UNKNOWN': 1})
+
+    def test_zero_shot_counts_a_three_wheeler_in_its_capture_class_and_never_as_a_study_class(self):
+        zero_shot = self.zero_shot_payload()
+        first, second = zero_shot['rows']
+        three_wheeler = {**second, 'capture_class': 'THREE_WHEELER', 'reason': 'unmapped_vehicle_type'}
+        self.write({**zero_shot, 'rows': [first, three_wheeler]}, filename=ZERO_SHOT_RECEIPT)
+        summary = automatic_classification(self.root, self.run, self.facts)
+        self.assertEqual(summary['counts'], {'LV': 0, 'MV': 1, 'HV': 0, 'MC': 0, 'UNKNOWN': 1})
+        self.assertEqual(summary['capture_counts'], self.capture_counts(VAN=1, THREE_WHEELER=1))
+        for changes in ({'study_class': '3W'}, {'study_class': 'MC'}, {'reason': 'highest_total_score'}):
+            with self.subTest(changes=changes):
+                self.write({**zero_shot, 'rows': [first, {**three_wheeler, **changes}]}, filename=ZERO_SHOT_RECEIPT)
+                self.assertEqual(classification_snapshot(self.root, self.run, self.facts), (self.unavailable, None))
 
     def test_zero_shot_rejects_changed_model_policy_processing_and_rows(self):
         zero_shot = self.zero_shot_payload()

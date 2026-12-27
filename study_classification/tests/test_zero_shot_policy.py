@@ -1,4 +1,5 @@
 """Tests for the view choice and the track decision of the zero-shot recording classifier."""
+from dataclasses import replace
 import math
 import random
 import unittest
@@ -8,7 +9,7 @@ from study_classification import CLASS_ORDER, zero_shot_policy as policy
 
 WIDTH, HEIGHT = 1920, 1080
 CAPTURE_CODES = [item['code'] for item in load_capture_taxonomy()['classes']]
-ARTICULATED, RIGID = 'ARTICULATED_TRUCK', 'RIGID_TRUCK_AXLES_NOT_VISIBLE'
+ARTICULATED, RIGID, THREE_WHEELER = 'ARTICULATED_TRUCK', 'RIGID_TRUCK_AXLES_NOT_VISIBLE', 'THREE_WHEELER'
 TRUCK_ANSWERS = (ARTICULATED, RIGID, 'VAN', 'BUS')
 READABLE, TOO_SMALL = (120, 60), (40, 30)
 
@@ -24,7 +25,8 @@ def logit(probability):
 def view(*, crop_area=10_000, box=READABLE, background=-9.0, truck_type=None, **given):
     class_scores = scores(**given)
     answers = {answer: (truck_type or {}).get(answer, -5.0) for answer in TRUCK_ANSWERS}
-    return policy.View(class_scores=class_scores, vehicle_logit=logit(max(class_scores.values())), background_logit=background,
+    class_logits = {code: logit(score) for code, score in class_scores.items()}
+    return policy.View(class_scores=class_scores, class_logits=class_logits, background_logit=background,
                        truck_type_logits=answers, crop_area=crop_area, box_width=box[0], box_height=box[1])
 
 
@@ -94,6 +96,75 @@ class NotAVehicleTests(unittest.TestCase):
         self.assertEqual(decision, {'study_class': 'LV', 'capture_class': 'CAR', 'reason': 'highest_total_score'})
 
 
+class ThreeWheelerTests(unittest.TestCase):
+    NAMED = {'study_class': 'UNKNOWN', 'capture_class': THREE_WHEELER, 'reason': 'unmapped_vehicle_type'}
+
+    def test_a_three_wheeler_that_clearly_leads_in_most_views_is_named_and_has_no_study_class(self):
+        decision = policy.decide([view(THREE_WHEELER=0.8, MOTORCYCLE=0.05), view(THREE_WHEELER=0.6), view(MOTORCYCLE=0.1, THREE_WHEELER=0.06)])
+        self.assertEqual(decision, self.NAMED)
+
+    def test_one_view_of_a_passing_three_wheeler_does_not_name_the_tracked_vehicle(self):
+        passing, car = view(THREE_WHEELER=0.9, CAR=0.1), view(CAR=0.05)
+        decision = policy.decide([passing, car, car, car, car])
+        self.assertEqual(decision, {'study_class': 'LV', 'capture_class': 'CAR', 'reason': 'highest_total_score'})
+
+    def test_the_lead_is_the_median_over_the_views_and_not_the_mean(self):
+        passing, motorcycle = view(THREE_WHEELER=0.9), view(MOTORCYCLE=0.02, THREE_WHEELER=0.01)
+        self.assertGreater((0.9 - 0.001 + 2 * (0.01 - 0.02)) / 3, policy.CLEAR_LEAD_OF_THREE_WHEELER)
+        self.assertEqual(policy.decide([passing, motorcycle, motorcycle])['capture_class'], 'MOTORCYCLE')
+        self.assertEqual(policy.decide([passing, passing, motorcycle]), self.NAMED)
+
+    def test_two_views_are_read_by_their_mean_lead(self):
+        self.assertEqual(policy.decide([view(THREE_WHEELER=0.5), view(CAR=0.3, THREE_WHEELER=0.1)]), self.NAMED)
+        self.assertEqual(policy.decide([view(THREE_WHEELER=0.5), view(CAR=0.6, THREE_WHEELER=0.1)])['capture_class'], 'CAR')
+
+    def test_a_faint_lead_in_every_view_is_not_a_three_wheeler(self):
+        faint = dict(THREE_WHEELER=0.012, MOTORCYCLE=0.004)
+        decision = policy.decide([view(**faint), view(**faint), view(**faint)])
+        self.assertEqual(decision, {'study_class': 'MC', 'capture_class': 'MOTORCYCLE', 'reason': 'highest_total_score'})
+
+    def test_a_lead_exactly_at_the_margin_names_the_three_wheeler(self):
+        lead = policy.CLEAR_LEAD_OF_THREE_WHEELER
+        self.assertEqual(policy.decide([view(THREE_WHEELER=0.5 + lead, CAR=0.5)]), self.NAMED)
+        self.assertEqual(policy.decide([view(THREE_WHEELER=0.5 + lead - 0.001, CAR=0.5)])['capture_class'], 'CAR')
+
+    def test_the_lead_is_over_the_best_other_class_of_each_view(self):
+        lead = policy.CLEAR_LEAD_OF_THREE_WHEELER
+        ahead_of_car_only = view(THREE_WHEELER=0.5 + lead, CAR=0.5, VAN=0.52)
+        self.assertEqual(policy.decide([ahead_of_car_only, ahead_of_car_only])['capture_class'], 'CAR')
+
+    def test_a_clear_three_wheeler_can_still_lose_the_vote(self):
+        decision = policy.decide([view(THREE_WHEELER=0.06), view(THREE_WHEELER=0.06), view(BUS=0.95)])
+        self.assertEqual(decision, {'study_class': 'HV', 'capture_class': 'BUS', 'reason': 'highest_total_score'})
+
+    def test_without_a_clear_lead_the_three_wheeler_does_not_count_as_a_vehicle_against_background(self):
+        scenery = dict(THREE_WHEELER=0.02, background=logit(0.01))
+        decision = policy.decide([view(**scenery), view(**scenery)])
+        self.assertEqual(decision, {'study_class': 'UNKNOWN', 'capture_class': None, 'reason': 'background_beats_vehicle'})
+
+    def test_a_clear_three_wheeler_is_still_asked_whether_it_is_background(self):
+        self.assertEqual(policy.decide([view(THREE_WHEELER=0.5, background=logit(0.4))]), self.NAMED)
+        self.assertEqual(policy.decide([view(THREE_WHEELER=0.5, background=logit(0.6))])['reason'], 'background_beats_vehicle')
+
+    def test_a_track_without_a_clear_three_wheeler_is_decided_as_if_the_class_did_not_exist(self):
+        generator = random.Random(23)
+        for _ in range(500):
+            views = [view(background=generator.choice((-9.0, -1.0, 2.0)), box=generator.choice((READABLE, TOO_SMALL)),
+                          truck_type={answer: generator.uniform(-6, 6) for answer in TRUCK_ANSWERS},
+                          **{code: generator.choice((0.002, 0.05, 0.4, 0.9)) for code in generator.sample(CAPTURE_CODES, 3)})
+                     for _ in range(generator.randint(1, 5))]
+            if policy.is_clearly_a_three_wheeler(views):
+                continue
+            without_the_class = [replace(seen, class_scores={**seen.class_scores, THREE_WHEELER: 0.0},
+                                         class_logits={**seen.class_logits, THREE_WHEELER: -math.inf}) for seen in views]
+            with self.subTest(views=views):
+                self.assertEqual(policy.decide(views), policy.decide(without_the_class))
+
+    def test_a_three_wheeler_the_vote_names_is_not_asked_the_truck_type(self):
+        cargo = view(THREE_WHEELER=0.7, RIGID_TRUCK_2_AXLE=0.3, truck_type={RIGID: 9.0})
+        self.assertEqual(policy.decide([cargo, cargo]), self.NAMED)
+
+
 class NearTieWithCarTests(unittest.TestCase):
     def test_a_pickup_or_a_van_that_barely_leads_the_car_description_is_a_car(self):
         for lookalike in ('PICKUP', 'VAN'):
@@ -121,6 +192,7 @@ class NearTieWithCarTests(unittest.TestCase):
             with self.subTest(code=code):
                 decision = policy.decide([view(**{code: 0.91, 'CAR': 0.90})])
                 self.assertEqual(decision, {'study_class': study_class, 'capture_class': code, 'reason': 'highest_total_score'})
+        self.assertNotIn(THREE_WHEELER, policy.CAR_LOOKALIKES)
 
     def test_a_van_the_truck_type_contest_names_is_not_measured_against_the_car_description(self):
         decision = policy.decide([view(RIGID_TRUCK_2_AXLE=0.9, CAR=0.89, VAN=0.88, truck_type={'VAN': 3.0})])
@@ -221,11 +293,12 @@ class ReadViewTests(unittest.TestCase):
         prompt_logits = [class_logits.get(code, -8.0) for code in self.PROMPT_CLASSES] + list(further_logits)
         return policy.read_view(prompt_logits, self.PROMPT_CLASSES, self.FURTHER, crop_area=1_200, box_width=40, box_height=30)
 
-    def test_a_view_keeps_its_class_scores_its_best_class_logit_and_its_sizes(self):
+    def test_a_view_keeps_its_class_scores_its_class_logits_and_its_sizes(self):
         seen = self.read([-3.0, -1.0, -2.0, 0.0, 0.0, 0.0, 0.0], CAR=2.0, VAN=-1.0)
         self.assertEqual(list(seen.class_scores), CAPTURE_CODES)
         self.assertAlmostEqual(seen.class_scores['CAR'], 1 / (1 + math.exp(-2.0)))
-        self.assertEqual(seen.vehicle_logit, 2.0)
+        self.assertEqual(list(seen.class_logits), CAPTURE_CODES)
+        self.assertEqual((seen.class_logits['CAR'], seen.class_logits['VAN'], seen.class_logits['BUS']), (2.0, -1.0, -8.0))
         self.assertEqual((seen.crop_area, seen.box_width, seen.box_height), (1_200, 40, 30))
 
     def test_background_is_its_best_matching_description(self):
@@ -300,13 +373,17 @@ class CropTests(unittest.TestCase):
 class PolicyDescriptionTests(unittest.TestCase):
     def test_the_description_records_every_setting_that_changes_a_decision(self):
         description = policy.policy()
-        self.assertEqual(description['policy_id'], 'zero_shot_track_v3')
+        self.assertEqual(description['policy_id'], 'zero_shot_track_v4')
         self.assertEqual(description['max_views_per_track'], 5)
         self.assertNotIn('vehicle_score_floor', description)
         self.assertEqual(description['not_a_vehicle_views'], 'every_view')
         self.assertEqual(description['near_tie_with_car_classes'], ['PICKUP', 'VAN'])
         self.assertEqual(description['near_tie_with_car_lead'], 0.03)
         self.assertEqual(description['near_tie_with_car_statistic'], 'mean_over_views_of_class_score_minus_car_score')
+        self.assertEqual(description['three_wheeler_class'], THREE_WHEELER)
+        self.assertEqual(description['three_wheeler_lead'], 0.03)
+        self.assertEqual(description['three_wheeler_statistic'], 'median_over_views_of_class_score_minus_best_other_class_score')
+        self.assertEqual(description['three_wheeler_without_lead'], 'class_takes_no_part_in_the_background_question_or_the_vote')
         self.assertEqual(description['truck_type_classes'], list(policy.TRUCK_CLASSES))
         self.assertEqual(description['truck_type_answers'], list(TRUCK_ANSWERS))
         self.assertEqual(description['truck_type_readable_short_side_px'], 48)
@@ -314,6 +391,7 @@ class PolicyDescriptionTests(unittest.TestCase):
         self.assertEqual(description['truck_type_unreadable_class'], RIGID)
         self.assertEqual(description['class_map']['VAN'], 'MV')
         self.assertIsNone(description['class_map']['OTHER'])
+        self.assertIsNone(description['class_map'][THREE_WHEELER])
         self.assertRegex(description['prompts_sha256'], r'^[0-9a-f]{64}$')
         self.assertRegex(description['contests_sha256'], r'^[0-9a-f]{64}$')
         self.assertEqual(description['contests_version'], 'zero-shot-contests-v1-draft')

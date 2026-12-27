@@ -81,8 +81,14 @@
     {
       "code": "OTHER",
       "name": "Other motor vehicle",
-      "description": "Motor vehicle that fits none of the classes above.",
+      "description": "Motor vehicle that fits none of the other classes.",
       "examples": ["construction plant", "agricultural tractor", "emergency vehicle", "special-purpose vehicle"]
+    },
+    {
+      "code": "THREE_WHEELER",
+      "name": "Three-wheeler",
+      "description": "Motorised three-wheeler with a single front wheel, carrying passengers or goods.",
+      "examples": ["auto-rickshaw", "tuk-tuk", "three-wheeled goods carrier"]
     }
   ],
   "reporting_schemes": {
@@ -109,12 +115,14 @@
         "RIGID_TRUCK_3_PLUS_AXLE": "6",
         "RIGID_TRUCK_AXLES_NOT_VISIBLE": null,
         "ARTICULATED_TRUCK": "7",
-        "OTHER": null
+        "OTHER": null,
+        "THREE_WHEELER": null
       },
       "pending": {
         "PICKUP": "pickup_class",
         "RIGID_TRUCK_AXLES_NOT_VISIBLE": "axles_not_visible",
-        "OTHER": "other_vehicles"
+        "OTHER": "other_vehicles",
+        "THREE_WHEELER": "three_wheeler_class"
       }
     },
     "itc-6-group-v1-draft": {
@@ -139,12 +147,14 @@
         "RIGID_TRUCK_3_PLUS_AXLE": "HGV",
         "RIGID_TRUCK_AXLES_NOT_VISIBLE": null,
         "ARTICULATED_TRUCK": "HGV",
-        "OTHER": "OTHER"
+        "OTHER": "OTHER",
+        "THREE_WHEELER": null
       },
       "pending": {
         "PICKUP": "pickup_class",
         "RIGID_TRUCK_2_AXLE": "two_axle_rigid_group",
-        "RIGID_TRUCK_AXLES_NOT_VISIBLE": "two_axle_rigid_group"
+        "RIGID_TRUCK_AXLES_NOT_VISIBLE": "two_axle_rigid_group",
+        "THREE_WHEELER": "three_wheeler_class"
       }
     },
     "alain-lvmvhv-mc-v1-draft": {
@@ -167,10 +177,12 @@
         "RIGID_TRUCK_3_PLUS_AXLE": "HV",
         "RIGID_TRUCK_AXLES_NOT_VISIBLE": "HV",
         "ARTICULATED_TRUCK": "HV",
-        "OTHER": null
+        "OTHER": null,
+        "THREE_WHEELER": null
       },
       "pending": {
-        "OTHER": "other_vehicles"
+        "OTHER": "other_vehicles",
+        "THREE_WHEELER": "three_wheeler_class"
       }
     }
   },
@@ -202,6 +214,10 @@
     {
       "id": "other_vehicles",
       "question": "How are construction plant, agricultural, emergency and special-purpose vehicles reported in each scheme?"
+    },
+    {
+      "id": "three_wheeler_class",
+      "question": "Is a motorised three-wheeler (auto-rickshaw, tuk-tuk, three-wheeled goods carrier) reported with motorcycles, with cars and taxis, with other vehicles or as a class of its own? The field review counts it as 3W; the four-class grouping of recordings has no such class."
     }
   ],
   "generic_labels": ["person", "bicycle", "car", "motorcycle", "bus", "truck"],

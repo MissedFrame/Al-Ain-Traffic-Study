@@ -95,7 +95,7 @@ class ResolveCandidatesTests(unittest.TestCase):
 
     def test_lists_the_codes_of_a_level_and_rejects_an_unknown_one(self):
         self.assertEqual(list(class_maps.level_codes(self.taxonomy, FOUR_CLASS_SCHEME)), ['LV', 'MV', 'HV', 'MC'])
-        self.assertEqual(len(class_maps.level_codes(self.taxonomy, class_maps.CAPTURE_LEVEL)), 11)
+        self.assertEqual(len(class_maps.level_codes(self.taxonomy, class_maps.CAPTURE_LEVEL)), 12)
         with self.assertRaisesRegex(ValueError, 'Unknown scoring level'):
             class_maps.level_codes(self.taxonomy, 'no-such-scheme')
 

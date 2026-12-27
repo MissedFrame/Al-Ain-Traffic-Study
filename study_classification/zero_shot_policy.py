@@ -3,7 +3,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from functools import cache
 import math
-from statistics import fmean
+from statistics import fmean, median
 
 from dataset_tools.capture_classes import load_capture_taxonomy
 
@@ -11,7 +11,7 @@ from . import CLASS_ORDER
 from .zero_shot_scorer import (
     DEFAULT_CONTESTS, DEFAULT_PROMPTS, ZERO_SHOT_SCORE_KIND, class_logits, class_scores, load_contests, load_prompts)
 
-POLICY_ID = 'zero_shot_track_v3'
+POLICY_ID = 'zero_shot_track_v4'
 REPORTING_SCHEME = 'alain-lvmvhv-mc-v1-draft'
 UNDECIDED = 'UNKNOWN'
 # Five views scored the same as every view on both benchmark clips, at a fifth of the work.
@@ -31,6 +31,10 @@ CAR_CLASS = 'CAR'
 CAR_LOOKALIKES = ('PICKUP', 'VAN')
 # Chosen on the four labelled clips, where leads of 0.02 and 0.03 scored within one track of each other.
 CLEAR_LEAD_OVER_CAR = 0.03
+THREE_WHEELER_CLASS = 'THREE_WHEELER'
+# One view of a three-wheeler passing through the box outscores every view of the tracked vehicle, so the lead is read
+# in the typical view. On the four labelled clips every lead from 0.005 to 0.5 scored the same.
+CLEAR_LEAD_OF_THREE_WHEELER = 0.03
 VOTE_REASON, CONTEST_REASON, UNREADABLE_REASON = 'highest_total_score', 'truck_type_contest', 'no_readable_truck_view'
 NEAR_TIE_REASON = 'near_tie_with_car'
 REASONS = {**dict.fromkeys(CLASS_ORDER, frozenset({VOTE_REASON})),
@@ -52,6 +56,8 @@ def _class_map():
     mapping = _capture_taxonomy()['reporting_schemes'][REPORTING_SCHEME]['mapping']
     if not {code for code in mapping.values() if code is not None} <= set(CLASS_ORDER):
         raise ValueError('The reporting scheme maps a capture class outside the study classes')
+    if not {CAR_CLASS, THREE_WHEELER_CLASS, *CAR_LOOKALIKES, *TRUCK_CLASSES} <= set(mapping):
+        raise ValueError('The capture taxonomy lacks a class the decision names')
     return tuple(mapping.items())
 
 
@@ -101,6 +107,9 @@ def policy():
             'not_a_vehicle_views': 'every_view',
             'near_tie_with_car_classes': list(CAR_LOOKALIKES), 'near_tie_with_car_lead': CLEAR_LEAD_OVER_CAR,
             'near_tie_with_car_statistic': 'mean_over_views_of_class_score_minus_car_score',
+            'three_wheeler_class': THREE_WHEELER_CLASS, 'three_wheeler_lead': CLEAR_LEAD_OF_THREE_WHEELER,
+            'three_wheeler_statistic': 'median_over_views_of_class_score_minus_best_other_class_score',
+            'three_wheeler_without_lead': 'class_takes_no_part_in_the_background_question_or_the_vote',
             'truck_type_classes': list(TRUCK_CLASSES), 'truck_type_answers': list(contests()[TRUCK_TYPE]),
             'truck_type_answer_score': 'log_of_mean_exponential_of_prompt_logits',
             'truck_type_views': 'mean_over_larger_half_by_box_area_of_readable_views_else_of_all_views',
@@ -168,7 +177,7 @@ def larger_half(areas):
 class View:
     """What one scored crop tells the decision: sizes in source pixels, logits as the model gave them."""
     class_scores: dict
-    vehicle_logit: float
+    class_logits: dict
     background_logit: float
     truck_type_logits: dict
     crop_area: float
@@ -196,19 +205,38 @@ def read_view(prompt_logits, prompt_classes, further_labels, *, crop_area, box_w
     if (BACKGROUND, BACKGROUND) not in further or not truck_type:
         raise ValueError('Every view needs background logits and truck-type logits')
     return View(class_scores=class_scores(class_part, prompt_classes, label_space),
-                vehicle_logit=max(class_logits(class_part, prompt_classes, label_space).values()),
+                class_logits=class_logits(class_part, prompt_classes, label_space),
                 background_logit=max(further[BACKGROUND, BACKGROUND]), truck_type_logits=truck_type,
                 crop_area=crop_area, box_width=box_width, box_height=box_height)
 
 
-def shows_a_vehicle(views):
-    """Whether the best class describes at least one crop of the track as well as the best background description.
+def is_clearly_a_three_wheeler(views):
+    """Whether the three-wheeler description leads every other class in the typical view of the track.
+
+    Three-wheelers are rare and their description scores high, so a single view in which one passes through the box
+    of another vehicle would win the vote alone. The median over the views ignores such a view, which a mean does not.
+    """
+    return median(view.class_scores[THREE_WHEELER_CLASS]
+                  - max(score for capture_class, score in view.class_scores.items() if capture_class != THREE_WHEELER_CLASS)
+                  for view in views) >= CLEAR_LEAD_OF_THREE_WHEELER
+
+
+def contending_classes(views):
+    """The classes that take part in one track's decision: every class, the three-wheeler only with a clear lead."""
+    three_wheeler_contends = is_clearly_a_three_wheeler(views)
+    return [capture_class for capture_class in views[0].class_scores
+            if capture_class != THREE_WHEELER_CLASS or three_wheeler_contends]
+
+
+def shows_a_vehicle(views, contenders):
+    """Whether the best contending class describes at least one crop as well as the best background description.
 
     Glare, distance or a camera overhead can make most crops of a real vehicle look like background, while
     scenery the detector followed rarely has a single crop that a class describes better. Both sides are logits
     of the same crop, so the comparison holds at any camera height, which an absolute score did not.
     """
-    return any(view.vehicle_logit >= view.background_logit for view in views)
+    return any(max(view.class_logits[capture_class] for capture_class in contenders) >= view.background_logit
+               for view in views)
 
 
 def barely_leads_car(capture_class, views):
@@ -237,16 +265,19 @@ def truck_type(views):
 def decide(views):
     """Return one track's study class, capture class and reason from its scored views.
 
-    A track whose every crop a background description fits better than any class shows no vehicle and stays
-    undecided. Otherwise each view votes for its best class with that class's score, which is independent per
+    The three-wheeler class takes part only in a track whose typical view it clearly leads. A track whose every
+    crop a background description fits better than any contending class shows no vehicle and stays undecided.
+    Otherwise each view votes for its best contending class with that class's score, which is independent per
     class. A pickup or van that wins without clearly outscoring the car description is a car. A track the vote
     places in a truck class then has its type settled by the truck-type contest.
     """
     if not views:
         return _undecided('no_scored_views')
-    if not shows_a_vehicle(views):
+    contenders = contending_classes(views)
+    if not shows_a_vehicle(views, contenders):
         return _undecided('background_beats_vehicle')
-    votes = [max(view.class_scores.items(), key=lambda item: item[1]) for view in views]
+    votes = [max(((capture_class, view.class_scores[capture_class]) for capture_class in contenders), key=lambda item: item[1])
+             for view in views]
     support = defaultdict(float)
     for capture_class, score in votes:
         support[capture_class] += score

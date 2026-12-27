@@ -138,7 +138,7 @@ class PayloadTests(unittest.TestCase):
     def test_classes_statuses_reasons_and_columns_come_from_the_taxonomy_and_the_contract(self):
         payload = self.payload()
         self.assertEqual([item['code'] for item in payload['classes']], [item['code'] for item in self.taxonomy['classes']])
-        self.assertEqual(len(payload['classes']), 11)
+        self.assertEqual(len(payload['classes']), 12)
         for item, source in zip(payload['classes'], self.taxonomy['classes']):
             self.assertEqual((item['name'], item['description'], item['examples']),
                              (source['name'], source['description'], source['examples']))
@@ -164,16 +164,16 @@ class PayloadTests(unittest.TestCase):
         bindings = self.payload()['bindings']
         self.assertEqual(bindings['class_keys'], {
             '1': 'MOTORCYCLE', '2': 'CAR', '3': 'PICKUP', '4': 'VAN', '5': 'MINIBUS', '6': 'BUS', '7': 'RIGID_TRUCK_2_AXLE',
-            '8': 'RIGID_TRUCK_3_PLUS_AXLE', '9': 'RIGID_TRUCK_AXLES_NOT_VISIBLE', '0': 'ARTICULATED_TRUCK', 'x': 'OTHER'})
+            '8': 'RIGID_TRUCK_3_PLUS_AXLE', '9': 'RIGID_TRUCK_AXLES_NOT_VISIBLE', '0': 'ARTICULATED_TRUCK', 'x': 'OTHER', 'a': 'THREE_WHEELER'})
         fixed = [bindings[name] for name in ('not_applicable_key', 'unresolved_key', 'undo_key', 'export_key', 'all_views_key')]
         self.assertEqual(fixed, ['n', 'u', 'z', 'e', 'v'])
-        self.assertEqual(len(set(fixed) | set(bindings['class_keys'])), len(fixed) + 11)
+        self.assertEqual(len(set(fixed) | set(bindings['class_keys'])), len(fixed) + 12)
         self.assertEqual(list(bindings['reason_keys']), list('abcdefgh'))
 
     def test_a_class_past_the_digits_never_takes_a_fixed_key_or_a_letter_that_reads_like_a_digit(self):
         taxonomy = copy.deepcopy(self.taxonomy)
         taxonomy['classes'] += [{'code': f'EXTRA_{number}', 'name': f'Extra {number}', 'description': 'Extra.', 'examples': []}
-                                for number in range(17)]
+                                for number in range(16)]
         bindings = self.payload(taxonomy=taxonomy)['bindings']
         self.assertEqual(len(bindings['class_keys']), 28)
         self.assertEqual(set(bindings['class_keys']) & set('nuzevoli'), set())
@@ -330,11 +330,11 @@ class RoundTripTests(unittest.TestCase):
         reasons = self.taxonomy['ambiguity_reasons']
         self.assertEqual(list(labels), order[:len(class_codes) + 1 + len(reasons)])
         rows = list(labels.values())
-        self.assertEqual([row['capture_class'] for row in rows[:11]], class_codes)
-        self.assertEqual({row['status'] for row in rows[:11]}, {'reviewed'})
-        self.assertEqual((rows[11]['capture_class'], rows[11]['status'], rows[11]['ambiguity_reason']), ('', 'not_applicable', ''))
-        self.assertEqual([row['ambiguity_reason'] for row in rows[12:]], reasons)
-        self.assertEqual({row['status'] for row in rows[12:]}, {'unresolved'})
+        self.assertEqual([row['capture_class'] for row in rows[:12]], class_codes)
+        self.assertEqual({row['status'] for row in rows[:12]}, {'reviewed'})
+        self.assertEqual((rows[12]['capture_class'], rows[12]['status'], rows[12]['ambiguity_reason']), ('', 'not_applicable', ''))
+        self.assertEqual([row['ambiguity_reason'] for row in rows[13:]], reasons)
+        self.assertEqual({row['status'] for row in rows[13:]}, {'unresolved'})
         self.assertEqual([row['note'] for row in rows[:4]], ['behind a "big" truck, mostly', 'شاحنة · two\nlines', '=SUM(1,2)', ''])
 
     def test_a_sheet_written_by_python_imports_into_the_page_and_exports_the_same_rows(self):

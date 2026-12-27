@@ -152,6 +152,13 @@ class RecordingZeroShotTests(unittest.TestCase):
                 self.assertEqual(rows[5], expected)
                 self.assertEqual(rows[2], ('MV', 'VAN', 'highest_total_score'))
 
+    def test_a_three_wheeler_is_published_with_its_capture_class_and_no_study_class(self):
+        with patch.dict(SEEN_AS, {2: 'THREE_WHEELER'}):
+            rows = {row['source_track_id']: (row['study_class'], row['capture_class'], row['reason'])
+                    for row in self._run()['payload']['rows']}
+        self.assertEqual(rows[2], ('UNKNOWN', 'THREE_WHEELER', 'unmapped_vehicle_type'))
+        self.assertEqual(rows[1], ('LV', 'CAR', 'highest_total_score'))
+
     def test_every_row_carries_a_reason_listed_for_its_study_class(self):
         for row in self._run()['payload']['rows']:
             self.assertIn(row['reason'], zero_shot_policy.REASONS[row['study_class']])
@@ -166,7 +173,8 @@ class RecordingZeroShotTests(unittest.TestCase):
         first, second = votes.views[7]
         self.assertEqual((first.crop_area, first.box_width, first.box_height), (1_200, 30.5, 22.0))
         self.assertEqual((second.crop_area, second.box_width, second.box_height), (15_000, 40.0, 250.0))
-        self.assertEqual((first.vehicle_logit, first.background_logit), (MATCH, BACKGROUND_LOGIT))
+        self.assertEqual((first.class_logits['CAR'], first.class_logits['VAN'], first.background_logit),
+                         (MATCH, NO_MATCH, BACKGROUND_LOGIT))
         self.assertEqual(list(first.truck_type_logits), ['ARTICULATED_TRUCK', 'RIGID_TRUCK_AXLES_NOT_VISIBLE', 'VAN', 'BUS'])
         self.assertAlmostEqual(first.truck_type_logits['ARTICULATED_TRUCK'], MATCH)
         self.assertGreater(first.class_scores['CAR'], 0.9)

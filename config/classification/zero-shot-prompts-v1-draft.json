@@ -3,7 +3,7 @@
   "version": "zero-shot-prompts-v1-draft",
   "status": "draft",
   "taxonomy_version": "vehicle-capture-classes-v1-draft",
-  "note": "Each prompt is one template filled with one description. The logits of all prompts of a class are averaged, so every description must cover its whole class: a description that fits one subtype only would lower the class score for the other subtypes. Describe the body shape as a roadside or overhead camera sees it, never a brand. Text is lower case because the model was trained on lower-case text. No accuracy has been measured for these prompts.",
+  "note": "Each prompt is one template filled with one description. The logits of all prompts of a class are averaged, so every description must cover its whole class: a description that fits one subtype only would lower the class score for the other subtypes. Describe the body shape as a roadside or overhead camera sees it, never a brand. Text is lower case because the model was trained on lower-case text. What was measured with these prompts is in docs/decisions/0003-zero-shot-recording-classifier.md.",
   "templates": [
     "a traffic camera photo of {}.",
     "a photo taken from above a road of {}.",
@@ -64,6 +64,11 @@
       "an unusual motor vehicle that is not a car, van, bus, truck or motorcycle, such as construction machinery or a farm tractor",
       "a special-purpose vehicle such as an excavator, a wheel loader, a mobile crane, an agricultural tractor or a fire engine",
       "construction plant, an agricultural machine or an emergency vehicle driving on the road"
+    ],
+    "THREE_WHEELER": [
+      "an auto rickshaw or tuk-tuk, a small three-wheeled motor taxi with one front wheel and a canopy roof",
+      "a motorised three-wheeler with a single front wheel and a passenger cabin or cargo body behind the driver",
+      "a three-wheeled motor vehicle such as an auto rickshaw, a tuk-tuk or a cargo three-wheeler, smaller than a car"
     ]
   }
 }

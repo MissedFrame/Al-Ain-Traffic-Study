@@ -627,11 +627,12 @@ class RecordingReportTests(unittest.TestCase):
             self.assertTrue(sheet_notes[0].startswith('Model estimate, not validated'))
             self.assertIn('Never add these to operator-reviewed counts', sheet_notes[0])
             self.assertIn('itc-7-class-v1-draft is a draft with status unverified', sheet_notes[1])
-            self.assertEqual([note.split(':')[1].strip() for note in sheet_notes[2:5]],
+            self.assertEqual([note.split(':')[1].strip() for note in sheet_notes[2:6]],
                              ['Pickup. Open question pickup_class',
                               'Rigid truck, axle count not visible. Open question axles_not_visible',
-                              'Other motor vehicle. Open question other_vehicles'])
-            self.assertTrue(sheet_notes[5].startswith('No capture class:'))
+                              'Other motor vehicle. Open question other_vehicles',
+                              'Three-wheeler. Open question three_wheeler_class'])
+            self.assertTrue(sheet_notes[6].startswith('No capture class:'))
             for phrase in (b'(Model estimate, unverified client list: Seven classes reported for automatic counts)',
                            b'(Model estimate, unverified client list: Six default groups unless otherwise agreed)',
                            b'(Awaiting client definition: Pickup)', b'(No capture class)',
