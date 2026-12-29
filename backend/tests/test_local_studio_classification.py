@@ -90,11 +90,12 @@ class LocalStudioClassificationTests(unittest.TestCase):
                     self.assert_launched(self.uvh26, device)
 
     def test_zero_shot_runs_use_the_crop_classifier_runtime_and_its_device(self):
-        self.seal('siglip2_zero_shot')
         self.prepare_uvh26('cuda')
         self.prepare_tinyclip()
-        for device in ('cuda', 'cpu'):
-            with self.subTest(device=device):
+        for policy, device in (('siglip2_zero_shot', 'cuda'), ('siglip2_zero_shot', 'cpu'),
+                               ('siglip2_trained_head', 'cuda'), ('siglip2_trained_head', 'cpu')):
+            with self.subTest(policy=policy, device=device):
+                self.seal(policy)
                 self.prepare_zero_shot(device)
                 facts = {'sealed': 'fixture'}
                 with (patch.object(local_studio, 'python_command', side_effect=lambda p, args: [str(p), *args]) as command,
@@ -133,8 +134,11 @@ class LocalStudioClassificationTests(unittest.TestCase):
             choose(self.root, {'ALAIN_RECORDING_CLASSIFIER': 'adaptive'})
         with self.assertRaisesRegex(RuntimeError, 'provision the zero-shot classifier'):
             choose(self.root, {'ALAIN_RECORDING_CLASSIFIER': 'siglip2_zero_shot'})
+        with self.assertRaisesRegex(RuntimeError, 'provision the zero-shot classifier'):
+            choose(self.root, {'ALAIN_RECORDING_CLASSIFIER': 'siglip2_trained_head'})
         self.prepare_zero_shot('cuda')
         self.assertEqual(choose(self.root, {'ALAIN_RECORDING_CLASSIFIER': 'siglip2_zero_shot'}), 'siglip2_zero_shot')
+        self.assertEqual(choose(self.root, {'ALAIN_RECORDING_CLASSIFIER': 'siglip2_trained_head'}), 'siglip2_trained_head')
 
     def test_uvh26_interpreter_follows_the_host_layout(self):
         environment = self.root / ASSET_DIRECTORY / '.venv'

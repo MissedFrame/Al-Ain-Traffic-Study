@@ -19,6 +19,9 @@ MATCH, NO_MATCH, BACKGROUND_LOGIT = 4.0, -8.0, -6.0
 # Each track's crop is painted with its own red level, which the stand-in scorer reads back.
 RED_STEP = 20
 SEEN_AS = {1: 'CAR', 2: 'VAN', 3: 'MOTORCYCLE', 4: 'BUS', 5: 'ARTICULATED_TRUCK', 6: None, 7: 'OTHER'}
+# What the stand-in head says of each track's crops; it is sure enough to outweigh the stand-in prompt logits.
+HEAD_SEES = {1: 'PICKUP', 2: 'VAN', 3: 'MOTORCYCLE', 4: 'BUS', 5: 'CAR', 6: 'CAR', 7: 'CAR'}
+HEAD_SURE, HEAD_OTHERWISE = -1e-9, -40.0
 
 
 class RecordingZeroShotTests(unittest.TestCase):
@@ -73,7 +76,8 @@ class RecordingZeroShotTests(unittest.TestCase):
         capture_codes = list(zero_shot_policy.class_map())
         self.scorer = Mock(checkpoint=SIGLIP2, device=SimpleNamespace(type='cuda'),
                            prompt_classes=[code for code in capture_codes for _ in range(2)],
-                           further_labels=[label for label in zero_shot_policy.further_prompts() for _ in range(2)])
+                           further_labels=[label for label in zero_shot_policy.further_prompts() for _ in range(2)],
+                           head_classes=[])
         self.truck_type_answer = 'ARTICULATED_TRUCK'
         self.scorer.encode.side_effect = self._encode
         self.factory = Mock(return_value=self.scorer)
@@ -102,11 +106,13 @@ class RecordingZeroShotTests(unittest.TestCase):
         self.batch_sizes.append(len(images))
         rows = []
         for image in images:
-            seen = SEEN_AS[round(image.getpixel((image.width // 2, image.height // 2))[0] / RED_STEP)]
+            track = round(image.getpixel((image.width // 2, image.height // 2))[0] / RED_STEP)
+            seen = SEEN_AS[track]
             rows.append([MATCH if code == seen else NO_MATCH for code in self.scorer.prompt_classes]
                         + [BACKGROUND_LOGIT if contest == zero_shot_policy.BACKGROUND
                            else MATCH if answer == self.truck_type_answer else NO_MATCH
-                           for contest, answer in self.scorer.further_labels])
+                           for contest, answer in self.scorer.further_labels]
+                        + [HEAD_SURE if code == HEAD_SEES[track] else HEAD_OTHERWISE for code in self.scorer.head_classes])
         return rows
 
     def _run(self, **kwargs):
@@ -136,7 +142,7 @@ class RecordingZeroShotTests(unittest.TestCase):
         self.assertGreaterEqual(payload['processing']['scoring_ms'], 0)
         self.assertEqual(self.batch_sizes, [16, 16, 3])
         self.import_runtime.assert_called_once_with('av')
-        self.factory.assert_called_once_with(self.root, 'cuda')
+        self.factory.assert_called_once_with(self.root, 'cuda', None)
         with self.assertRaises(FileExistsError):
             self._run()
         self.assertEqual(json.loads(self.receipt.read_bytes()), result)
@@ -163,6 +169,46 @@ class RecordingZeroShotTests(unittest.TestCase):
         for row in self._run()['payload']['rows']:
             self.assertIn(row['reason'], zero_shot_policy.REASONS[row['study_class']])
 
+    def test_a_recording_sealed_for_the_trained_head_has_the_head_name_every_accepted_vehicle(self):
+        head = zero_shot_policy.head()
+        self.run['recording_pilot_policy'] = 'siglip2_trained_head'
+        self.scorer.head_classes = list(head['classes'])
+        payload = self._run()['payload']
+        self.assertEqual(payload['policy'], zero_shot_policy.head_policy())
+        self.assertEqual(payload['model'], zero_shot.zero_shot_model('cuda'))
+        self.factory.assert_called_once_with(self.root, 'cuda', head)
+        rows = {row['source_track_id']: (row['study_class'], row['capture_class'], row['reason']) for row in payload['rows']}
+        by_head = 'trained_head_with_zero_shot_scores'
+        self.assertEqual(rows, {
+            1: ('LV', 'PICKUP', by_head), 2: ('MV', 'VAN', by_head), 3: ('MC', 'MOTORCYCLE', by_head),
+            4: ('HV', 'BUS', by_head), 5: ('LV', 'CAR', by_head),
+            6: ('UNKNOWN', None, 'background_beats_vehicle'),
+            8: ('LV', 'CAR', by_head), 9: ('UNKNOWN', None, 'no_scored_views')})
+        for row in payload['rows']:
+            self.assertIn(row['reason'], zero_shot_policy.HEAD_REASONS[row['study_class']])
+
+    def test_a_three_wheeler_is_not_renamed_by_the_trained_head(self):
+        self.run['recording_pilot_policy'] = 'siglip2_trained_head'
+        self.scorer.head_classes = list(zero_shot_policy.head()['classes'])
+        with patch.dict(SEEN_AS, {2: 'THREE_WHEELER'}):
+            rows = {row['source_track_id']: (row['study_class'], row['capture_class'], row['reason'])
+                    for row in self._run()['payload']['rows']}
+        self.assertEqual(rows[2], ('UNKNOWN', 'THREE_WHEELER', 'unmapped_vehicle_type'))
+
+    def test_a_scorer_without_the_head_does_not_start_a_recording_sealed_for_it(self):
+        self.run['recording_pilot_policy'] = 'siglip2_trained_head'
+        with self.assertRaisesRegex(zero_shot.pilot.PilotModelError, 'could not start'):
+            self._run()
+        self.scorer.encode.assert_not_called()
+        self.assertFalse(self.receipt.exists())
+
+    def test_a_scorer_with_a_head_does_not_start_a_recording_sealed_without_one(self):
+        self.scorer.head_classes = list(zero_shot_policy.head()['classes'])
+        with self.assertRaisesRegex(zero_shot.pilot.PilotModelError, 'could not start'):
+            self._run()
+        self.scorer.encode.assert_not_called()
+        self.assertFalse(self.receipt.exists())
+
     def test_the_votes_keep_the_sizes_and_the_logits_of_every_scored_crop(self):
         votes = zero_shot.CropVotes(self.scorer)
         with self._native_frame() as image:
@@ -180,9 +226,9 @@ class RecordingZeroShotTests(unittest.TestCase):
         self.assertGreater(first.class_scores['CAR'], 0.9)
 
     def test_the_decision_reads_the_tracked_box_of_every_view_in_source_pixels(self):
-        with patch.object(zero_shot_policy, 'decide', wraps=zero_shot_policy.decide) as decide:
+        with patch.object(zero_shot, 'track_decisions', wraps=zero_shot.track_decisions) as decisions:
             self._run()
-        views = next(call.args[0] for call in decide.call_args_list if call.args[0])
+        views = next(views for views in decisions.call_args.args[1].values() if views)
         self.assertEqual(len(views), 5)
         for view in views:
             self.assertAlmostEqual(view.box_width, 0.08 * WIDTH)

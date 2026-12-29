@@ -131,12 +131,13 @@ def zero_shot_runtime(root):
 
 def recording_classification_policy(root, environment):
     """Return the classifier that newly imported recordings are sealed with: UVH-26 unless the setting opts in."""
-    from scripts.studio_recording_pilot import DEFAULT_UVH26_POLICY, ZERO_SHOT_POLICY
+    from scripts.studio_recording_pilot import DEFAULT_UVH26_POLICY, ZERO_SHOT_POLICIES
 
     choice = environment.get(RECORDING_CLASSIFIER_SETTING, DEFAULT_UVH26_POLICY)
-    if choice not in (DEFAULT_UVH26_POLICY, ZERO_SHOT_POLICY):
-        raise RuntimeError(f'{RECORDING_CLASSIFIER_SETTING} must be {DEFAULT_UVH26_POLICY} or {ZERO_SHOT_POLICY}')
-    if choice == ZERO_SHOT_POLICY:
+    if choice not in (DEFAULT_UVH26_POLICY, *ZERO_SHOT_POLICIES):
+        raise RuntimeError(f'{RECORDING_CLASSIFIER_SETTING} must be {DEFAULT_UVH26_POLICY}, '
+                           + ' or '.join(ZERO_SHOT_POLICIES))
+    if choice in ZERO_SHOT_POLICIES:
         zero_shot_runtime(root)
     return choice
 
@@ -179,7 +180,7 @@ def shadow_runner(root, environment):
 
 
 def pilot_runner(root, python, worker_env):
-    from scripts.studio_recording_pilot import DEFAULT_UVH26_POLICY, UVH26_POLICIES, ZERO_SHOT_POLICY, recording_policy
+    from scripts.studio_recording_pilot import DEFAULT_UVH26_POLICY, UVH26_POLICIES, ZERO_SHOT_POLICIES, recording_policy
 
     private = root / STUDIO_ROOT
     temporary = private / 'tmp'
@@ -194,7 +195,7 @@ def pilot_runner(root, python, worker_env):
         if policy in UVH26_POLICIES:
             interpreter, device = uvh26_runtime(root)
             env = offline_env | {'ALAIN_UVH26_DEVICE': device}
-        elif policy == ZERO_SHOT_POLICY:
+        elif policy in ZERO_SHOT_POLICIES:
             interpreter, device = zero_shot_runtime(root)
             env = offline_env | {'ALAIN_ZERO_SHOT_DEVICE': device}
         else:

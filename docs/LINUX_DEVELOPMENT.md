@@ -14,6 +14,7 @@ The application was built on Windows. This page records what has been run on Lin
 | Simulated camera with UVH-26 class estimates (`replay()` in `scripts/replay-live-analysis.py`) | Runs on a local file with CUDA; see below |
 | Classifier benchmark ([CLASSIFIER_BENCHMARK.md](CLASSIFIER_BENCHMARK.md)) | Runs: dataset build on the OpenVINO CPU environment, detectors and crop classifiers with CUDA |
 | Zero-shot recording classifier ([decision 0003](decisions/0003-zero-shot-recording-classifier.md)) | Runtime setup, model and decision run with CUDA; the sealed recording run is covered by unit tests only, because Review Studio does not start |
+| Trained head of the zero-shot classifier ([decision 0006](decisions/0006-trained-head-beside-the-zero-shot-rule.md)) | Fitting (`scripts/train-zero-shot-head.py`), the model with the head and the decision run with CUDA; the sealed recording run is covered by unit tests only |
 | Automatic recording review batch ([FIELD_WHEEL_BODY.md](FIELD_WHEEL_BODY.md), `scripts/field-analyze.py`) | Runs with CUDA on a 4 GB GPU; see below. The Review Studio import that calls the same review does not start |
 | Backend, vision and tool unit tests | The suites touched so far pass; a full run has not been done |
 

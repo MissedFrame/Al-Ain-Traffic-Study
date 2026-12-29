@@ -206,12 +206,12 @@ def totals(rows):
             'agreement': agreements, 'field_unknown_crossings': unknown, 'field_unknown_crossings_named': named}
 
 
-def _crossing_block(event, plan, views):
+def _crossing_block(event, plan, views, decide):
     if plan['observations_from'] is None:
         return {'status': NOT_CLASSIFIED, 'study_class': None, 'capture_class': None, 'reason': NO_BOXES_REASON,
                 'field_equivalent_class': None, 'agreement': agreement(event['trial'], None),
                 'observations_from': None, 'source_track_ids': [], 'views': []}
-    decision = zero_shot_policy.decide(views)
+    decision = decide(views)
     equivalent_class = field_equivalent_class(decision)
     return {'status': SCORED, **decision, 'field_equivalent_class': equivalent_class,
             'agreement': agreement(event['trial'], equivalent_class),
@@ -222,14 +222,18 @@ def _crossing_block(event, plan, views):
                       for crop, view in zip(plan['crops'], views, strict=True)]}
 
 
-def classify_crossings(video, folder, repo_root, *, device='cuda', scorer_factory=None, crops_directory=None):
+def classify_crossings(video, folder, repo_root, *, device='cuda', scorer_factory=None, crops_directory=None,
+                       policy_id=zero_shot_policy.POLICY_ID):
     """Return every counted crossing of a field run with the zero-shot class of its vehicle beside the field class.
 
     A crossing is read from the confirmed observations of its track, joined to the track the field review
     linked it with, or from the support boxes of a crossing that review added without a track. Crossings of
-    the same track share one decision, as the recording classifier decides once per track.
+    the same track share one decision, as the recording classifier decides once per track. The policy names
+    the rule of the recording classifier that decides them.
     """
     _require(device in ('cuda', 'cpu'), 'Unsupported zero-shot device')
+    _require(policy_id in zero_shot_policy.RULES, 'Unknown zero-shot decision rule')
+    rule = zero_shot_policy.RULES[policy_id]
     video, folder = Path(video), Path(folder)
     primary, final = load_run(video, folder)
     width, height = primary['source_info']['dimensions']
@@ -253,7 +257,7 @@ def classify_crossings(video, folder, repo_root, *, device='cuda', scorer_factor
     views, model_load_ms, scoring_ms = {}, 0, 0
     if wanted:
         started = perf_counter()
-        votes = recording_zero_shot.CropVotes(recording_zero_shot._scorer(Path(repo_root), device, scorer_factory))
+        votes = recording_zero_shot.CropVotes(recording_zero_shot._scorer(Path(repo_root), device, scorer_factory, rule.head()))
         model_load_ms = round((perf_counter() - started) * 1000)
         started = perf_counter()
         for frame, image in decoded_frames(video, wanted, primary['frames'], primary['source_info']['dimensions']):
@@ -267,7 +271,7 @@ def classify_crossings(video, folder, repo_root, *, device='cuda', scorer_factor
         _require(votes.scored == chosen_views, 'Not every chosen view was decoded and scored')
         views, scoring_ms = votes.views, round((perf_counter() - started) * 1000)
 
-    rows = [{**event, 'zero_shot': _crossing_block(event, plans[event['track_id']], views.get(event['track_id'], ()))}
+    rows = [{**event, 'zero_shot': _crossing_block(event, plans[event['track_id']], views.get(event['track_id'], ()), rule.decide)}
             for event in final['events']]
     automatic = final['automatic']
     return {'schema_version': SCHEMA_VERSION, 'policy_id': POLICY_ID,
@@ -276,7 +280,7 @@ def classify_crossings(video, folder, repo_root, *, device='cuda', scorer_factor
                       'primary_sha256': automatic['input_sha256'], 'final_sha256': digest(folder / 'final.json'),
                       'counts': final['counts'], 'crossings': len(final['events']),
                       'rejected_crossings': len(final['rejected']), 'links': len(final['links'])},
-            'model': recording_zero_shot.zero_shot_model(device), 'policy': zero_shot_policy.policy(),
+            'model': recording_zero_shot.zero_shot_model(device), 'policy': rule.policy(),
             'crop_digest': CROP_DIGEST, 'events': rows, 'totals': totals(rows),
             'processing': {'scored_tracks': sum(plan['observations_from'] is not None for plan in plans.values()),
                            'scored_views': chosen_views, 'model_load_ms': model_load_ms, 'scoring_ms': scoring_ms}}

@@ -8,23 +8,26 @@ from time import perf_counter
 
 from . import recording_visual_classification as pilot, visual_pilot_crops as crops, zero_shot_policy
 from .recording_uvh26 import _has_area, _is_observed
-from .visual_pilot_crops import ZERO_SHOT_RECORDING_POLICY
+from .visual_pilot_crops import TRAINED_HEAD_RECORDING_POLICY, ZERO_SHOT_RECORDING_POLICY
 from .zero_shot_scorer import SIGLIP2
 
 ZERO_SHOT_RECEIPT_NAME = pilot.ZERO_SHOT_RECEIPT_NAME
 RECEIPT_VERSION = 6
 SCORE_BATCH_CROPS = 16
+# A recording is sealed with the name of its classifier, and that name fixes the rule its tracks are decided by.
+RECORDING_RULES = {ZERO_SHOT_RECORDING_POLICY: zero_shot_policy.RULES[zero_shot_policy.POLICY_ID],
+                   TRAINED_HEAD_RECORDING_POLICY: zero_shot_policy.RULES[zero_shot_policy.HEAD_POLICY_ID]}
 
 
 def zero_shot_model(device):
     return {**SIGLIP2.provenance(), 'device': device}
 
 
-def create_scorer(repo_root, device):
+def create_scorer(repo_root, device, head=None):
     from .zero_shot_scorer import SiglipZeroShotScorer
 
     return SiglipZeroShotScorer(zero_shot_policy.prompts()['classes'], device=device, root=repo_root,
-                                further_prompts=zero_shot_policy.further_prompts())
+                                further_prompts=zero_shot_policy.further_prompts(), head=head)
 
 
 def _track_spans(trajectory, source, references, motor, cancelled):
@@ -88,6 +91,7 @@ class CropVotes:
             for (source_id, image, (box_width, box_height)), prompt_logits in zip(self._pending, rows, strict=True):
                 self.views[source_id].append(zero_shot_policy.read_view(
                     prompt_logits, self.scorer.prompt_classes, self.scorer.further_labels,
+                    head_classes=self.scorer.head_classes,
                     crop_area=image.width * image.height, box_width=box_width, box_height=box_height))
             self.scored += len(self._pending)
         except InterruptedError:
@@ -100,23 +104,23 @@ class CropVotes:
             self._pending.clear()
 
 
-def track_decisions(motor, views):
+def track_decisions(motor, views, decide):
     rows = []
     for source_id, track in motor.items():
-        rows.append({'source_track_id': source_id, 'track_id': track['track_id'],
-                     **zero_shot_policy.decide(views.get(source_id, ()))})
+        rows.append({'source_track_id': source_id, 'track_id': track['track_id'], **decide(views.get(source_id, ()))})
     return rows
 
 
-def _scorer(repo_root, device, factory):
+def _scorer(repo_root, device, factory, head):
     try:
         # Load PyAV ahead of Torch so both runtimes can initialize on Windows.
         import_module('av')
-        scorer = (factory or create_scorer)(repo_root, device)
+        scorer = (factory or create_scorer)(repo_root, device, head)
         if (scorer.checkpoint.provenance() != SIGLIP2.provenance() or scorer.device.type != device
                 or set(scorer.prompt_classes) != set(zero_shot_policy.class_map())
-                or set(scorer.further_labels) != set(zero_shot_policy.further_prompts())):
-            raise ValueError('Loaded scorer differs from the pinned SigLIP 2 model, its prompts or the requested device')
+                or set(scorer.further_labels) != set(zero_shot_policy.further_prompts())
+                or list(scorer.head_classes) != (head['classes'] if head else [])):
+            raise ValueError('Loaded scorer differs from the pinned SigLIP 2 model, its prompts, its head or the requested device')
     except InterruptedError:
         raise
     except Exception as error:
@@ -135,8 +139,8 @@ def run_observed_zero_shot(run_directory, trajectory, facts, repo_root, *, devic
         run_directory, trajectory, facts)
     evidence = {'projection_id': trajectory.stem, 'trajectory_sha256': source['trajectory_sha256'],
                 'raw_log_sha256': source['raw_log_sha256']}
-    if (run.get('recording_pilot_policy') != ZERO_SHOT_RECORDING_POLICY
-            or facts.get('classification_evidence') != evidence
+    rule = RECORDING_RULES.get(run.get('recording_pilot_policy'))
+    if (rule is None or facts.get('classification_evidence') != evidence
             or run.get('worker_trace_sha256', evidence['raw_log_sha256']) != evidence['raw_log_sha256']):
         raise ValueError('Zero-shot observation evidence or policy differs from the sealed recording')
     output = pilot._available_output(trajectory.parent.parent, ZERO_SHOT_RECEIPT_NAME)
@@ -144,13 +148,13 @@ def run_observed_zero_shot(run_directory, trajectory, facts, repo_root, *, devic
     motor = {key: row for key, row in sorted(tracks.items()) if row['observed_label'] in pilot.MOTOR_LABELS}
     clocks, spans, first_hits = _track_spans(trajectory, source, references, motor, cancelled)
     pilot._verify_facts(tracks, first_hits, scope, observed_sha, index_digest, len(clocks))
-    policy = zero_shot_policy.policy()
+    policy, head = rule.policy(), rule.head()
     wanted = _wanted_crops(trajectory, source, spans, cancelled)
     chosen_views = sum(len(items) for items in wanted.values())
 
     crops._check_cancelled(cancelled)
     started = perf_counter()
-    votes = CropVotes(_scorer(Path(repo_root), device, scorer_factory), cancelled)
+    votes = CropVotes(_scorer(Path(repo_root), device, scorer_factory, head), cancelled)
     model_load_ms = round((perf_counter() - started) * 1000)
     started = perf_counter()
     crops._visit_native_crops(run_directory / 'retained-input.mp4', wanted, clocks, run, source, fingerprint,
@@ -159,7 +163,7 @@ def run_observed_zero_shot(run_directory, trajectory, facts, repo_root, *, devic
     if votes.scored != chosen_views:
         raise ValueError('Native frame visitor did not score every chosen view')
     payload = pilot._payload(run, fingerprint, scope, observed_sha,
-                             track_decisions(motor, votes.views), RECEIPT_VERSION)
+                             track_decisions(motor, votes.views, rule.decide), RECEIPT_VERSION)
     payload.update(model=zero_shot_model(device), policy=policy, evidence=evidence,
                    processing={'scored_views': votes.scored, 'model_load_ms': model_load_ms,
                                'scoring_ms': round((perf_counter() - started) * 1000)})

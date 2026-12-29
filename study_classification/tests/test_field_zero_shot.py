@@ -19,6 +19,8 @@ from study_classification.zero_shot_scorer import SIGLIP2
 WIDTH, HEIGHT = 640, 360
 FRAMES, FRAME_US = 12, 100_000
 MATCH, NO_MATCH, BACKGROUND_LOGIT = 4.0, -8.0, -6.0
+# The stand-in head is sure enough of a pickup to outweigh the stand-in prompt logits.
+HEAD_SURE, HEAD_OTHERWISE = -1e-9, -40.0
 SESSION = 'recording:synthetic'
 LINE = [0.0, 0.5, 1.0, 0.5]
 # Every vehicle keeps one column of the picture, painted with its own red level, which the stand-in scorer reads back.
@@ -87,7 +89,8 @@ class FieldZeroShotTests(unittest.TestCase):
         self.enterContext(patch.object(recording_zero_shot, 'import_module', return_value=None))
         self.scorer = Mock(checkpoint=SIGLIP2, device=SimpleNamespace(type='cuda'),
                            prompt_classes=[code for code in zero_shot_policy.class_map() for _ in range(2)],
-                           further_labels=[label for label in zero_shot_policy.further_prompts() for _ in range(2)])
+                           further_labels=[label for label in zero_shot_policy.further_prompts() for _ in range(2)],
+                           head_classes=[])
         self.scorer.encode.side_effect = self._encode
         self.factory = Mock(return_value=self.scorer)
         self.scored_columns = []
@@ -126,7 +129,8 @@ class FieldZeroShotTests(unittest.TestCase):
             seen = SEEN_IN_COLUMN[column]
             rows.append([MATCH if code == seen else NO_MATCH for code in self.scorer.prompt_classes]
                         + [BACKGROUND_LOGIT if contest == zero_shot_policy.BACKGROUND else NO_MATCH
-                           for contest, _ in self.scorer.further_labels])
+                           for contest, _ in self.scorer.further_labels]
+                        + [HEAD_SURE if code == 'PICKUP' else HEAD_OTHERWISE for code in self.scorer.head_classes])
         return rows
 
     def _run(self, **options):
@@ -172,7 +176,25 @@ class FieldZeroShotTests(unittest.TestCase):
             'policy': 'automatic_recording_v3', 'mode': 'riders', 'review_policy': 'field_line_review_v1',
             'primary_sha256': sha256_of(self.folder / 'primary.json'), 'final_sha256': sha256_of(self.folder / 'final.json'),
             'counts': self.final['counts'], 'crossings': 10, 'rejected_crossings': 1, 'links': 1})
-        self.factory.assert_called_once_with(self.root, 'cuda')
+        self.factory.assert_called_once_with(self.root, 'cuda', None)
+
+    def test_the_trained_head_rule_names_every_accepted_vehicle_and_is_recorded(self):
+        head = zero_shot_policy.head()
+        self.scorer.head_classes = list(head['classes'])
+        document = self._run(policy_id=zero_shot_policy.HEAD_POLICY_ID)
+        self.assertEqual(document['policy'], zero_shot_policy.head_policy())
+        self.factory.assert_called_once_with(self.root, 'cuda', head)
+        blocks = self._blocks(document)
+        for key in ((1, 1), (2, 1), (3, 1), (7, 1)):
+            self.assertEqual((blocks[key]['capture_class'], blocks[key]['study_class'], blocks[key]['reason']),
+                             ('PICKUP', 'LV', zero_shot_policy.HEAD_REASON), key)
+        self.assertEqual((blocks[4, 1]['capture_class'], blocks[4, 1]['reason']), (None, 'background_beats_vehicle'))
+        self.assertEqual((blocks[1, 1]['agreement'], blocks[2, 1]['agreement']), ('same', 'different'))
+
+    def test_an_unknown_rule_is_refused_before_the_model_loads(self):
+        with self.assertRaisesRegex(ValueError, 'Unknown zero-shot decision rule'):
+            self._run(policy_id='zero_shot_track_v1')
+        self.factory.assert_not_called()
 
     def test_the_views_are_the_ones_the_recording_classifier_chooses(self):
         random = Random(7)

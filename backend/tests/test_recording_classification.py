@@ -77,6 +77,14 @@ class RecordingClassificationTests(unittest.TestCase):
                          {**self.payload['rows'][1], 'study_class': 'UNKNOWN', 'capture_class': None,
                           'reason': 'background_beats_vehicle'}]}
 
+    def trained_head_payload(self):
+        from study_classification import zero_shot_policy
+
+        zero_shot = self.zero_shot_payload()
+        self.run['recording_pilot_policy'] = 'siglip2_trained_head'
+        return {**zero_shot, 'policy': zero_shot_policy.head_policy(),
+                'rows': [{**zero_shot['rows'][0], 'reason': 'trained_head_with_zero_shot_scores'}, zero_shot['rows'][1]]}
+
     def capture_counts(self, **counted):
         capture_classes = [item['code'] for item in load_capture_taxonomy()['classes']]
         return {**dict.fromkeys((*capture_classes, NO_CAPTURE_CLASS), 0), **counted}
@@ -91,6 +99,35 @@ class RecordingClassificationTests(unittest.TestCase):
              'counts': {'LV': 0, 'MV': 1, 'HV': 0, 'MC': 0, 'UNKNOWN': 1},
              'capture_counts': self.capture_counts(VAN=1, NO_CAPTURE_CLASS=1)}, digest))
         self.assertEqual(self.facts, saved)
+
+    def test_verified_trained_head_summary_names_the_rule_that_used_the_head(self):
+        digest = self.write(self.trained_head_payload(), filename=ZERO_SHOT_RECEIPT)
+        self.assertEqual(classification_snapshot(self.root, self.run, self.facts), (
+            {'state': 'exploratory', 'model_id': 'google/siglip2-base-patch16-256',
+             'policy_id': 'zero_shot_head_track_v5', 'observed_facts_sha256': 'd' * 64,
+             'counts': {'LV': 0, 'MV': 1, 'HV': 0, 'MC': 0, 'UNKNOWN': 1},
+             'capture_counts': self.capture_counts(VAN=1, NO_CAPTURE_CLASS=1)}, digest))
+
+    def test_a_receipt_of_one_zero_shot_rule_is_not_accepted_for_a_recording_sealed_with_the_other(self):
+        self.write(self.trained_head_payload(), filename=ZERO_SHOT_RECEIPT)
+        self.run['recording_pilot_policy'] = 'siglip2_zero_shot'
+        self.assertEqual(automatic_classification(self.root, self.run, self.facts), {'state': 'unavailable'})
+        (self.root / ZERO_SHOT_RECEIPT).unlink()
+        self.write(self.zero_shot_payload(), filename=ZERO_SHOT_RECEIPT)
+        self.run['recording_pilot_policy'] = 'siglip2_trained_head'
+        self.assertEqual(automatic_classification(self.root, self.run, self.facts), {'state': 'unavailable'})
+
+    def test_a_head_reason_is_not_accepted_from_the_rule_without_a_head(self):
+        zero_shot = self.zero_shot_payload()
+        zero_shot['rows'][0]['reason'] = 'trained_head_with_zero_shot_scores'
+        self.write(zero_shot, filename=ZERO_SHOT_RECEIPT)
+        self.assertEqual(automatic_classification(self.root, self.run, self.facts), {'state': 'unavailable'})
+
+    def test_a_trained_head_receipt_must_pin_the_head_that_is_installed(self):
+        trained_head = self.trained_head_payload()
+        trained_head['policy'] = {**trained_head['policy'], 'head_weights_sha256': '0' * 64}
+        self.write(trained_head, filename=ZERO_SHOT_RECEIPT)
+        self.assertEqual(automatic_classification(self.root, self.run, self.facts), {'state': 'unavailable'})
 
     def test_zero_shot_capture_counts_name_every_capture_class_and_cover_the_cohort(self):
         self.write(self.zero_shot_payload(), filename=ZERO_SHOT_RECEIPT)

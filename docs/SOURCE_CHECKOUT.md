@@ -119,6 +119,16 @@ imported with. [Decision 0003](decisions/0003-zero-shot-recording-classifier.md)
 gives the measurements and the limits; this classifier has not yet been run
 through Review Studio on Windows.
 
+`ALAIN_RECORDING_CLASSIFIER=siglip2_trained_head` chooses the same classifier
+with a trained head: the text descriptions still decide whether a track shows a
+vehicle and whether it is a three-wheeler, and a small head fitted on labelled
+tracks, read together with the description scores, names the class of every
+other vehicle. It needs the same runtime and nothing more, since the head is
+the 37 KB file `config/classification/zero-shot-head-v1-draft.safetensors`.
+[Decision 0006](decisions/0006-trained-head-beside-the-zero-shot-rule.md) gives
+what it was fitted on, the measurements and the limits; it has not been run
+through Review Studio either.
+
 ## Compare UVH-26 with saved TinyCLIP results
 
 Run **Set Up UVH-26 Benchmark** once in VS Code. It downloads and verifies the

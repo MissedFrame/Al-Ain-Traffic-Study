@@ -416,19 +416,22 @@ class StudioProcessPolicyTests(unittest.TestCase):
             score.assert_called_once()
 
     def test_zero_shot_policy_needs_a_runtime_that_offers_it(self):
-        run = self.workspace / 'zero-shot-run'
-        run.mkdir()
-        manifest = b'{"recording_pilot_policy":"siglip2_zero_shot"}'
-        (run / 'manifest.json').write_bytes(manifest)
-        (run / 'status.json').write_text(json.dumps({'recording_pilot_policy': 'siglip2_zero_shot',
-            'run_manifest_sha256': sha256(manifest).hexdigest()}), encoding='utf-8')
         check_policy = PILOT['recording_policy']
-        self.assertEqual(check_policy(run, PILOT['DEFAULT_UVH26_POLICY'], True), 'siglip2_zero_shot')
-        for offered in (False, None, 'yes'):
-            with self.subTest(offered=offered), self.assertRaisesRegex(ValueError, 'Zero-shot recording classification is unavailable'):
-                check_policy(run, PILOT['DEFAULT_UVH26_POLICY'], offered)
-        with self.assertRaisesRegex(ValueError, 'Zero-shot recording classification is unavailable'):
-            check_policy(run, PILOT['DEFAULT_UVH26_POLICY'])
+        self.assertEqual(PILOT['ZERO_SHOT_POLICIES'], ('siglip2_zero_shot', 'siglip2_trained_head'))
+        for policy in PILOT['ZERO_SHOT_POLICIES']:
+            run = self.workspace / f'{policy}-run'
+            run.mkdir()
+            manifest = json.dumps({'recording_pilot_policy': policy}).encode()
+            (run / 'manifest.json').write_bytes(manifest)
+            (run / 'status.json').write_text(json.dumps({'recording_pilot_policy': policy,
+                'run_manifest_sha256': sha256(manifest).hexdigest()}), encoding='utf-8')
+            self.assertEqual(check_policy(run, PILOT['DEFAULT_UVH26_POLICY'], True), policy)
+            for offered in (False, None, 'yes'):
+                with (self.subTest(policy=policy, offered=offered),
+                      self.assertRaisesRegex(ValueError, 'Zero-shot recording classification is unavailable')):
+                    check_policy(run, PILOT['DEFAULT_UVH26_POLICY'], offered)
+            with self.assertRaisesRegex(ValueError, 'Zero-shot recording classification is unavailable'):
+                check_policy(run, PILOT['DEFAULT_UVH26_POLICY'])
 
     def test_zero_shot_child_selects_its_device_and_requires_its_own_runtime(self):
         project = self.workspace

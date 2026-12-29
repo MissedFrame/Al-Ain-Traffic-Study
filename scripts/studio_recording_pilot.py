@@ -14,6 +14,8 @@ from uuid import UUID
 DEFAULT_UVH26_POLICY = 'uvh26_revised_matching'
 UVH26_POLICIES = ('uvh26', 'uvh26_query_aware', DEFAULT_UVH26_POLICY)
 ZERO_SHOT_POLICY = 'siglip2_zero_shot'
+TRAINED_HEAD_POLICY = 'siglip2_trained_head'
+ZERO_SHOT_POLICIES = (ZERO_SHOT_POLICY, TRAINED_HEAD_POLICY)
 ZERO_SHOT_RUNTIME = '.toolchain/crop-classifiers/.venv'
 ZERO_SHOT_RUNTIME_MANIFEST = '.toolchain/studio-zero-shot-runtime.json'
 
@@ -24,9 +26,9 @@ def recording_policy(run, configured, zero_shot=False):
     if hashlib.sha256(manifest_data).hexdigest() != status['run_manifest_sha256']:
         raise ValueError('Recording pilot policy manifest does not match the sealed run')
     policy = json.loads(manifest_data).get('recording_pilot_policy')
-    if policy != status.get('recording_pilot_policy') or policy not in (None, 'adaptive', *UVH26_POLICIES, ZERO_SHOT_POLICY):
+    if policy != status.get('recording_pilot_policy') or policy not in (None, 'adaptive', *UVH26_POLICIES, *ZERO_SHOT_POLICIES):
         raise ValueError('Unsupported sealed recording pilot policy')
-    if policy == ZERO_SHOT_POLICY and zero_shot is not True:
+    if policy in ZERO_SHOT_POLICIES and zero_shot is not True:
         raise ValueError('Zero-shot recording classification is unavailable in this runtime')
     if policy in UVH26_POLICIES and (configured not in UVH26_POLICIES or
                                      UVH26_POLICIES.index(configured) < UVH26_POLICIES.index(policy)):
@@ -64,7 +66,7 @@ def main():
             raise ValueError('Set up the isolated UVH-26 recording classification runtime')
         # The shared worker environment hides GPUs by default for live CPU workers.
         os.environ['CUDA_VISIBLE_DEVICES'] = '0' if device == 'cuda' else ''
-    elif policy == ZERO_SHOT_POLICY:
+    elif policy in ZERO_SHOT_POLICIES:
         device = os.environ.get('ALAIN_ZERO_SHOT_DEVICE')
         if (device not in ('cuda', 'cpu') or
                 Path(sys.prefix).resolve() != (project / ZERO_SHOT_RUNTIME).resolve()):
@@ -92,15 +94,15 @@ def main():
                     raise PermissionError('Recording pilot writes are private')
 
     sys.addaudithook(guard)
-    if policy in UVH26_POLICIES or policy == ZERO_SHOT_POLICY:
+    if policy in UVH26_POLICIES or policy in ZERO_SHOT_POLICIES:
         from collections import Counter
 
         from study_classification.recording_visual_classification import MAX_FACTS_BYTES
         from study_classification.visual_pilot_crops import _read
 
-        if policy == ZERO_SHOT_POLICY:
+        if policy in ZERO_SHOT_POLICIES:
             from study_classification.recording_zero_shot import run_observed_zero_shot as classify_tracks
-            classifier = 'zero-shot'
+            classifier = 'trained-head' if policy == TRAINED_HEAD_POLICY else 'zero-shot'
         else:
             from study_classification.recording_uvh26 import run_observed_uvh26 as classify_tracks
             classifier = 'UVH-26'

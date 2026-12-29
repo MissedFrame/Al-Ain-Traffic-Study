@@ -420,7 +420,7 @@ def run_pilot(run_directory, trajectory, track_job, model_dir, *, threads=4, sco
     run, tracks, source, fingerprint, report_sha = crops._sealed_inputs(run_directory, trajectory, track_job)
     if run.get('recording_pilot_policy') in crops.UVH26_RECORDING_POLICIES:
         raise PilotUnsupported('This recording requires UVH-26 classification')
-    if run.get('recording_pilot_policy') == crops.ZERO_SHOT_RECORDING_POLICY:
+    if run.get('recording_pilot_policy') in crops.ZERO_SHOT_RECORDING_POLICIES:
         raise PilotUnsupported('This recording requires zero-shot classification')
     scope, observed_sha, index_receipt_sha = _step_one(run, trajectory, track_job, tracks, source, fingerprint, report_sha)
     return _classify_recording(run_directory, trajectory, output, model_dir, run=run, tracks=tracks,
@@ -440,7 +440,7 @@ def run_observed_pilot(run_directory, trajectory, facts, model_dir, *, threads=4
     run, source, fingerprint, tracks, references, scope, observed_sha = _observed_inputs(run_directory, trajectory, facts)
     if run.get('recording_pilot_policy') in crops.UVH26_RECORDING_POLICIES:
         raise PilotUnsupported('This recording requires UVH-26 classification')
-    if run.get('recording_pilot_policy') == crops.ZERO_SHOT_RECORDING_POLICY:
+    if run.get('recording_pilot_policy') in crops.ZERO_SHOT_RECORDING_POLICIES:
         raise PilotUnsupported('This recording requires zero-shot classification')
     index_receipt_sha = _index_binding(trajectory, source, fingerprint)
     classify = _classify_adaptive_recording if adaptive else _classify_recording

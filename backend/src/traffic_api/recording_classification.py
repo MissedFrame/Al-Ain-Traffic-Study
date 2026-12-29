@@ -20,7 +20,7 @@ _RECEIPTS = (PILOT_RECEIPT, ADAPTIVE_PILOT_RECEIPT, UVH26_PILOT_RECEIPT, UVH26_Q
              ZERO_SHOT_RECEIPT)
 _ZERO_SHOT_VERSION = 6
 _POLICY_VERSIONS = {'uvh26': 3, 'uvh26_query_aware': 4, 'uvh26_revised_matching': 5,
-                    'siglip2_zero_shot': _ZERO_SHOT_VERSION}
+                    'siglip2_zero_shot': _ZERO_SHOT_VERSION, 'siglip2_trained_head': _ZERO_SHOT_VERSION}
 _ROW_FIELDS = frozenset({'track_id', 'source_track_id', 'study_class', 'reason'})
 MAX_PILOT_TRACKS = 4096
 MAX_PILOT_BYTES = 1024 * 1024
@@ -83,22 +83,24 @@ def _read_pilot(directory, filename):
     return payload, payload_sha
 
 
-def _zero_shot_provenance(payload, cohort):
-    from study_classification import zero_shot_policy
-    from study_classification.recording_zero_shot import zero_shot_model
+def _zero_shot_provenance(payload, cohort, recording_policy):
+    from study_classification.recording_zero_shot import RECORDING_RULES, zero_shot_model
 
+    rule = RECORDING_RULES.get(recording_policy)
+    if rule is None:
+        raise ValueError('The recording was not sealed for a zero-shot classifier')
     model, processing = payload['model'], payload['processing']
     if (type(model) is not dict or model.get('device') not in ('cpu', 'cuda')
             or model != zero_shot_model(model['device'])):
         raise ValueError('Invalid zero-shot model provenance')
-    expected_policy = zero_shot_policy.policy()
+    expected_policy = rule.policy()
     if json.dumps(payload['policy'], sort_keys=True) != json.dumps(expected_policy, sort_keys=True):
         raise ValueError('Invalid zero-shot policy provenance')
     if (type(processing) is not dict or set(processing) != {'scored_views', 'model_load_ms', 'scoring_ms'}
             or any(type(value) is not int or not 0 <= value <= 2**31 - 1 for value in processing.values())
             or processing['scored_views'] > expected_policy['max_views_per_track'] * len(cohort)):
         raise ValueError('Invalid zero-shot processing evidence')
-    return model['repository'], zero_shot_policy.REASONS, expected_policy['class_map']
+    return model['repository'], rule.reasons, expected_policy['class_map']
 
 
 def _capture_class_agrees(row, class_map):
@@ -135,7 +137,7 @@ def _classification_counts(payload, run, facts, cohort, *, version):
             raise ValueError('Classification evidence does not bind to the observed recording')
     row_fields, capture_class_map, capture_counts = _ROW_FIELDS, None, None
     if version == _ZERO_SHOT_VERSION:
-        model_id, reasons, capture_class_map = _zero_shot_provenance(payload, cohort)
+        model_id, reasons, capture_class_map = _zero_shot_provenance(payload, cohort, run.get('recording_pilot_policy'))
         row_fields = _ROW_FIELDS | {'capture_class'}
         capture_counts = dict.fromkeys((*capture_class_map, NO_CAPTURE_CLASS), 0)
     elif version >= 3:
