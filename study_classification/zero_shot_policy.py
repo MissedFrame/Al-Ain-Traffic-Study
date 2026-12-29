@@ -1,6 +1,7 @@
 """Choose a saved track's views and turn their zero-shot scores into one study class."""
 from collections import defaultdict
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from functools import cache
 import math
 from statistics import fmean, median
@@ -8,10 +9,12 @@ from statistics import fmean, median
 from dataset_tools.capture_classes import load_capture_taxonomy
 
 from . import CLASS_ORDER
+from .zero_shot_head import DEFAULT_HEAD, NOT_A_VEHICLE, load_head
 from .zero_shot_scorer import (
-    DEFAULT_CONTESTS, DEFAULT_PROMPTS, ZERO_SHOT_SCORE_KIND, class_logits, class_scores, load_contests, load_prompts)
+    DEFAULT_CONTESTS, DEFAULT_PROMPTS, SIGLIP2, ZERO_SHOT_SCORE_KIND, class_logits, class_scores, load_contests, load_prompts)
 
 POLICY_ID = 'zero_shot_track_v4'
+HEAD_POLICY_ID = 'zero_shot_head_track_v5'
 REPORTING_SCHEME = 'alain-lvmvhv-mc-v1-draft'
 UNDECIDED = 'UNKNOWN'
 # Five views scored the same as every view on both benchmark clips, at a fifth of the work.
@@ -43,6 +46,9 @@ REASONS = {**dict.fromkeys(CLASS_ORDER, frozenset({VOTE_REASON})),
            'HV': frozenset({VOTE_REASON, CONTEST_REASON, UNREADABLE_REASON}),
            UNDECIDED: frozenset({'no_scored_views', 'background_beats_vehicle', 'tied_study_classes',
                                  'unmapped_vehicle_type'})}
+HEAD_REASON = 'trained_head_with_zero_shot_scores'
+HEAD_REASONS = {study_class: reasons | {HEAD_REASON} if study_class in CLASS_ORDER else reasons
+                for study_class, reasons in REASONS.items()}
 _TIE_TOLERANCE = 1e-9
 
 
@@ -183,6 +189,7 @@ class View:
     crop_area: float
     box_width: float
     box_height: float
+    head_log_probabilities: dict = field(default_factory=dict)
 
 
 def log_mean_exponential(logits):
@@ -191,13 +198,18 @@ def log_mean_exponential(logits):
     return highest + math.log(fmean(math.exp(logit - highest) for logit in logits))
 
 
-def read_view(prompt_logits, prompt_classes, further_labels, *, crop_area, box_width, box_height):
-    """Turn one crop's prompt logits, class prompts first and further prompts after, into a View."""
-    if len(prompt_logits) != len(prompt_classes) + len(further_labels):
-        raise ValueError('Every prompt needs one logit')
+def read_view(prompt_logits, prompt_classes, further_labels, *, crop_area, box_width, box_height, head_classes=()):
+    """Turn one crop's row into a View: class prompt logits, further prompt logits, then the head's log probabilities."""
+    prompts_end = len(prompt_classes) + len(further_labels)
+    if len(prompt_logits) != prompts_end + len(head_classes):
+        raise ValueError('Every prompt needs one logit and every head class one log probability')
     class_part, label_space = prompt_logits[:len(prompt_classes)], list(dict.fromkeys(prompt_classes))
+    head_log_probabilities = {capture_class: float(value)
+                              for capture_class, value in zip(head_classes, prompt_logits[prompts_end:], strict=True)}
+    if not all(math.isfinite(value) for value in head_log_probabilities.values()):
+        raise ValueError('The head returned a log probability that is not finite')
     further = defaultdict(list)
-    for label, logit in zip(further_labels, prompt_logits[len(prompt_classes):], strict=True):
+    for label, logit in zip(further_labels, prompt_logits[len(prompt_classes):prompts_end], strict=True):
         if not math.isfinite(logit):
             raise ValueError('The model returned a prompt logit that is not finite')
         further[label].append(float(logit))
@@ -207,7 +219,8 @@ def read_view(prompt_logits, prompt_classes, further_labels, *, crop_area, box_w
     return View(class_scores=class_scores(class_part, prompt_classes, label_space),
                 class_logits=class_logits(class_part, prompt_classes, label_space),
                 background_logit=max(further[BACKGROUND, BACKGROUND]), truck_type_logits=truck_type,
-                crop_area=crop_area, box_width=box_width, box_height=box_height)
+                crop_area=crop_area, box_width=box_width, box_height=box_height,
+                head_log_probabilities=head_log_probabilities)
 
 
 def is_clearly_a_three_wheeler(views):
@@ -297,3 +310,70 @@ def decide(views):
     if study_class is None:
         return _undecided('unmapped_vehicle_type', capture_class)
     return {'study_class': study_class, 'capture_class': capture_class, 'reason': reason}
+
+
+@cache
+def head():
+    """The trained head and the classes it may answer with, checked against what the decision can publish."""
+    loaded = load_head(DEFAULT_HEAD, _capture_taxonomy(), SIGLIP2)
+    answers = [capture_class for capture_class in loaded['classes'] if capture_class not in (NOT_A_VEHICLE, THREE_WHEELER_CLASS)]
+    if len(answers) < 2:
+        raise ValueError('The trained head must be able to answer with at least two capture classes')
+    return {**loaded, 'answers': answers}
+
+
+def head_policy():
+    """Describe every setting of the rule that lets the trained head name the class, for the classification receipt."""
+    loaded = head()
+    return {**policy(), 'policy_id': HEAD_POLICY_ID, 'head_version': loaded['version'], 'head_sha256': loaded['sha256'],
+            'head_weights_sha256': loaded['weights_sha256'], 'head_classes': loaded['classes'],
+            'head_answers': loaded['answers'], 'head_zero_shot_weight': loaded['zero_shot_weight'],
+            'head_decides': 'every_track_the_zero_shot_rule_gives_a_capture_class_other_than_the_three_wheeler',
+            'head_class_score': 'mean_over_views_of_head_log_probability_plus_weighted_mean_over_views_of_class_log_share',
+            'class_log_share': 'log_softmax_of_mean_prompt_logit_per_class_over_every_capture_class'}
+
+
+def class_log_shares(view):
+    """How the zero-shot class logits of one view split between the capture classes, as log shares that sum to one."""
+    highest = max(view.class_logits.values())
+    total = highest + math.log(sum(math.exp(logit - highest) for logit in view.class_logits.values()))
+    return {capture_class: logit - total for capture_class, logit in view.class_logits.items()}
+
+
+def decide_with_head(views):
+    """Return one track's decision with the trained head naming the class of every vehicle the zero-shot rule accepts.
+
+    The zero-shot rule keeps the two decisions the head has too few labelled examples for: whether the track
+    shows a vehicle at all, and whether it is a three-wheeler. For every other track the class is the one with
+    the highest sum of the head's log probability and the weighted zero-shot log share, each averaged over the
+    views. The head alone follows the cameras it was fitted on; the zero-shot share alone confuses classes whose
+    descriptions overlap; held out, the two together were right more often than either.
+    """
+    decision = decide(views)
+    if decision['capture_class'] in (None, THREE_WHEELER_CLASS):
+        return decision
+    loaded = head()
+    if any(list(view.head_log_probabilities) != loaded['classes'] for view in views):
+        raise ValueError('The views were not scored with the trained head')
+    shares = [class_log_shares(view) for view in views]
+    totals = {answer: fmean(view.head_log_probabilities[answer] for view in views)
+              + loaded['zero_shot_weight'] * fmean(share[answer] for share in shares) for answer in loaded['answers']}
+    capture_class = max(totals, key=totals.get)
+    study_class = class_map()[capture_class]
+    if study_class is None:
+        return _undecided('unmapped_vehicle_type', capture_class)
+    return {'study_class': study_class, 'capture_class': capture_class, 'reason': HEAD_REASON}
+
+
+@dataclass(frozen=True)
+class Rule:
+    """One way of deciding a track, with what a classification receipt records and checks about it."""
+    policy_id: str
+    decide: Callable
+    policy: Callable
+    reasons: Mapping
+    head: Callable
+
+
+RULES = {rule.policy_id: rule for rule in (Rule(POLICY_ID, decide, policy, REASONS, lambda: None),
+                                           Rule(HEAD_POLICY_ID, decide_with_head, head_policy, HEAD_REASONS, head))}

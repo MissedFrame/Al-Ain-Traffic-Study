@@ -1,0 +1,120 @@
+{
+ "schema_version": 1,
+ "version": "zero-shot-head-v1-draft",
+ "taxonomy_version": "vehicle-capture-classes-v1-draft",
+ "checkpoint": {
+  "repository": "google/siglip2-base-patch16-256",
+  "revision": "3f9f96cb90da5dbc758b01813f2f6f1aee24c1ab",
+  "weights_sha256": "6125cacc01fa93bdc98a0c5101cefcd69b2ed1f8ab4f38d86f4ad5984f5dc863"
+ },
+ "embedding": "l2_normalised_attention_pooled_image_embedding",
+ "method": "multinomial_logistic_regression",
+ "classes": [
+  "ARTICULATED_TRUCK",
+  "BUS",
+  "CAR",
+  "MOTORCYCLE",
+  "NOT_A_VEHICLE",
+  "OTHER",
+  "PICKUP",
+  "RIGID_TRUCK_2_AXLE",
+  "RIGID_TRUCK_3_PLUS_AXLE",
+  "RIGID_TRUCK_AXLES_NOT_VISIBLE",
+  "THREE_WHEELER",
+  "VAN"
+ ],
+ "weights_file": "zero-shot-head-v1-draft.safetensors",
+ "weights_sha256": "d360cfd5d6b4dff86c5b15f75ed2924742bc6a7014d0a2d62ce9ff9a183d6109",
+ "zero_shot_weight": 1.0,
+ "training": {
+  "inverse_regularisation": 10.0,
+  "class_weighting": "none",
+  "views": "the_views_the_recording_classifier_chooses_and_crops",
+  "max_views_per_track": 5,
+  "crop_margin": 0.15,
+  "scikit_learn": "1.7.2",
+  "datasets": [
+   {
+    "dataset_id": "youtube-MNn9qKG2UFI-recording",
+    "source_sha256": "28803b33e67ed857eaebdac7900e0182a838441da83be642891c785a9895dedd",
+    "source_license": "CC-BY",
+    "source_attribution": "Karol Majek",
+    "labels": "claude.csv",
+    "labels_sha256": "9778852429c36e9d6cab4cdd6f120c5645ff74991ab396fe0f7c7eb05f2d0888",
+    "views": 2216,
+    "tracks_per_class": {
+     "ARTICULATED_TRUCK": 8,
+     "BUS": 6,
+     "CAR": 284,
+     "MOTORCYCLE": 5,
+     "NOT_A_VEHICLE": 15,
+     "OTHER": 2,
+     "PICKUP": 8,
+     "RIGID_TRUCK_2_AXLE": 1,
+     "RIGID_TRUCK_3_PLUS_AXLE": 2,
+     "RIGID_TRUCK_AXLES_NOT_VISIBLE": 6,
+     "VAN": 121
+    }
+   },
+   {
+    "dataset_id": "youtube-TW3EH4cnFZo-recording",
+    "source_sha256": "8d952f8b2cbd4d4c19d599971aa45b09504b6d6490bdea91e33bca15012d4350",
+    "source_license": "CC-BY",
+    "source_attribution": "Tuma Time",
+    "labels": "claude.csv",
+    "labels_sha256": "2ca8691384e5edfdd49ca887de4221583def6486262e8b0a7a1694dc748528c7",
+    "views": 1456,
+    "tracks_per_class": {
+     "ARTICULATED_TRUCK": 87,
+     "CAR": 117,
+     "MOTORCYCLE": 2,
+     "NOT_A_VEHICLE": 3,
+     "PICKUP": 62,
+     "RIGID_TRUCK_2_AXLE": 7,
+     "RIGID_TRUCK_3_PLUS_AXLE": 4,
+     "RIGID_TRUCK_AXLES_NOT_VISIBLE": 4,
+     "VAN": 13
+    }
+   },
+   {
+    "dataset_id": "youtube-zUzUj4W9DOA-recording",
+    "source_sha256": "167b485a6c3a951cb3988e946c22f5c79b197abaaf28603d0c210efe5870401b",
+    "source_license": "CC-BY",
+    "source_attribution": "\u9ad8\u6a4b\u79c0\u592b",
+    "labels": "claude.csv",
+    "labels_sha256": "7ed5c38d552f83f42cd320bf901fc06506e7cae1b43ac7a6976978cae14191c5",
+    "views": 2668,
+    "tracks_per_class": {
+     "BUS": 3,
+     "CAR": 277,
+     "MOTORCYCLE": 160,
+     "NOT_A_VEHICLE": 11,
+     "PICKUP": 73,
+     "RIGID_TRUCK_2_AXLE": 1,
+     "RIGID_TRUCK_3_PLUS_AXLE": 2,
+     "RIGID_TRUCK_AXLES_NOT_VISIBLE": 1,
+     "THREE_WHEELER": 8,
+     "VAN": 32
+    }
+   },
+   {
+    "dataset_id": "youtube-amPWAAN6flM-recording",
+    "source_sha256": "a93e33d073382267f0cb8253b0b98dadac888f2e79071ec4da1ca7f75fc739b5",
+    "source_license": "CC-BY",
+    "source_attribution": "Mood Transition",
+    "labels": "claude.csv",
+    "labels_sha256": "cea53208e5f3b4bd060f68055d00bffb665b04cc2c2f2b100628dca08c724050",
+    "views": 1154,
+    "tracks_per_class": {
+     "ARTICULATED_TRUCK": 4,
+     "CAR": 175,
+     "NOT_A_VEHICLE": 3,
+     "PICKUP": 56,
+     "RIGID_TRUCK_3_PLUS_AXLE": 1,
+     "RIGID_TRUCK_AXLES_NOT_VISIBLE": 1,
+     "VAN": 3
+    }
+   }
+  ]
+ }
+}

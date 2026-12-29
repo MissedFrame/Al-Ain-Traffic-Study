@@ -13,6 +13,8 @@ from typing import Any
 
 from dataset_tools.validation import file_sha256, strict_json_object
 
+from .zero_shot_head import log_probabilities, read_weights
+
 ROOT = Path(__file__).resolve().parents[1]
 ASSET_DIRECTORY = Path('.toolchain/crop-classifiers')
 DEFAULT_PROMPTS = ROOT / 'config/classification/zero-shot-prompts-v1-draft.json'
@@ -235,11 +237,12 @@ class SiglipZeroShotScorer(CropEncoder):
     The text tower holds three quarters of the weights and is needed once, so it
     encodes the prompts on the CPU and only the image tower moves to the device.
     A row holds the class prompts first, as prompt_classes names them, and then
-    the further prompts, as further_labels names them.
+    the further prompts, as further_labels names them. With a trained head it ends
+    with the head's log probability of every class head_classes names.
     """
 
     def __init__(self, prompts: dict[str, list[str]], *, device: str, root: Path = ROOT,
-                 further_prompts: Mapping[Hashable, Sequence[str]] | None = None):
+                 further_prompts: Mapping[Hashable, Sequence[str]] | None = None, head: dict[str, Any] | None = None):
         from transformers import AutoTokenizer, SiglipModel
 
         super().__init__(SIGLIP2, device=device, root=root)
@@ -264,8 +267,22 @@ class SiglipZeroShotScorer(CropEncoder):
         self.logit_scale = model.logit_scale.detach().exp().to(self.device)
         self.logit_bias = model.logit_bias.detach().to(self.device)
         self.vision = model.vision_model.to(self.device)
+        self.head_classes: list[str] = []
+        self.head_weights = self.head_bias = None
+        if head is not None:
+            weights, bias = read_weights(head)
+            _require(weights.shape[1] == text_embeddings.shape[1], 'The head was fitted on embeddings of another size')
+            self.head_classes = list(head['classes'])
+            self.head_weights, self.head_bias = weights.to(self.device), bias.to(self.device)
         self.warm_up()
 
+    def image_embeddings(self, pixels: Any) -> Any:
+        return self.torch.nn.functional.normalize(self.vision(pixel_values=pixels).pooler_output, dim=-1)
+
     def embed(self, pixels: Any) -> Any:
-        image_embeddings = self.torch.nn.functional.normalize(self.vision(pixel_values=pixels).pooler_output, dim=-1)
-        return image_embeddings @ self.text_embeddings.T * self.logit_scale + self.logit_bias
+        image_embeddings = self.image_embeddings(pixels)
+        prompt_logits = image_embeddings @ self.text_embeddings.T * self.logit_scale + self.logit_bias
+        if self.head_weights is None:
+            return prompt_logits
+        return self.torch.cat([prompt_logits.float(), log_probabilities(image_embeddings, self.head_weights, self.head_bias)],
+                              dim=-1)

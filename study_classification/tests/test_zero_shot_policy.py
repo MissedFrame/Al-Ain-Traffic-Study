@@ -3,15 +3,18 @@ from dataclasses import replace
 import math
 import random
 import unittest
+from unittest.mock import patch
 
 from dataset_tools.capture_classes import load_capture_taxonomy
-from study_classification import CLASS_ORDER, zero_shot_policy as policy
+from study_classification import CLASS_ORDER, zero_shot_head, zero_shot_policy as policy
 
 WIDTH, HEIGHT = 1920, 1080
 CAPTURE_CODES = [item['code'] for item in load_capture_taxonomy()['classes']]
 ARTICULATED, RIGID, THREE_WHEELER = 'ARTICULATED_TRUCK', 'RIGID_TRUCK_AXLES_NOT_VISIBLE', 'THREE_WHEELER'
 TRUCK_ANSWERS = (ARTICULATED, RIGID, 'VAN', 'BUS')
 READABLE, TOO_SMALL = (120, 60), (40, 30)
+HEAD_CLASSES = ['BUS', 'CAR', zero_shot_head.NOT_A_VEHICLE, 'OTHER', 'PICKUP', THREE_WHEELER, 'VAN']
+HEAD_ANSWERS = ['BUS', 'CAR', 'OTHER', 'PICKUP', 'VAN']
 
 
 def scores(**given):
@@ -22,12 +25,19 @@ def logit(probability):
     return math.log(probability / (1 - probability))
 
 
-def view(*, crop_area=10_000, box=READABLE, background=-9.0, truck_type=None, **given):
+def head_log_probabilities(shares):
+    """Log probabilities over the fixture head's classes; the classes not given share what is left equally."""
+    rest = (1 - sum(shares.values())) / (len(HEAD_CLASSES) - len(shares))
+    return {code: math.log(shares.get(code, rest)) for code in HEAD_CLASSES}
+
+
+def view(*, crop_area=10_000, box=READABLE, background=-9.0, truck_type=None, head=None, **given):
     class_scores = scores(**given)
     answers = {answer: (truck_type or {}).get(answer, -5.0) for answer in TRUCK_ANSWERS}
     class_logits = {code: logit(score) for code, score in class_scores.items()}
     return policy.View(class_scores=class_scores, class_logits=class_logits, background_logit=background,
-                       truck_type_logits=answers, crop_area=crop_area, box_width=box[0], box_height=box[1])
+                       truck_type_logits=answers, crop_area=crop_area, box_width=box[0], box_height=box[1],
+                       head_log_probabilities={} if head is None else head_log_probabilities(head))
 
 
 def observation(stamp, *, left=0.4, top=0.4, width=0.1, height=0.1):
@@ -370,6 +380,100 @@ class CropTests(unittest.TestCase):
         self.assertEqual(policy.crop_bounds([0, 5, 1910.5, 1080], WIDTH, HEIGHT), (0, 0, 1920, 1080))
 
 
+class TrainedHeadTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = {'classes': HEAD_CLASSES, 'answers': HEAD_ANSWERS, 'zero_shot_weight': 1.0}
+        patcher = patch.object(policy, 'head', return_value=self.fixture)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_the_head_names_the_class_when_the_zero_shot_scores_barely_tell_two_classes_apart(self):
+        decision = policy.decide_with_head([view(PICKUP=0.6, CAR=0.5, head={'CAR': 0.9, 'PICKUP': 0.05})] * 3)
+        self.assertEqual(policy.decide([view(PICKUP=0.6, CAR=0.5)] * 3)['capture_class'], 'PICKUP')
+        self.assertEqual(decision, {'study_class': 'LV', 'capture_class': 'CAR', 'reason': 'trained_head_with_zero_shot_scores'})
+
+    def test_a_clear_zero_shot_answer_outweighs_a_hesitant_head(self):
+        decision = policy.decide_with_head([view(VAN=0.9, CAR=0.01, head={'CAR': 0.5, 'VAN': 0.4})] * 3)
+        self.assertEqual((decision['study_class'], decision['capture_class']), ('MV', 'VAN'))
+
+    def test_the_head_alone_decides_when_the_zero_shot_share_has_no_weight(self):
+        self.fixture['zero_shot_weight'] = 0.0
+        decision = policy.decide_with_head([view(VAN=0.9, CAR=0.01, head={'CAR': 0.5, 'VAN': 0.4})] * 3)
+        self.assertEqual(decision['capture_class'], 'CAR')
+
+    def test_both_scores_are_averaged_over_the_views(self):
+        sure, unsure = {'BUS': 0.98, 'CAR': 0.01}, {'CAR': 0.55, 'BUS': 0.4}
+        decision = policy.decide_with_head([view(CAR=0.5, BUS=0.5, head=sure), view(CAR=0.5, BUS=0.5, head=unsure),
+                                            view(CAR=0.5, BUS=0.5, head=unsure)])
+        self.assertEqual((decision['study_class'], decision['capture_class']), ('HV', 'BUS'))
+
+    def test_a_track_that_shows_no_vehicle_stays_without_a_class_whatever_the_head_says(self):
+        road = dict(CAR=0.004, background=-2.0, head={'CAR': 0.99})
+        decision = policy.decide_with_head([view(**road), view(**road)])
+        self.assertEqual(decision, {'study_class': 'UNKNOWN', 'capture_class': None, 'reason': 'background_beats_vehicle'})
+
+    def test_a_three_wheeler_stays_the_decision_of_the_zero_shot_rule(self):
+        tuk_tuk = dict(THREE_WHEELER=0.6, MOTORCYCLE=0.2, head={'CAR': 0.99})
+        decision = policy.decide_with_head([view(**tuk_tuk), view(**tuk_tuk), view(**tuk_tuk)])
+        self.assertEqual(decision, {'study_class': 'UNKNOWN', 'capture_class': THREE_WHEELER, 'reason': 'unmapped_vehicle_type'})
+
+    def test_the_head_never_answers_no_vehicle_or_three_wheeler(self):
+        for refused in (zero_shot_head.NOT_A_VEHICLE, THREE_WHEELER):
+            decision = policy.decide_with_head([view(CAR=0.6, head={refused: 0.9, 'VAN': 0.06})] * 2)
+            self.assertIn(decision['capture_class'], HEAD_ANSWERS, refused)
+            self.assertNotEqual(decision['study_class'], 'UNKNOWN', refused)
+
+    def test_an_answer_the_scheme_leaves_open_keeps_its_capture_class(self):
+        decision = policy.decide_with_head([view(CAR=0.6, OTHER=0.6, head={'OTHER': 0.95})] * 2)
+        self.assertEqual(decision, {'study_class': 'UNKNOWN', 'capture_class': 'OTHER', 'reason': 'unmapped_vehicle_type'})
+
+    def test_a_track_without_views_is_not_classified(self):
+        self.assertEqual(policy.decide_with_head([])['reason'], 'no_scored_views')
+
+    def test_views_scored_without_the_head_are_refused(self):
+        with self.assertRaisesRegex(ValueError, 'not scored with the trained head'):
+            policy.decide_with_head([view(CAR=0.9), view(CAR=0.9)])
+
+    def test_class_log_shares_sum_to_one_and_keep_the_order_of_the_logits(self):
+        shares = policy.class_log_shares(view(CAR=0.9, VAN=0.3))
+        self.assertAlmostEqual(sum(math.exp(share) for share in shares.values()), 1.0)
+        self.assertGreater(shares['CAR'], shares['VAN'])
+        self.assertGreater(shares['VAN'], shares['BUS'])
+
+    def test_every_reason_the_rule_gives_is_listed_for_its_study_class(self):
+        self.assertEqual(policy.HEAD_REASONS['LV'], policy.REASONS['LV'] | {'trained_head_with_zero_shot_scores'})
+        self.assertEqual(policy.HEAD_REASONS['UNKNOWN'], policy.REASONS['UNKNOWN'])
+        self.assertEqual(set(policy.HEAD_REASONS), set(policy.REASONS))
+
+
+class ReadViewTests(unittest.TestCase):
+    PROMPT_CLASSES = [code for code in CAPTURE_CODES for _ in range(2)]
+    FURTHER = [(policy.BACKGROUND, policy.BACKGROUND), *((policy.TRUCK_TYPE, answer) for answer in TRUCK_ANSWERS)]
+
+    def row(self, head_values=()):
+        return [-4.0] * len(self.PROMPT_CLASSES) + [-6.0] * len(self.FURTHER) + list(head_values)
+
+    def read(self, row, **keywords):
+        return policy.read_view(row, self.PROMPT_CLASSES, self.FURTHER, crop_area=100, box_width=10, box_height=10, **keywords)
+
+    def test_a_row_without_a_head_gives_a_view_without_head_log_probabilities(self):
+        self.assertEqual(self.read(self.row()).head_log_probabilities, {})
+
+    def test_the_end_of_the_row_is_read_as_the_log_probability_of_each_head_class(self):
+        read = self.read(self.row([-0.1, -3.0]), head_classes=['CAR', 'VAN'])
+        self.assertEqual(read.head_log_probabilities, {'CAR': -0.1, 'VAN': -3.0})
+        self.assertEqual(read.background_logit, -6.0)
+        self.assertEqual(set(read.truck_type_logits), set(TRUCK_ANSWERS))
+
+    def test_rejects_a_row_of_the_wrong_length_and_a_log_probability_that_is_not_finite(self):
+        with self.assertRaisesRegex(ValueError, 'every head class'):
+            self.read(self.row([-0.1]), head_classes=['CAR', 'VAN'])
+        with self.assertRaisesRegex(ValueError, 'every head class'):
+            self.read(self.row([-0.1, -3.0]))
+        with self.assertRaisesRegex(ValueError, 'not finite'):
+            self.read(self.row([-0.1, float('-inf')]), head_classes=['CAR', 'VAN'])
+
+
 class PolicyDescriptionTests(unittest.TestCase):
     def test_the_description_records_every_setting_that_changes_a_decision(self):
         description = policy.policy()
@@ -400,6 +504,34 @@ class PolicyDescriptionTests(unittest.TestCase):
         further = policy.further_prompts()
         self.assertEqual(list(further), [(policy.BACKGROUND, policy.BACKGROUND), *((policy.TRUCK_TYPE, answer) for answer in TRUCK_ANSWERS)])
         self.assertTrue(all(len(texts) >= 6 for texts in further.values()))
+
+    def test_the_shipped_head_answers_with_capture_classes_and_never_with_no_vehicle_or_three_wheeler(self):
+        head = policy.head()
+        self.assertLessEqual(set(head['classes']), {*CAPTURE_CODES, zero_shot_head.NOT_A_VEHICLE})
+        self.assertEqual(head['answers'], [code for code in head['classes']
+                                           if code not in (zero_shot_head.NOT_A_VEHICLE, THREE_WHEELER)])
+        self.assertLessEqual({'CAR', 'PICKUP', 'VAN', 'BUS', 'MOTORCYCLE', ARTICULATED}, set(head['answers']))
+
+    def test_the_head_rule_describes_the_zero_shot_rule_and_pins_the_head(self):
+        description, head = policy.head_policy(), policy.head()
+        self.assertEqual(description['policy_id'], 'zero_shot_head_track_v5')
+        self.assertEqual({key: value for key, value in description.items() if key in policy.policy() and key != 'policy_id'},
+                         {key: value for key, value in policy.policy().items() if key != 'policy_id'})
+        self.assertEqual(description['head_sha256'], head['sha256'])
+        self.assertEqual(description['head_weights_sha256'], head['weights_sha256'])
+        self.assertRegex(description['head_weights_sha256'], r'^[0-9a-f]{64}$')
+        self.assertEqual(description['head_classes'], head['classes'])
+        self.assertEqual(description['head_answers'], head['answers'])
+        self.assertEqual(description['head_zero_shot_weight'], head['zero_shot_weight'])
+
+    def test_each_rule_is_found_by_its_policy_id(self):
+        self.assertEqual(set(policy.RULES), {'zero_shot_track_v4', 'zero_shot_head_track_v5'})
+        zero_shot, with_head = policy.RULES['zero_shot_track_v4'], policy.RULES['zero_shot_head_track_v5']
+        self.assertEqual((zero_shot.decide, zero_shot.reasons, zero_shot.policy()), (policy.decide, policy.REASONS, policy.policy()))
+        self.assertIsNone(zero_shot.head())
+        self.assertEqual((with_head.decide, with_head.reasons, with_head.policy()),
+                         (policy.decide_with_head, policy.HEAD_REASONS, policy.head_policy()))
+        self.assertEqual(with_head.head(), policy.head())
 
     def test_every_mapped_class_is_a_study_class(self):
         self.assertLessEqual({code for code in policy.class_map().values() if code is not None}, set(CLASS_ORDER))
